@@ -42,6 +42,7 @@ case "$*" in
     sql="$(cat)"
     printf '%s\n' "$sql" >> "$FAKE_SQL_LOG"
     [ "${FAKE_PSQL_FAIL:-0}" = 1 ] && { echo "psql: ERROR: boom" >&2; exit 3; }
+    [ "${FAKE_PSQL_FAIL:-0}" = 2 ] && { printf 'BEGIN\nUPDATE 4\n'; echo "psql: ERROR: boom" >&2; exit 3; }
     case "$sql" in
       *BEGIN*) printf 'BEGIN\nUPDATE 4\nCOMMIT\nVACUUM\n' ;;
       *) printf '%s\n' "${FAKE_COUNTS:-7}" ;;
@@ -281,6 +282,22 @@ sql_line() { grep -nF -- "$1" "$FAKE_SQL_LOG" | head -1 | cut -d: -f1 | grep . |
     pass "(o) psql failure -> exit 1 (prune and dry-run count)"
   else
     fail "(o) psql failure: $r1 $r2"
+  fi
+}
+
+# (p) a psql run that fails after printing output: the output reaches stderr (before the
+#     failure message), shows no COMMIT, and the exit code is 1
+{
+  : > "$FAKE_DOCKER_LOG"; : > "$FAKE_SQL_LOG"
+  rc=0
+  env PATH="$FAKE_BIN:$PATH" PRUNE_COMPOSE_FILE="$COMPOSE_FILE" FAKE_PSQL_FAIL=2 "$PRUNE_SCRIPT" --yes > "$WORKDIR/p.out" 2> "$WORKDIR/p.err" || rc=$?
+  b=$(grep -n '^BEGIN$' "$WORKDIR/p.err" | head -1 | cut -d: -f1 | grep . || echo 0)
+  u=$(grep -n '^UPDATE 4$' "$WORKDIR/p.err" | head -1 | cut -d: -f1 | grep . || echo 0)
+  m=$(grep -n 'failed; the prune is committed only if' "$WORKDIR/p.err" | head -1 | cut -d: -f1 | grep . || echo 0)
+  if [ "$rc" = 1 ] && [ "$b" -gt 0 ] && [ "$b" -lt "$u" ] && [ "$u" -lt "$m" ] && ! grep -qx COMMIT "$WORKDIR/p.err" && ! grep -q 'prune-history: done' "$WORKDIR/p.out"; then
+    pass "(p) psql fails after output: BEGIN and UPDATE reach stderr before the failure message, no COMMIT, exit 1"
+  else
+    fail "(p) failure output: rc=$rc b=$b u=$u m=$m"
   fi
 }
 

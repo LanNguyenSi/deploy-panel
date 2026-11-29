@@ -171,6 +171,10 @@ echo "prune-roundtrip: a failing audit statement rolls the whole prune back"
 sql "$DB" 'ALTER TABLE audit_logs RENAME TO audit_logs_moved' > /dev/null
 run_prune PRUNE_AUDIT_DAYS=90 -- --yes
 [ "$rc" = 1 ] || fail "expected exit 1 when the audit table is missing, got $rc: $out_text"
+grep -q '^BEGIN$' <<< "$out_text" || fail "failed prune: the BEGIN of psql is not shown: $out_text"
+grep -q '^UPDATE 13$' <<< "$out_text" || fail "failed prune: the UPDATE line of psql is not shown: $out_text"
+if grep -qx 'COMMIT' <<< "$out_text"; then fail "failed prune: psql reported a COMMIT: $out_text"; fi
+echo "prune-roundtrip: ok: the failed prune shows BEGIN and UPDATE 13 and no COMMIT"
 sql "$DB" 'ALTER TABLE audit_logs_moved RENAME TO audit_logs' > /dev/null
 expect "logs cleared after the failed prune" "$(nulled)" ""
 
