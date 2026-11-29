@@ -424,12 +424,13 @@ no_tmp_left() { [ -z "$(find "$TMPD" -mindepth 1 2>/dev/null)" ]; }
 # count): passes once and then turns unhealthy -> exit 4; a restart in between restarts the
 # confirmation, and so does a transient state the catch-all branch handles (an unconfirmed
 # healthy reading before it never pairs with one after it); healthy, then starting until
-# the wait runs out -> exit 4. The "healthy then starting" sub-case needs a wide wait
-# budget on purpose: the script's deadline is bash's
-# SECONDS, a whole-second counter, so a 1 s wait can end at the next tick (0 to 1 s after
-# the loop starts) and a single slow poll can spend all of it, leaving the wait with one
-# reading. 3 s with 0.1 s polls leaves room for the second reading; the poll count is
-# asserted too, so a run that still only reads once names itself as polls=1.
+# the wait runs out -> exit 4. Two sub-cases need a wide wait budget on purpose: the
+# script's deadline is bash's SECONDS, a whole-second counter, so an N s wait can end up
+# to 1 s early, and slow polls on a loaded runner can spend the rest. "healthy then
+# starting" gets 3 s with 0.1 s polls, which leaves room for its second reading; the poll
+# count is asserted too, so a run that still only reads once names itself as polls=1.
+# "starting between healthy readings" needs four readings, so it gets 10 s; it returns as
+# soon as the fourth reading confirms, so the budget costs no time on the passing path.
 {
   bad7=""
   run_restore "FAKE_HEALTH_LIST=running healthy 0;running unhealthy 0" RESTORE_WAIT_POLL=0.01 -- --yes "$DUMP"
@@ -441,7 +442,7 @@ no_tmp_left() { [ -z "$(find "$TMPD" -mindepth 1 2>/dev/null)" ]; }
   run_restore "FAKE_HEALTH_LIST=running healthy 0;running starting 1" RESTORE_WAIT_SECONDS=3 RESTORE_WAIT_POLL=0.1 -- --yes "$DUMP"
   n3="$(wc -l < "$WORKDIR/inspect_count" | tr -d ' ')"
   { [ "$rc" -eq 4 ] && [ "$n3" -ge 2 ] && grep -q "not healthy after 3s (last state: running starting 1)" <<< "$out_text"; } || bad7="$bad7 [healthy then starting rc=$rc polls=$n3]"
-  run_restore "FAKE_HEALTH_LIST=running healthy 0;running starting 1;running healthy 0;running healthy 0" RESTORE_WAIT_SECONDS=3 RESTORE_WAIT_POLL=0.01 -- --yes "$DUMP"
+  run_restore "FAKE_HEALTH_LIST=running healthy 0;running starting 1;running healthy 0;running healthy 0" RESTORE_WAIT_SECONDS=10 RESTORE_WAIT_POLL=0.01 -- --yes "$DUMP"
   n4="$(wc -l < "$WORKDIR/inspect_count" | tr -d ' ')"
   { [ "$rc" -eq 0 ] && [ "$n4" = 4 ] && grep -q "restore: backend healthy" <<< "$out_text"; } || bad7="$bad7 [starting between healthy readings rc=$rc polls=$n4]"
   run_restore "FAKE_HEALTH_LIST=running healthy 0" RESTORE_WAIT_SECONDS=0 RESTORE_WAIT_POLL=0.01 -- --yes "$DUMP"
