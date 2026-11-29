@@ -283,3 +283,30 @@ describe("docker-compose.prod.yml: frontend start order and backend healthcheck"
     expect(prod.services.backend.healthcheck).toBeDefined();
   });
 });
+
+describe("docker-compose.prod.yml: network topology", () => {
+  const services = prod.services as Record<string, { networks?: string[]; ports?: unknown }>;
+  const networks = (prod as unknown as { networks: Record<string, { internal?: boolean; external?: boolean }> })
+    .networks;
+
+  it("the internal network has no gateway and traefik stays external", () => {
+    expect(networks.internal.internal).toBe(true);
+    expect(networks.traefik.external).toBe(true);
+  });
+
+  it("db is attached to internal only", () => {
+    expect(services.db.networks).toEqual(["internal"]);
+  });
+
+  it("backend is attached to both networks (egress via traefik, db via internal)", () => {
+    expect([...(services.backend.networks ?? [])].sort()).toEqual(["internal", "traefik"]);
+  });
+
+  it("frontend is not attached to internal", () => {
+    expect(services.frontend.networks ?? []).not.toContain("internal");
+  });
+
+  it("db publishes no ports", () => {
+    expect(services.db.ports).toBeUndefined();
+  });
+});
