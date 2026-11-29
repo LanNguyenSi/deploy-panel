@@ -223,7 +223,7 @@ export default function ServersPage() {
                   <button
                     type="button"
                     onClick={() => setSshFallbackServer(s)}
-                    className="btn btn-ghost btn-sm"
+                    className="btn btn-secondary btn-sm"
                   >
                     Update via SSH (fallback)
                   </button>

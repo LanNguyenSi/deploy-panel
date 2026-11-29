@@ -276,15 +276,15 @@ export default function ScheduledPage() {
                 <th>When</th>
                 <th>Server</th>
                 <th>App</th>
-                <th>Force</th>
-                <th>Created</th>
+                <th className="col-hide-mobile">Force</th>
+                <th className="col-hide-mobile">Created</th>
                 <th style={{ textAlign: "right" }}>Actions</th>
               </tr>
             </thead>
             <tbody>
               {filtered.map((item) => (
                 <tr key={item.id}>
-                  <td>
+                  <td className="col-wrap-mobile">
                     <div style={{ fontFamily: "var(--font-mono-stack, monospace)" }}>
                       {new Date(item.scheduledFor).toLocaleString()}
                     </div>
@@ -296,17 +296,17 @@ export default function ScheduledPage() {
                   <td style={{ fontFamily: "var(--font-mono-stack, monospace)" }}>
                     {item.appName}
                   </td>
-                  <td>
+                  <td className="col-hide-mobile">
                     {item.force ? (
                       <span className="badge badge-warning">force</span>
                     ) : (
                       <span style={{ color: "var(--muted)" }}>—</span>
                     )}
                   </td>
-                  <td style={{ color: "var(--muted)", fontSize: "var(--text-xs)" }}>
+                  <td className="col-hide-mobile" style={{ color: "var(--muted)", fontSize: "var(--text-xs)" }}>
                     {timeAgo(item.createdAt)}
                   </td>
-                  <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                  <td className="col-actions-mobile" style={{ textAlign: "right", whiteSpace: "nowrap" }}>
                     <button
                       onClick={() => handleReschedule(item)}
                       className="btn btn-sm btn-secondary"

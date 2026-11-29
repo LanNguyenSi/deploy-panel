@@ -10,6 +10,19 @@ function rule(selector: string): string {
   return css.slice(start, css.indexOf("}", start));
 }
 
+// The full text of one @media block, braces counted, so a rule can be pinned
+// to live inside it (and nowhere else) without hard-coding line numbers.
+function mediaBlock(condition: string): string {
+  const start = css.indexOf(`@media ${condition} {`);
+  expect(start, `media block ${condition}`).toBeGreaterThanOrEqual(0);
+  let depth = 0;
+  for (let i = start; i < css.length; i++) {
+    if (css[i] === "{") depth++;
+    else if (css[i] === "}" && --depth === 0) return css.slice(start, i + 1);
+  }
+  throw new Error(`unbalanced braces in ${condition}`);
+}
+
 describe("globals.css", () => {
   it("defines no glow tokens and uses no glow shadow", () => {
     expect(css).not.toMatch(/--(primary-glow|shadow-glow|glow-primary)/);
@@ -57,5 +70,38 @@ describe("globals.css", () => {
 
   it("declares a dark color scheme so native controls render in dark chrome", () => {
     expect(rule(":root")).toContain("color-scheme: dark");
+  });
+
+  // A positional nth-child rule would hide columns 4 and 5 of EVERY .table,
+  // which would take the audit log's Actor and When (its 4th and 5th
+  // columns) with them. Hiding is opt-in per column, so a page decides
+  // which of its own columns are secondary, and no table loses a column it
+  // never marked.
+  it("hides mobile columns by an opt-in class inside the 768px block only", () => {
+    expect(css).not.toMatch(/\.table\s+(th|td):nth-child\(/);
+    const mobile = mediaBlock("(max-width: 768px)");
+    expect(mobile).toMatch(/\.col-hide-mobile\s*{\s*display:\s*none;\s*}/);
+    // One declaration only: outside the block the class must change nothing.
+    expect(css.match(/\.col-hide-mobile\s*{/g)).toHaveLength(1);
+  });
+
+  it("stacks a marked actions cell's buttons inside the 768px block only", () => {
+    const mobile = mediaBlock("(max-width: 768px)");
+    expect(mobile).toMatch(/\.col-actions-mobile > \*\s*{\s*display:\s*block;/);
+    expect(css.match(/\.col-actions-mobile/g)).toHaveLength(2);
+  });
+
+  // The scheduled page's mono When date is one unbreakable chunk that kept
+  // the stacked table wider than a 390px screen even with the actions
+  // stacked. Wrapping is opt-in per cell, declared only inside the mobile
+  // block, and must use `anywhere` (the one spelling that also shrinks
+  // min-content, which is what relieves the wrapper's overflow).
+  it("lets a marked cell wrap inside the 768px block only", () => {
+    const mobile = mediaBlock("(max-width: 768px)");
+    expect(mobile).toMatch(
+      /\.col-wrap-mobile\s*{\s*white-space:\s*normal;\s*overflow-wrap:\s*anywhere;\s*}/,
+    );
+    // One declaration only: outside the block the class must change nothing.
+    expect(css.match(/\.col-wrap-mobile\s*{/g)).toHaveLength(1);
   });
 });
