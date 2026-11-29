@@ -147,9 +147,9 @@ sql_line() { grep -nF -- "$1" "$FAKE_SQL_LOG" | head -1 | cut -d: -f1 | grep . |
   run_prune PRUNE_DEPLOY_LOG_DAYS=30 -- --yes; r3=$rc; n3=0; sql_has "interval '30 days'" && ! sql_has "interval '90 days'" && n3=1
   run_prune PRUNE_DEPLOY_LOG_DAYS=008 -- --yes; r4=$rc; n4=0; sql_has "interval '8 days'" && n4=1
   run_prune PRUNE_DEPLOY_LOG_DAYS=010 -- --yes; r5=$rc; n5=0; sql_has "interval '10 days'" && n5=1
-  run_prune PRUNE_DEPLOY_LOG_DAYS=999999999 -- --yes; r6=$rc; n6=0; sql_has "interval '999999999 days'" && n6=1
+  run_prune PRUNE_DEPLOY_LOG_DAYS=999999 -- --yes; r6=$rc; n6=0; sql_has "interval '999999 days'" && n6=1
   if [ "$r1$r2$r3$r4$r5$r6" = 000000 ] && [ "$n1$n2$n3$n4$n5$n6" = 111111 ]; then
-    pass "(e) PRUNE_DEPLOY_LOG_DAYS unset / empty -> 90, set -> the value; 008 and 010 are decimal; 9 digits accepted"
+    pass "(e) PRUNE_DEPLOY_LOG_DAYS unset / empty -> 90, set -> the value; 008 and 010 are decimal; 6 digits accepted"
   else
     fail "(e) deploy days: rc=$r1$r2$r3$r4$r5$r6 cutoffs=$n1$n2$n3$n4$n5$n6"
   fi
@@ -169,14 +169,14 @@ sql_line() { grep -nF -- "$1" "$FAKE_SQL_LOG" | head -1 | cut -d: -f1 | grep . |
 # (g) every bad value of PRUNE_DEPLOY_LOG_DAYS is refused with exit 2 before any docker call
 {
   bad=0
-  for v in 0 00 -5 abc 1.5 ' 5' '5 ' 1e3 1234567890 0000000001 ; do
+  for v in 0 00 -5 abc 1.5 ' 5' '5 ' 1e3 1000000 1234567890 0000000001 ; do
     run_prune PRUNE_DEPLOY_LOG_DAYS="$v" -- --yes
     if [ "$rc" -ne 2 ] || [ -s "$FAKE_DOCKER_LOG" ] || ! grep -q 'PRUNE_DEPLOY_LOG_DAYS' <<< "$out_text"; then
       bad=$((bad + 1)); echo "  not refused: '$v' rc=$rc"
     fi
   done
   if [ "$bad" = 0 ]; then
-    pass "(g) PRUNE_DEPLOY_LOG_DAYS 0, 00, -5, abc, 1.5, ' 5', '5 ', 1e3, 10 digits (also with leading zeros): exit 2, no docker call"
+    pass "(g) PRUNE_DEPLOY_LOG_DAYS 0, 00, -5, abc, 1.5, ' 5', '5 ', 1e3, 7 and 10 digits (also with leading zeros): exit 2, no docker call"
   else
     fail "(g) $bad bad PRUNE_DEPLOY_LOG_DAYS value(s) accepted"
   fi
@@ -185,7 +185,7 @@ sql_line() { grep -nF -- "$1" "$FAKE_SQL_LOG" | head -1 | cut -d: -f1 | grep . |
 # (h) every bad value of PRUNE_AUDIT_DAYS is refused the same way, also without --yes
 {
   bad=0
-  for v in 0 00 -5 abc 1.5 ' 5' 1234567890; do
+  for v in 0 00 -5 abc 1.5 ' 5' 1000000 1234567890; do
     run_prune PRUNE_AUDIT_DAYS="$v" -- --yes
     if [ "$rc" -ne 2 ] || [ -s "$FAKE_DOCKER_LOG" ] || ! grep -q 'PRUNE_AUDIT_DAYS' <<< "$out_text"; then
       bad=$((bad + 1)); echo "  not refused: '$v' rc=$rc"
@@ -194,7 +194,7 @@ sql_line() { grep -nF -- "$1" "$FAKE_SQL_LOG" | head -1 | cut -d: -f1 | grep . |
   run_prune PRUNE_AUDIT_DAYS=0
   if [ "$rc" -ne 2 ] || [ -s "$FAKE_DOCKER_LOG" ]; then bad=$((bad + 1)); echo "  dry run did not refuse 0"; fi
   if [ "$bad" = 0 ]; then
-    pass "(h) PRUNE_AUDIT_DAYS 0, 00, -5, abc, 1.5, ' 5', 10 digits: exit 2, no docker call"
+    pass "(h) PRUNE_AUDIT_DAYS 0, 00, -5, abc, 1.5, ' 5', 7 and 10 digits: exit 2, no docker call"
   else
     fail "(h) $bad bad PRUNE_AUDIT_DAYS value(s) accepted"
   fi

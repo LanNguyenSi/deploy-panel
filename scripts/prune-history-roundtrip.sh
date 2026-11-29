@@ -21,8 +21,12 @@
 #           Only the one aged 91 is older than 90 days.
 #   app p4: 20 recent success (1 .. 20), then old failed (200 .. 202), rolled_back (203),
 #           interrupted (204), running (205): ranks 21 .. 26, none of them success.
+#   app p5: 19 recent success (1 .. 19), then three success rows p5-t0, p5-t1, p5-t2 with the
+#           very same createdAt, 100 days back: ranks 20, 21, 22 by the tie break (id DESC), so
+#           p5-t2 is rank 20 and kept, p5-t1 and p5-t0 are cleared.
 #   audit_logs: rows aged 400, 200, 100 (old) and 1, 10 (recent).
-# Expected with the defaults: exactly p1-s16 .. p1-s25 (10 rows) and p3-a91 lose their log.
+# Expected with the defaults: exactly p1-s16 .. p1-s25 (10 rows), p3-a91, p5-t0 and p5-t1 lose
+# their log (13 rows).
 #
 # Usage:
 #   DRILL_PG_CONTAINER=<container of a postgres:16 started with user deploy_panel> \
@@ -35,9 +39,9 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 : "${DRILL_PG_CONTAINER:?set DRILL_PG_CONTAINER to the scratch Postgres container}"
 DB=prune_drill
 PG_ROLE=deploy_panel
-TOTAL_DEPLOYS=88
+TOTAL_DEPLOYS=110
 # The rows that lose their log with the defaults, derived by hand from the seed above.
-EXPECT_NULLED='p1-s16,p1-s17,p1-s18,p1-s19,p1-s20,p1-s21,p1-s22,p1-s23,p1-s24,p1-s25,p3-a91'
+EXPECT_NULLED='p1-s16,p1-s17,p1-s18,p1-s19,p1-s20,p1-s21,p1-s22,p1-s23,p1-s24,p1-s25,p3-a91,p5-t0,p5-t1'
 
 REAL_DOCKER="$(command -v docker)"
 WORK="$(mktemp -d)"
@@ -117,7 +121,7 @@ sql postgres "CREATE DATABASE $DB OWNER $PG_ROLE" > /dev/null
 
 echo "prune-roundtrip: seeding"
 sql "$DB" "INSERT INTO servers (id, name, host, \"updatedAt\") VALUES ('prune-srv', 'prune', 'prune.example.invalid', now())" > /dev/null
-for a in p1 p2 p3 p4; do
+for a in p1 p2 p3 p4 p5; do
   sql "$DB" "INSERT INTO apps (id, \"serverId\", name, path, \"updatedAt\") VALUES ('$a', 'prune-srv', 'app-$a', '/srv/$a', now())" > /dev/null
 done
 # ins <app> <id prefix> <status> <from> <to> <age offset>: one row per n in from..to, id
@@ -141,6 +145,13 @@ ins p4 p4-f failed 1 3 199
 ins p4 p4-b rolled_back 1 1 202
 ins p4 p4-i interrupted 1 1 203
 ins p4 p4-u running 1 1 204
+ins p5 p5-r success 1 19 0
+# One statement, so now() is the same for the three rows: identical createdAt.
+sql "$DB" "INSERT INTO deploys (id, \"serverId\", \"appId\", status, log, \"createdAt\") VALUES
+  ('p5-t0', 'prune-srv', 'p5', 'success', 'log-p5-t0', now() - interval '100 days'),
+  ('p5-t1', 'prune-srv', 'p5', 'success', 'log-p5-t1', now() - interval '100 days'),
+  ('p5-t2', 'prune-srv', 'p5', 'success', 'log-p5-t2', now() - interval '100 days')" > /dev/null
+expect "p5 tied rows share one createdAt" "$(sql "$DB" "SELECT count(DISTINCT \"createdAt\") FROM deploys WHERE id LIKE 'p5-t%'")" 1
 sql "$DB" "INSERT INTO audit_logs (id, action, \"createdAt\") VALUES
   ('au-400', 'deploy', now() - interval '400 days'),
   ('au-200', 'deploy', now() - interval '200 days'),
@@ -153,7 +164,7 @@ expect "seeded audit rows" "$(sql "$DB" 'SELECT count(*) FROM audit_logs')" 5
 
 echo "prune-roundtrip: dry run (no --yes) changes nothing"
 run_prune -- ; [ "$rc" = 2 ] || fail "dry run exited $rc: $out_text"
-grep -q 'would clear the log of 11 successful deploy' <<< "$out_text" || fail "dry run count: $out_text"
+grep -q 'would clear the log of 13 successful deploy' <<< "$out_text" || fail "dry run count: $out_text"
 expect "logs cleared after the dry run" "$(nulled)" ""
 
 echo "prune-roundtrip: a failing audit statement rolls the whole prune back"
@@ -165,7 +176,7 @@ expect "logs cleared after the failed prune" "$(nulled)" ""
 
 echo "prune-roundtrip: --yes with the defaults (90 days, newest 20, audit untouched)"
 run_prune -- --yes; [ "$rc" = 0 ] || fail "prune exited $rc: $out_text"
-grep -q 'UPDATE 11' <<< "$out_text" || fail "expected 'UPDATE 11' in: $out_text"
+grep -q 'UPDATE 13' <<< "$out_text" || fail "expected 'UPDATE 13' in: $out_text"
 expect "rows that lost their log" "$(nulled)" "$EXPECT_NULLED"
 expect "deploys rows after the prune" "$(sql "$DB" 'SELECT count(*) FROM deploys')" "$TOTAL_DEPLOYS"
 expect "non-success rows without a log" "$(sql "$DB" "SELECT count(*) FROM deploys WHERE status <> 'success' AND log IS NULL")" 0
@@ -176,12 +187,18 @@ expect "p3 rank 21 .. 25 and age 89 keep their logs" \
 expect "p4 untouched (old rows are not success)" "$(sql "$DB" "SELECT count(*) FROM deploys WHERE \"appId\" = 'p4' AND log IS NOT NULL")" 26
 expect "p1 newest 20 keep their logs" \
   "$(sql "$DB" "SELECT count(*) FROM (SELECT log FROM deploys WHERE \"appId\" = 'p1' ORDER BY \"createdAt\" DESC LIMIT 20) t WHERE log IS NULL")" 0
+expect "p5 tie at rank 20 / 21: the kept row" "$(sql "$DB" "SELECT string_agg(id, ',' ORDER BY id COLLATE \"C\") FROM deploys WHERE \"appId\" = 'p5' AND log IS NOT NULL AND id LIKE 'p5-t%'")" "p5-t2"
 expect "audit rows after the defaults" "$(sql "$DB" 'SELECT count(*) FROM audit_logs')" 5
 
 echo "prune-roundtrip: a second run changes nothing"
 run_prune -- --yes; [ "$rc" = 0 ] || fail "second prune exited $rc: $out_text"
 grep -q 'UPDATE 0' <<< "$out_text" || fail "expected 'UPDATE 0' in: $out_text"
 expect "rows without a log after the second run" "$(nulled)" "$EXPECT_NULLED"
+
+echo "prune-roundtrip: a dry run with PRUNE_AUDIT_DAYS counts the audit rows and deletes none"
+run_prune PRUNE_AUDIT_DAYS=90 --; [ "$rc" = 2 ] || fail "audit dry run exited $rc: $out_text"
+grep -q 'would delete 3 audit log row(s)' <<< "$out_text" || fail "audit dry run count: $out_text"
+expect "audit rows after the audit dry run" "$(sql "$DB" 'SELECT count(*) FROM audit_logs')" 5
 
 echo "prune-roundtrip: PRUNE_AUDIT_DAYS deletes only the old audit rows"
 run_prune PRUNE_AUDIT_DAYS=90 -- --yes; [ "$rc" = 0 ] || fail "audit prune exited $rc: $out_text"
