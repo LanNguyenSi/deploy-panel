@@ -94,6 +94,15 @@ describe("docker-compose.prod.yml: fail-closed env wiring", () => {
     expect(devText).toContain("${POSTGRES_PASSWORD:-deploy_panel}");
     expect(devText).toMatch(/ALLOWED_GITHUB_LOGINS:-\}/);
   });
+
+  it(".env.example leaves POSTGRES_PASSWORD unset: a template .env keeps the prod stack refused", () => {
+    // The `:?` guard refuses only an unset or empty value, so any non-empty
+    // placeholder in the template would pass it and a prod volume would be
+    // initialized from a value public in this repo. The entry stays in the
+    // file, commented out, so it is still documented.
+    expect(envExampleKeys()).not.toContain("POSTGRES_PASSWORD");
+    expect(envExampleText).toMatch(/^# POSTGRES_PASSWORD=$/m);
+  });
 });
 
 describe("TRUSTED_RELAY_SERVER_IDS reaches the backend container", () => {
