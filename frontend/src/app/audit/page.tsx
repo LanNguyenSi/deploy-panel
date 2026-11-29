@@ -75,7 +75,7 @@ export default function AuditPage() {
                 <tr>
                   <th>Action</th>
                   <th>Target</th>
-                  <th>Detail</th>
+                  <th className="col-hide-mobile">Detail</th>
                   <th>Actor</th>
                   <th>When</th>
                 </tr>
@@ -85,7 +85,7 @@ export default function AuditPage() {
                   <tr key={e.id}>
                     <td><ActionBadge action={e.action} /></td>
                     <td style={{ color: "var(--text)", fontWeight: 500 }}>{e.target ?? "—"}</td>
-                    <td style={{ color: "var(--text-secondary)", fontSize: "var(--text-xs)" }}>
+                    <td className="col-hide-mobile" style={{ color: "var(--text-secondary)", fontSize: "var(--text-xs)" }}>
                       {e.detail ?? "—"}
                     </td>
                     <td><ActorBadge actor={e.actor} /></td>

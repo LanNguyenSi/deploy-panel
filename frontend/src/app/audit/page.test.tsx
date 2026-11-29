@@ -154,3 +154,25 @@ describe("AuditPage - one label map for badges and pills", () => {
     expect(screen.queryByText("app.secret.set")).not.toBeInTheDocument();
   });
 });
+
+// The base globals.css hid columns 4 and 5 of every .table on mobile, which
+// for this page meant Actor and When: the two columns that say who did what.
+// Hiding is per-column now, so only Detail is marked secondary here.
+describe("AuditPage - mobile column marking", () => {
+  it("marks only the Detail column with col-hide-mobile", async () => {
+    await renderPage();
+
+    const heads = [...document.querySelectorAll("thead th")];
+    expect(heads.map((h) => h.textContent)).toEqual(["Action", "Target", "Detail", "Actor", "When"]);
+    expect(heads[2]).toHaveClass("col-hide-mobile");
+    for (const i of [0, 1, 3, 4]) expect(heads[i]).not.toHaveClass("col-hide-mobile");
+
+    for (const target of ["vps-01", "agent-tasks", "old-row"]) {
+      const cells = [...rowOf(target).children];
+      expect(cells[2]).toHaveClass("col-hide-mobile");
+      // Actor (3) and When (4) stay visible at 768px and below.
+      expect(cells[3]).not.toHaveClass("col-hide-mobile");
+      expect(cells[4]).not.toHaveClass("col-hide-mobile");
+    }
+  });
+});

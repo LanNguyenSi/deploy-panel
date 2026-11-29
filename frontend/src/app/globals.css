@@ -1329,11 +1329,24 @@ a.status-row:hover .status-row-subject {
     grid-template-columns: 1fr;
   }
 
-  .table th:nth-child(4),
-  .table td:nth-child(4),
-  .table th:nth-child(5),
-  .table td:nth-child(5) {
+  /* Secondary columns hide on mobile only when the page marks them: each
+     table's own secondary th/td carry .col-hide-mobile, so a page whose
+     columns 4 and 5 are primary (the audit log's Actor and When) keeps them. */
+  .col-hide-mobile {
     display: none;
+  }
+
+  /* The actions cell stacks its buttons here, which drops the column to one
+     button wide; the wrapper's overflow-x: auto stays as the fallback for a
+     table whose remaining columns still need more width than the screen. */
+  .col-actions-mobile > * {
+    display: block;
+    width: max-content;
+    margin-left: auto;
+  }
+
+  .col-actions-mobile > * + * {
+    margin-top: var(--space-1);
   }
 
   .action-group-secondary {

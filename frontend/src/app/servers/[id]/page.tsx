@@ -578,7 +578,7 @@ export default function ServerDetailPage() {
               type="checkbox"
               checked={selected.size === apps.length && apps.length > 0}
               onChange={toggleSelectAll}
-              style={{ accentColor: "var(--primary)" }}
+              style={{ accentColor: "var(--primary)", width: 24, height: 24, margin: 0, flexShrink: 0 }}
             />
             {selected.size > 0 ? `${selected.size} selected` : "Select all"}
           </label>

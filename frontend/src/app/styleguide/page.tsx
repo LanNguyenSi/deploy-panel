@@ -522,8 +522,8 @@ export default function StyleguidePage() {
                 <th>Status</th>
                 <th>App</th>
                 <th>Server</th>
-                <th>Duration</th>
-                <th>When</th>
+                <th className="col-hide-mobile">Duration</th>
+                <th className="col-hide-mobile">When</th>
               </tr>
             </thead>
             <tbody>
@@ -531,36 +531,36 @@ export default function StyleguidePage() {
                 <td><span className="badge badge-success">success</span></td>
                 <td style={{ fontWeight: 500, color: "var(--text)" }}>api-gateway</td>
                 <td style={{ color: "var(--text-secondary)" }}>prod-vps-01</td>
-                <td style={{ color: "var(--muted)" }}>12.4s</td>
-                <td style={{ color: "var(--muted)" }}>2m ago</td>
+                <td className="col-hide-mobile" style={{ color: "var(--muted)" }}>12.4s</td>
+                <td className="col-hide-mobile" style={{ color: "var(--muted)" }}>2m ago</td>
               </tr>
               <tr>
                 <td><span className="badge badge-info">running</span></td>
                 <td style={{ fontWeight: 500, color: "var(--text)" }}>frontend</td>
                 <td style={{ color: "var(--text-secondary)" }}>prod-vps-01</td>
-                <td style={{ color: "var(--muted)" }}>—</td>
-                <td style={{ color: "var(--muted)" }}>just now</td>
+                <td className="col-hide-mobile" style={{ color: "var(--muted)" }}>—</td>
+                <td className="col-hide-mobile" style={{ color: "var(--muted)" }}>just now</td>
               </tr>
               <tr className="row-expanded">
                 <td><span className="badge badge-warning">rolled_back</span></td>
                 <td style={{ fontWeight: 500, color: "var(--text)" }}>worker</td>
                 <td style={{ color: "var(--text-secondary)" }}>staging-vps</td>
-                <td style={{ color: "var(--muted)" }}>8.1s</td>
-                <td style={{ color: "var(--muted)" }}>1h ago</td>
+                <td className="col-hide-mobile" style={{ color: "var(--muted)" }}>8.1s</td>
+                <td className="col-hide-mobile" style={{ color: "var(--muted)" }}>1h ago</td>
               </tr>
               <tr>
                 <td><span className="badge badge-danger">failed</span></td>
                 <td style={{ fontWeight: 500, color: "var(--text)" }}>scheduler</td>
                 <td style={{ color: "var(--text-secondary)" }}>staging-vps</td>
-                <td style={{ color: "var(--muted)" }}>3.2s</td>
-                <td style={{ color: "var(--muted)" }}>3h ago</td>
+                <td className="col-hide-mobile" style={{ color: "var(--muted)" }}>3.2s</td>
+                <td className="col-hide-mobile" style={{ color: "var(--muted)" }}>3h ago</td>
               </tr>
               <tr>
                 <td><span className="badge badge-neutral">pending</span></td>
                 <td style={{ fontWeight: 500, color: "var(--text)" }}>notifier</td>
                 <td style={{ color: "var(--text-secondary)" }}>prod-vps-02</td>
-                <td style={{ color: "var(--muted)" }}>—</td>
-                <td style={{ color: "var(--muted)" }}>scheduled</td>
+                <td className="col-hide-mobile" style={{ color: "var(--muted)" }}>—</td>
+                <td className="col-hide-mobile" style={{ color: "var(--muted)" }}>scheduled</td>
               </tr>
             </tbody>
           </table>

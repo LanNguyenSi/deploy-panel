@@ -1,0 +1,76 @@
+import { render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Providers } from "@/components/Providers";
+import ScheduledPage from "./page";
+
+// The base globals.css hid columns 4 and 5 of every .table at 768px and below,
+// which for this page meant Force and Created (intended) and left the Actions
+// cell on one nowrap line that ran off a 390px screen. Hiding is a per-column
+// class now, and the Actions cell carries the class that stacks its buttons.
+
+const mGetScheduledDeploys = vi.fn();
+const mCancelScheduledDeploy = vi.fn();
+
+vi.mock("@/lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api")>();
+  return {
+    ...actual,
+    getScheduledDeploys: (...args: unknown[]) => mGetScheduledDeploys(...args),
+    cancelScheduledDeploy: (...args: unknown[]) => mCancelScheduledDeploy(...args),
+  };
+});
+
+const SCHEDULED = {
+  scheduled: [
+    {
+      id: "sc-1",
+      serverId: "srv-a",
+      appName: "telerithm",
+      scheduledFor: new Date(Date.now() + 3 * 3_600_000).toISOString(),
+      force: true,
+      status: "pending",
+      deployId: null,
+      createdAt: new Date(Date.now() - 60_000).toISOString(),
+      server: { name: "vps-01" },
+    },
+  ],
+};
+
+async function renderPage() {
+  mGetScheduledDeploys.mockResolvedValue(SCHEDULED);
+  render(
+    <Providers>
+      <ScheduledPage />
+    </Providers>,
+  );
+  await screen.findByText("telerithm");
+}
+
+afterEach(() => {
+  vi.clearAllMocks();
+});
+
+describe("ScheduledPage - mobile column marking", () => {
+  it("marks Force and Created as secondary and the Actions cell as stackable", async () => {
+    await renderPage();
+
+    const heads = [...document.querySelectorAll("thead th")];
+    expect(heads.map((h) => h.textContent)).toEqual([
+      "When",
+      "Server",
+      "App",
+      "Force",
+      "Created",
+      "Actions",
+    ]);
+    for (const i of [3, 4]) expect(heads[i]).toHaveClass("col-hide-mobile");
+    for (const i of [0, 1, 2, 5]) expect(heads[i]).not.toHaveClass("col-hide-mobile");
+
+    const cells = [...screen.getByText("telerithm").closest("tr")!.children];
+    expect(cells).toHaveLength(6);
+    for (const i of [3, 4]) expect(cells[i]).toHaveClass("col-hide-mobile");
+    // When, Server, App stay; the Actions cell stays visible and stacks.
+    for (const i of [0, 1, 2, 5]) expect(cells[i]).not.toHaveClass("col-hide-mobile");
+    expect(cells[5]).toHaveClass("col-actions-mobile");
+  });
+});
