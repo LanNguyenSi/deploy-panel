@@ -25,7 +25,9 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -35,6 +37,7 @@ import {
   scheduleDeploy,
   type ScheduledDeployInfo,
 } from "@/lib/api";
+import { acquireInert, releaseInert } from "@/lib/inert";
 
 interface ScheduleContextValue {
   scheduleDialog: (serverId: string, appName: string) => Promise<void>;
@@ -127,6 +130,11 @@ export function ScheduleDialogProvider({ children }: { children: ReactNode }) {
   const [pending, setPending] = useState<ScheduledDeployInfo[]>([]);
   const [loadingPending, setLoadingPending] = useState(false);
 
+  const panelRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const dateInputId = useId();
+  const hintId = useId();
+
   // Stable IANA timezone label for the footer hint. We deliberately do
   // NOT also show an offset abbreviation ("CET", "PDT") because those
   // are locale-dependent and brittle to parse from toLocaleTimeString —
@@ -170,26 +178,82 @@ export function ScheduleDialogProvider({ children }: { children: ReactNode }) {
       .finally(() => setLoadingPending(false));
   }, [dialog]);
 
-  // Global Escape handler — matches PromptDialog. Backdrop onKeyDown is
-  // unreliable when focus lives inside a datetime-local input (Firefox
-  // swallows Escape on the native picker). A window-level listener fires
-  // regardless of which element has focus.
-  useEffect(() => {
-    if (!dialog) return;
-    function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") {
-        dialog?.resolve();
-        setDialog(null);
-      }
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [dialog]);
-
   function handleClose() {
     dialog?.resolve();
     setDialog(null);
   }
+
+  // Always points at the latest handleClose so the window listener below does
+  // not need to be re-registered when the dialog state changes.
+  const closeRef = useRef(handleClose);
+  closeRef.current = handleClose;
+
+  const isOpen = dialog !== null;
+
+  // Focus containment, mirroring ConfirmProvider: while the dialog is open the
+  // app shell behind it is inert, focus starts in the date input, Tab and
+  // Shift+Tab cycle over the panel's enabled focusables, Escape closes, and on
+  // close the shell is released and focus returns to the opener. One keydown
+  // handler serves both Escape and Tab (it replaced the old Escape-only
+  // listener, so a keydown never resolves the dialog twice). The provider
+  // renders the dialog outside `.app-layout` (Providers.tsx wraps AppShell),
+  // so inerting the shell regions never inerts the dialog itself.
+  useEffect(() => {
+    if (!isOpen) return;
+
+    // Remember the opener so focus can go back to it on close.
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+    // Same shell-region selection and reference-counted ownership as
+    // ConfirmDialog: a region another feature already holds (e.g. the mobile
+    // drawer on `.app-content`) stays inert after this dialog closes.
+    const shell = document.querySelector(".app-layout");
+    const regions = shell
+      ? Array.from(shell.querySelectorAll(":scope > .skip-link, :scope > .app-content, :scope > aside, :scope > header"))
+      : [];
+    regions.forEach((el) => acquireInert(el));
+
+    const focusTimer = setTimeout(() => inputRef.current?.focus(), 0);
+
+    // On window, not on the backdrop div: that div never holds focus, so a
+    // keydown handler there never fires.
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        closeRef.current();
+        return;
+      }
+      if (e.key !== "Tab") return;
+      // Recomputed on every Tab: Schedule/Close enable and disable while the
+      // dialog is open, and pending rows (each with a Cancel button) come and
+      // go. The panel always holds the four preset buttons and the input.
+      const panel = panelRef.current!;
+      const focusable = Array.from(
+        panel.querySelectorAll<HTMLElement>("button:not([disabled]), input:not([disabled])"),
+      );
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
+      if (!panel.contains(active)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      } else if (e.shiftKey && active === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && active === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+
+    return () => {
+      clearTimeout(focusTimer);
+      window.removeEventListener("keydown", onKeyDown);
+      regions.forEach((el) => releaseInert(el));
+      // focus() on an element that left the document is a no-op.
+      opener?.focus();
+    };
+  }, [isOpen]);
 
   async function handleSubmit() {
     if (!dialog) return;
@@ -260,6 +324,7 @@ export function ScheduleDialogProvider({ children }: { children: ReactNode }) {
           onClick={handleClose}
         >
           <div
+            ref={panelRef}
             className="animate-slide-up"
             onClick={(e) => e.stopPropagation()}
             style={{
@@ -274,7 +339,7 @@ export function ScheduleDialogProvider({ children }: { children: ReactNode }) {
               boxShadow: "var(--shadow-lg)",
             }}
           >
-            <h3
+            <h2
               id="schedule-title"
               style={{
                 fontSize: "var(--text-lg)",
@@ -284,7 +349,7 @@ export function ScheduleDialogProvider({ children }: { children: ReactNode }) {
               }}
             >
               Schedule deploy
-            </h3>
+            </h2>
             <p
               style={{
                 fontSize: "var(--text-sm)",
@@ -318,6 +383,7 @@ export function ScheduleDialogProvider({ children }: { children: ReactNode }) {
 
             {/* Datetime input */}
             <label
+              htmlFor={dateInputId}
               style={{
                 display: "block",
                 fontSize: "var(--text-sm)",
@@ -328,6 +394,9 @@ export function ScheduleDialogProvider({ children }: { children: ReactNode }) {
               Deploy at
             </label>
             <input
+              ref={inputRef}
+              id={dateInputId}
+              aria-describedby={hintId}
               type="datetime-local"
               value={value}
               // Deliberately no `min` attribute — recomputing it on
@@ -339,6 +408,7 @@ export function ScheduleDialogProvider({ children }: { children: ReactNode }) {
               style={{ width: "100%", marginBottom: "var(--space-1)" }}
             />
             <div
+              id={hintId}
               style={{
                 fontSize: "var(--text-xs)",
                 color: "var(--muted)",
@@ -375,6 +445,7 @@ export function ScheduleDialogProvider({ children }: { children: ReactNode }) {
 
             {error && (
               <div
+                role="alert"
                 style={{
                   fontSize: "var(--text-xs)",
                   color: "var(--danger, #dc2626)",
