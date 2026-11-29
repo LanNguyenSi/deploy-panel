@@ -1349,8 +1349,9 @@ a.status-row:hover .status-row-subject {
     margin-top: var(--space-1);
   }
 
-  /* One unbreakable date chunk (the scheduled page's mono When value) is
-     enough to push a stacked table past a phone screen. `anywhere` (not
+  /* One unbreakable chunk (the scheduled page's mono When date, a long
+     audit Target or Actor id) is enough to push a table past a phone
+     screen. `anywhere` (not
      `break-word`) also shrinks the column's min-content contribution,
      which is what actually relieves the overflow. Opt-in per cell. */
   .col-wrap-mobile {
