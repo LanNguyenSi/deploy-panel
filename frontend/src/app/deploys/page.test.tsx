@@ -291,3 +291,42 @@ describe("DeploysPage - status labels and filter", () => {
     );
   });
 });
+
+// Mobile hiding moved from a global positional rule to a per-column class.
+// This page's secondary columns are Commit and Duration (what the positional
+// rule hid), and the expanded detail row spans every column, so it stays.
+describe("DeploysPage - mobile column marking", () => {
+  it("marks only Commit and Duration with col-hide-mobile", async () => {
+    const user = await renderPage();
+
+    const heads = [...document.querySelectorAll("thead th")];
+    expect(heads.map((h) => h.textContent)).toEqual(["Status", "App", "Server", "Commit", "Duration", "When"]);
+    for (const i of [3, 4]) expect(heads[i]).toHaveClass("col-hide-mobile");
+    for (const i of [0, 1, 2, 5]) expect(heads[i]).not.toHaveClass("col-hide-mobile");
+
+    const cells = [...screen.getByText("my-app").closest("tr")!.children];
+    expect(cells).toHaveLength(6);
+    for (const i of [3, 4]) expect(cells[i]).toHaveClass("col-hide-mobile");
+    for (const i of [0, 1, 2, 5]) expect(cells[i]).not.toHaveClass("col-hide-mobile");
+
+    mGetDeployDetail.mockResolvedValueOnce({
+      deploy: {
+        id: "deploy-1", serverId: "srv-a", appId: "app-a", commitBefore: "aaa", commitAfter: "bbb",
+        status: "failed", duration: 4200, log: null, triggeredBy: "manual",
+        createdAt: "2026-08-24T00:00:00.000Z",
+        app: { name: "my-app", repoUrl: null, branch: "main" },
+        server: { name: "srv-a", host: "1.2.3.4" },
+        steps: [], compareUrl: null,
+      },
+    });
+    await user.click(screen.getByText("my-app"));
+    const detailRow = await waitFor(() => {
+      const rows = [...document.querySelectorAll("tbody tr")];
+      expect(rows).toHaveLength(2);
+      return rows[1];
+    });
+    const detailCell = detailRow.children[0];
+    expect(detailCell.getAttribute("colspan")).toBe("6");
+    expect(detailCell).not.toHaveClass("col-hide-mobile");
+  });
+});

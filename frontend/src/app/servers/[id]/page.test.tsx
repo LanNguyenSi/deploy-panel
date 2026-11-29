@@ -400,6 +400,26 @@ describe("ServerDetailPage - accessible names", () => {
     expect(screen.getByRole("combobox", { name: "Deployment tag for other-app" })).toBeInTheDocument();
   });
 
+  // The per-app checkboxes got a 24x24 box earlier; the Select all box of the
+  // bulk bar kept only accentColor, so it stayed at the 13x13 native size.
+  it("gives the Select all checkbox the same 24x24 box as the per-app ones", async () => {
+    await renderPage();
+    mGetServer.mockResolvedValue(SERVER);
+    mGetApps.mockResolvedValue({
+      apps: [APPS.apps[0], { ...APPS.apps[0], id: "app-b", name: "other-app" }],
+    });
+    // Re-render with two apps (the bulk bar only shows for more than one app).
+    document.body.innerHTML = "";
+    render(
+      <Providers>
+        <ServerDetailPage />
+      </Providers>,
+    );
+    await screen.findByText("other-app");
+    const selectAll = screen.getByRole("checkbox", { name: "Select all" });
+    expect(selectAll).toHaveStyle({ width: "24px", height: "24px", margin: "0px" });
+  });
+
   it("gives the pin and URL glyph buttons aria-labels matching their titles and aria-pressed on the pin button", async () => {
     localStorage.clear();
     const user = await renderPage();

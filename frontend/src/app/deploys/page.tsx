@@ -124,8 +124,8 @@ export default function DeploysPage() {
                   <th>Status</th>
                   <th>App</th>
                   <th>Server</th>
-                  <th>Commit</th>
-                  <th>Duration</th>
+                  <th className="col-hide-mobile">Commit</th>
+                  <th className="col-hide-mobile">Duration</th>
                   <th>When</th>
                 </tr>
               </thead>
@@ -144,12 +144,12 @@ export default function DeploysPage() {
                         </button>
                       </td>
                       <td style={{ color: "var(--text-secondary)" }}>{d.server.name}</td>
-                      <td>
+                      <td className="col-hide-mobile">
                         <code style={{ fontSize: "var(--text-xs)", color: "var(--text-secondary)", background: "var(--bg-subtle)", padding: "0.125rem 0.375rem", borderRadius: "var(--radius-sm)" }}>
                           {d.commitAfter ? d.commitAfter.slice(0, 7) : "—"}
                         </code>
                       </td>
-                      <td style={{ color: "var(--muted)" }}>
+                      <td className="col-hide-mobile" style={{ color: "var(--muted)" }}>
                         {d.duration ? `${(d.duration / 1000).toFixed(1)}s` : "—"}
                       </td>
                       <td style={{ color: "var(--muted)" }}>{timeAgo(d.createdAt)}</td>
