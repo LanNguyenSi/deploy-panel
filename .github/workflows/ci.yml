@@ -347,8 +347,9 @@ jobs:
       - run: bash scripts/relay-config.test.sh
 
   backup-scripts:
-    # shellcheck and the stub-docker tests of the database backup, restore and
-    # restore-drill scripts (scripts/backup.sh, restore.sh, restore-drill.sh).
+    # shellcheck and the stub-docker tests of the database backup, restore,
+    # restore-drill and history-pruning scripts (scripts/backup.sh, restore.sh,
+    # restore-drill.sh, prune-history.sh).
     # No container or Postgres is needed: a fake `docker` on PATH stands in.
     runs-on: ubuntu-latest
     steps:
@@ -358,17 +359,20 @@ jobs:
           shellcheck scripts/backup.sh scripts/backup.test.sh \
             scripts/restore.sh scripts/restore.test.sh \
             scripts/restore-drill.sh scripts/restore-drill.test.sh \
-            scripts/backup-roundtrip.sh
+            scripts/prune-history.sh scripts/prune-history.test.sh \
+            scripts/backup-roundtrip.sh scripts/prune-history-roundtrip.sh
           bash scripts/backup.test.sh
           bash scripts/restore.test.sh
           bash scripts/restore-drill.test.sh
+          bash scripts/prune-history.test.sh
 
   backup-roundtrip:
     # Round-trips a seeded database through the REAL scripts/backup.sh and
     # scripts/restore.sh against a Postgres 16 service container (see
     # scripts/backup-roundtrip.sh). The stub tests above cannot notice a drifted
     # pg_dump, pg_restore or psql option; this can. A backup that has never been
-    # restored is a hope.
+    # restored is a hope. The same service also runs scripts/prune-history.sh
+    # against a seeded database (scripts/prune-history-roundtrip.sh).
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -394,3 +398,7 @@ jobs:
           # The id of the job's own postgres service container, not a docker ps guess.
           DRILL_PG_CONTAINER: ${{ job.services.postgres.id }}
         run: bash scripts/backup-roundtrip.sh
+      - name: Prune history against the real database
+        env:
+          DRILL_PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: bash scripts/prune-history-roundtrip.sh
