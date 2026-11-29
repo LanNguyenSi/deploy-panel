@@ -258,7 +258,28 @@ A restored dump meets the schema migrations on the backend's next start (see "Da
 
 The drill proves that the newest dump restores and is complete; it does not prove that your cron job runs, that the off-host copy arrives, or that you hold `APP_SECRETS_KEY`. Check the age of the newest dump now and then.
 
-CI runs `shellcheck` and the stub-`docker` tests of all three scripts (job `backup-scripts`: `scripts/backup.test.sh`, `scripts/restore.test.sh`, `scripts/restore-drill.test.sh`); they need no container.
+**History retention.** Two tables only ever grow: `deploys` (its `log` column holds the full output of every deploy) and `audit_logs`. The panel deletes neither, so on a busy panel they slowly fill the `pgdata` volume. `scripts/prune-history.sh` is an opt-in way to bound that; nothing runs it unless you schedule it. It prunes only this:
+
+- **Deploy logs:** the `log` of a deploy row is set to `NULL` when its status is `success`, it is older than `PRUNE_DEPLOY_LOG_DAYS` (default 90) and it is not one of the newest 20 deploys of its app (any status counts toward the 20). The row itself (status, commits, duration, trigger) stays, and no deploy row is ever deleted. The logs of `failed`, `rolled_back` and `interrupted` deploys are never touched: the API derives the `outcome` of a failed deploy from its log, and the app status fallback and the startup recovery recognise blocked deploys by their log. A successful deploy's outcome is `success` whatever its log, and those two lookbacks read at most the newest 20 deploys of an app, which stay intact.
+- **Audit log:** kept forever by default. Only when `PRUNE_AUDIT_DAYS` is set (a whole number of days, at least 1) are rows older than that deleted.
+
+Both changes run in one transaction, followed by `VACUUM (ANALYZE)` on the touched tables. That is a plain `VACUUM`, not `VACUUM FULL`: the freed space is reused by later rows but is not returned to the host, so the volume stops growing instead of shrinking. Without `--yes` the script writes nothing: it prints how many rows it would change and exits 2. An empty variable counts as unset; `0`, a negative number, a non-number or more than 9 digits is refused with exit 2, as is a stopped `db` service or the development compose file.
+
+```cron
+43 3 * * 0 cd /path/to/deploy-panel && scripts/prune-history.sh --yes >> "$HOME/deploy-panel-prune.log" 2>&1
+```
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PRUNE_COMPOSE_FILE` | `docker-compose.prod.yml` in the checkout | Compose file of the stack to prune (the checkout's `docker-compose.yml` is refused) |
+| `PRUNE_DB_SERVICE` | `db` | Compose service that runs Postgres |
+| `PG_USER`, `PG_DB` | `deploy_panel`, `deploy_panel` | Role and database name, as for `backup.sh` |
+| `PRUNE_DEPLOY_LOG_DAYS` | `90` | Age after which a successful deploy's log is cleared |
+| `PRUNE_AUDIT_DAYS` | (unset) | Unset or empty: the audit log is not touched. Otherwise rows older than this many days are deleted |
+
+Take a backup before the first run (`scripts/backup.sh`); a pruned log cannot be recovered except from a dump. To see how much the two tables hold, run `docker compose -f docker-compose.prod.yml exec -T db psql -U deploy_panel -c "SELECT relname, pg_size_pretty(pg_total_relation_size(oid)) FROM pg_class WHERE relname IN ('deploys', 'audit_logs')"`.
+
+CI runs `shellcheck` and the stub-`docker` tests of the backup, restore, restore-drill and prune scripts (job `backup-scripts`: `scripts/backup.test.sh`, `scripts/restore.test.sh`, `scripts/restore-drill.test.sh`, `scripts/prune-history.test.sh`); they need no container. Job `backup-roundtrip` also runs `scripts/prune-history.sh` against a seeded Postgres 16 (`scripts/prune-history-roundtrip.sh`).
 
 ## Security model
 
