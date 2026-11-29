@@ -134,9 +134,9 @@ describe("ServersPage: relay outdated badge, one-click self-update, and SSH fall
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("89b3f8b → 6b2c7bb");
 
-    // The fallback sits next to a btn-primary and a btn-secondary; the base
-    // btn-ghost (transparent border, transparent background) did not read as
-    // a button at all, so it now matches its neighbours.
+    // The fallback sits next to a btn-primary and a btn-secondary; btn-ghost
+    // (transparent border, transparent background) does not read as a button
+    // beside them, so the fallback matches its neighbours as btn-secondary.
     const fallback = screen.getByRole("button", { name: "Update via SSH (fallback)" });
     expect(fallback).toHaveClass("btn", "btn-secondary", "btn-sm");
     expect(fallback).not.toHaveClass("btn-ghost");

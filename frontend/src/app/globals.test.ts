@@ -72,10 +72,11 @@ describe("globals.css", () => {
     expect(rule(":root")).toContain("color-scheme: dark");
   });
 
-  // The base hid columns 4 and 5 of EVERY .table by position, which took the
-  // audit log's Actor and When (its 4th and 5th columns) with them. Hiding is
-  // now opt-in per column, so a page decides which of its own columns are
-  // secondary, and no table loses a column it never marked.
+  // A positional nth-child rule would hide columns 4 and 5 of EVERY .table,
+  // which would take the audit log's Actor and When (its 4th and 5th
+  // columns) with them. Hiding is opt-in per column, so a page decides
+  // which of its own columns are secondary, and no table loses a column it
+  // never marked.
   it("hides mobile columns by an opt-in class inside the 768px block only", () => {
     expect(css).not.toMatch(/\.table\s+(th|td):nth-child\(/);
     const mobile = mediaBlock("(max-width: 768px)");

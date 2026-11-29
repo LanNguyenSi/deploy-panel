@@ -3,10 +3,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Providers } from "@/components/Providers";
 import ScheduledPage from "./page";
 
-// The base globals.css hid columns 4 and 5 of every .table at 768px and below,
-// which for this page meant Force and Created (intended) and left the Actions
-// cell on one nowrap line that ran off a 390px screen. Hiding is a per-column
-// class now, and the Actions cell carries the class that stacks its buttons.
+// A global nth-child rule would hide columns 4 and 5 of every .table at
+// 768px and below, which for this page would mean Force and Created
+// (intended). Hiding is a per-column class, and the Actions cell carries
+// the class that stacks its buttons so they fit a 390px screen.
 
 const mGetScheduledDeploys = vi.fn();
 const mCancelScheduledDeploy = vi.fn();

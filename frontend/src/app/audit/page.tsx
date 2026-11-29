@@ -84,11 +84,11 @@ export default function AuditPage() {
                 {entries.map((e) => (
                   <tr key={e.id}>
                     <td><ActionBadge action={e.action} /></td>
-                    <td style={{ color: "var(--text)", fontWeight: 500 }}>{e.target ?? "—"}</td>
+                    <td className="col-wrap-mobile" style={{ color: "var(--text)", fontWeight: 500 }}>{e.target ?? "—"}</td>
                     <td className="col-hide-mobile" style={{ color: "var(--text-secondary)", fontSize: "var(--text-xs)" }}>
                       {e.detail ?? "—"}
                     </td>
-                    <td><ActorBadge actor={e.actor} /></td>
+                    <td className="col-wrap-mobile"><ActorBadge actor={e.actor} /></td>
                     <td style={{ color: "var(--muted)" }}>{timeAgo(e.createdAt)}</td>
                   </tr>
                 ))}

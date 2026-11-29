@@ -155,9 +155,10 @@ describe("AuditPage - one label map for badges and pills", () => {
   });
 });
 
-// The base globals.css hid columns 4 and 5 of every .table on mobile, which
-// for this page meant Actor and When: the two columns that say who did what.
-// Hiding is per-column now, so only Detail is marked secondary here.
+// A global nth-child rule would hide columns 4 and 5 of every .table on
+// mobile, which for this page would mean Actor and When: the two columns
+// that say who did what. Hiding is per-column, so only Detail is marked
+// secondary here.
 describe("AuditPage - mobile column marking", () => {
   it("marks only the Detail column with col-hide-mobile", async () => {
     await renderPage();
@@ -173,6 +174,24 @@ describe("AuditPage - mobile column marking", () => {
       // Actor (3) and When (4) stay visible at 768px and below.
       expect(cells[3]).not.toHaveClass("col-hide-mobile");
       expect(cells[4]).not.toHaveClass("col-hide-mobile");
+    }
+  });
+});
+
+// Target and Actor can hold one long unbreakable value (an id like
+// agent:claude_reviewer_xhigh), which would hold the table open past a
+// 390px screen and push the When column out of the card. Those cells carry
+// the opt-in wrap class; Action (a short label) and When ("Nm ago") do not.
+describe("AuditPage - mobile wrapping of unbreakable values", () => {
+  it("marks the Target and Actor cells with col-wrap-mobile, not Action or When", async () => {
+    await renderPage();
+
+    for (const target of ["vps-01", "agent-tasks", "old-row"]) {
+      const cells = [...rowOf(target).children];
+      expect(cells[1]).toHaveClass("col-wrap-mobile");
+      expect(cells[3]).toHaveClass("col-wrap-mobile");
+      expect(cells[0]).not.toHaveClass("col-wrap-mobile");
+      expect(cells[4]).not.toHaveClass("col-wrap-mobile");
     }
   });
 });
