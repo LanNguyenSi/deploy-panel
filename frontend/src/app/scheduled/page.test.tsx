@@ -73,4 +73,18 @@ describe("ScheduledPage - mobile column marking", () => {
     for (const i of [0, 1, 2, 5]) expect(cells[i]).not.toHaveClass("col-hide-mobile");
     expect(cells[5]).toHaveClass("col-actions-mobile");
   });
+
+  // The stacked actions still left the mono When date as one unbreakable
+  // chunk past a 390px screen, so the When cell carries the wrap class. It
+  // is opt-in: the header and every other cell must stay without it.
+  it("marks only the When cell as wrap-able", async () => {
+    await renderPage();
+
+    const heads = [...document.querySelectorAll("thead th")];
+    expect(heads[0]).not.toHaveClass("col-wrap-mobile");
+
+    const cells = [...screen.getByText("telerithm").closest("tr")!.children];
+    expect(cells[0]).toHaveClass("col-wrap-mobile");
+    for (const i of [1, 2, 3, 4, 5]) expect(cells[i]).not.toHaveClass("col-wrap-mobile");
+  });
 });

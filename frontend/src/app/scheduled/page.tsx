@@ -284,7 +284,7 @@ export default function ScheduledPage() {
             <tbody>
               {filtered.map((item) => (
                 <tr key={item.id}>
-                  <td>
+                  <td className="col-wrap-mobile">
                     <div style={{ fontFamily: "var(--font-mono-stack, monospace)" }}>
                       {new Date(item.scheduledFor).toLocaleString()}
                     </div>

@@ -89,4 +89,18 @@ describe("globals.css", () => {
     expect(mobile).toMatch(/\.col-actions-mobile > \*\s*{\s*display:\s*block;/);
     expect(css.match(/\.col-actions-mobile/g)).toHaveLength(2);
   });
+
+  // The scheduled page's mono When date is one unbreakable chunk that kept
+  // the stacked table wider than a 390px screen even with the actions
+  // stacked. Wrapping is opt-in per cell, declared only inside the mobile
+  // block, and must use `anywhere` (the one spelling that also shrinks
+  // min-content, which is what relieves the wrapper's overflow).
+  it("lets a marked cell wrap inside the 768px block only", () => {
+    const mobile = mediaBlock("(max-width: 768px)");
+    expect(mobile).toMatch(
+      /\.col-wrap-mobile\s*{\s*white-space:\s*normal;\s*overflow-wrap:\s*anywhere;\s*}/,
+    );
+    // One declaration only: outside the block the class must change nothing.
+    expect(css.match(/\.col-wrap-mobile\s*{/g)).toHaveLength(1);
+  });
 });

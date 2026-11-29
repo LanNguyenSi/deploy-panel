@@ -1349,6 +1349,15 @@ a.status-row:hover .status-row-subject {
     margin-top: var(--space-1);
   }
 
+  /* One unbreakable date chunk (the scheduled page's mono When value) is
+     enough to push a stacked table past a phone screen. `anywhere` (not
+     `break-word`) also shrinks the column's min-content contribution,
+     which is what actually relieves the overflow. Opt-in per cell. */
+  .col-wrap-mobile {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
   .action-group-secondary {
     border-left: none;
     padding-left: 0;
