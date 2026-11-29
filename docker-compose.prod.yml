@@ -157,4 +157,8 @@ volumes:
 networks:
   traefik:
     external: true
+  # db-only network with no gateway: the db has no egress and no external DNS.
+  # The backend keeps its egress through `traefik`. Changing this flag needs a
+  # one-time network recreation (see the CHANGELOG upgrade note).
   internal:
+    internal: true
