@@ -84,7 +84,7 @@ run_script() {
   while [ "$#" -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
   shift
   env PATH="$WORK/bin:$PATH" BACKUP_COMPOSE_FILE="$WORK/compose.yml" BACKUP_DIR="$WORK/backups" \
-    TMPDIR="$WORK/tmp" PG_USER="$PG_ROLE" "${envs[@]}" "$REPO_ROOT/scripts/$script" "$@"
+    TMPDIR="$WORK/tmp" PG_USER="$PG_ROLE" ${envs[@]+"${envs[@]}"} "$REPO_ROOT/scripts/$script" "$@"
 }
 
 # The script drops and creates databases: refuse the production container. The name alone
