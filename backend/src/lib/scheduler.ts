@@ -4,6 +4,7 @@ import { recoverStuckDeploys } from "./startup.js";
 import { assertServerTargetsAllowed } from "../services/probe-guard.js";
 import { isValidAppName } from "./app-name.js";
 import { connectGuardRequired } from "./connect-guard.js";
+import { audit } from "./audit.js";
 
 const CHECK_INTERVAL = 60_000; // 1 minute
 
@@ -62,6 +63,7 @@ export async function checkScheduled() {
         data: { status: "cancelled" },
       });
       console.warn(`[scheduler] Cancelled scheduled deploy ${entry.id}: app name ${JSON.stringify(entry.appName)} is not a safe path segment`);
+      await audit("schedule.cancel", entry.appName, "cancelled by the scheduler: app name is not a safe path segment", "scheduler", null);
       continue;
     }
 

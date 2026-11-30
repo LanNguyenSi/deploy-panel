@@ -15,6 +15,9 @@ vi.mock("../src/lib/prisma.js", () => ({
       create: vi.fn(),
       update: vi.fn(),
     },
+    auditLog: {
+      create: vi.fn().mockResolvedValue({}),
+    },
   },
 }));
 
@@ -39,6 +42,7 @@ const mDeploy = prisma.deploy as unknown as {
   create: ReturnType<typeof vi.fn>;
   update: ReturnType<typeof vi.fn>;
 };
+const mAuditLog = (prisma as unknown as { auditLog: { create: ReturnType<typeof vi.fn> } }).auditLog;
 const mStreamDeploy = streamDeploy as unknown as ReturnType<typeof vi.fn>;
 
 // A due entry with all required fields for the scheduler
@@ -252,6 +256,76 @@ describe("checkScheduled — invalid app names are cancelled before any write", 
     expect(mApp.upsert).toHaveBeenCalledOnce();
     expect(mApp.upsert.mock.calls[0][0].where.serverId_name.name).toBe("my-app");
     expect(mDeploy.create).toHaveBeenCalledOnce();
+    expect(mStreamDeploy).toHaveBeenCalledOnce();
+    expect(mStreamDeploy).toHaveBeenCalledWith(expect.objectContaining({ appName: "my-app" }));
+  });
+});
+
+// ── Audit record for a scheduler cancellation ─────────────────────────────────
+//
+// An operator looking for a scheduled deploy that never ran must find an
+// audit row saying the scheduler cancelled it and why. Same action the user
+// cancel route already uses (schedule.cancel), but a system actor with no
+// user id, so the row is admin-visible like other unattributed rows.
+
+describe("checkScheduled — a cancellation is audited as schedule.cancel", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it.each(["../x", ".."])("due entry named %j: one audit row with action schedule.cancel, target the raw name, actor scheduler, actorUserId null", async (appName) => {
+    // The server row has an owner: the audit is a system action, actorUserId
+    // must stay null, never fall back to the server owner's id.
+    mScheduledDeploy.findMany.mockResolvedValue([
+      makeDueEntry({ appName, server: { id: "srv-a", name: "my-server", relayUrl: "http://relay.example", relayToken: "relay-tok", userId: "user-1" } }),
+    ]);
+    mScheduledDeploy.update.mockResolvedValue({});
+
+    await checkScheduled();
+
+    expect(mAuditLog.create).toHaveBeenCalledOnce();
+    expect(mAuditLog.create).toHaveBeenCalledWith({
+      data: {
+        action: "schedule.cancel",
+        target: appName,
+        detail: "cancelled by the scheduler: app name is not a safe path segment",
+        actor: "scheduler",
+        actorUserId: null,
+      },
+    });
+  });
+
+  it("a valid entry in the same tick writes no audit row", async () => {
+    mScheduledDeploy.findMany.mockResolvedValue([makeDueEntry({ appName: "my-app" })]);
+    mScheduledDeploy.update.mockResolvedValue({});
+    mApp.upsert.mockResolvedValue({ id: "app-1", name: "my-app", status: "healthy" });
+    mApp.update.mockResolvedValue({});
+    mDeploy.create.mockResolvedValue({ id: "deploy-1" });
+
+    await checkScheduled();
+
+    expect(mAuditLog.create).not.toHaveBeenCalled();
+  });
+
+  it("a rejected audit write does not stop the tick: the valid entry still runs", async () => {
+    mScheduledDeploy.findMany.mockResolvedValue([
+      makeDueEntry({ id: "sched-bad", appName: "../x" }),
+      makeDueEntry({ id: "sched-good", appName: "my-app" }),
+    ]);
+    mScheduledDeploy.update.mockResolvedValue({});
+    mApp.upsert.mockResolvedValue({ id: "app-1", name: "my-app", status: "healthy" });
+    mApp.update.mockResolvedValue({});
+    mDeploy.create.mockResolvedValue({ id: "deploy-1" });
+    mAuditLog.create.mockRejectedValueOnce(new Error("audit db down"));
+
+    await expect(checkScheduled()).resolves.toBeUndefined();
+
+    // The cancellation update still landed, and the valid neighbour got its
+    // full flow despite the failing audit write.
+    expect(mScheduledDeploy.update).toHaveBeenCalledWith({
+      where: { id: "sched-bad" },
+      data: { status: "cancelled" },
+    });
     expect(mStreamDeploy).toHaveBeenCalledOnce();
     expect(mStreamDeploy).toHaveBeenCalledWith(expect.objectContaining({ appName: "my-app" }));
   });
