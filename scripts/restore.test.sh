@@ -456,7 +456,7 @@ term_run() {
   local pattern="$1"; shift
   : > "$FAKE_DOCKER_LOG"; rm -f "$FAKE_PSQL_STDIN"; rm -rf "$BACKUPS"
   env PATH="$FAKE_BIN:$PATH" BACKUP_COMPOSE_FILE="$COMPOSE_FILE" BACKUP_DIR="$BACKUPS" TMPDIR="$TMPD" "$@" \
-    "$RESTORE_SCRIPT" --yes "${TERM_ARGS[@]}" "$DUMP" > "$WORKDIR/term.out" 2>&1 &
+    "$RESTORE_SCRIPT" --yes ${TERM_ARGS[@]+"${TERM_ARGS[@]}"} "$DUMP" > "$WORKDIR/term.out" 2>&1 &
   local pid=$!
   for _ in $(seq 1 100); do grep -q -- "$pattern" "$FAKE_DOCKER_LOG" && break; sleep 0.1; done
   kill -TERM "$pid"
