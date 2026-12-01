@@ -462,6 +462,8 @@ async function settleRecoveredDeploy(
   return true;
 }
 
+type RecoveryAppWrite = { status: "healthy" | "unhealthy"; lastDeployAt?: Date };
+
 /**
  * One recovery App-card write (the four branches in
  * recoverBrokenDeployBody above), guarded against clobbering a NEWER deploy of
@@ -487,10 +489,13 @@ async function settleRecoveredDeploy(
  * Two forms, chosen by whether this deploy's start time could be read:
  * - start time known (the normal case): `none: { id: { not: deployId },
  *   createdAt: { gt: startedAt } }`: any OTHER Deploy row of the app created
- *   after this one, whatever its status (a newer deploy that already finished
- *   still owns the card it left behind), keeps the card. `id: { not }` excludes
+ *   after this one keeps the card, whatever its status. `id: { not }` excludes
  *   this row itself, so the bound is strict about newer, not about "exists": a
  *   row with an equal `createdAt` is not newer and does not block the write.
+ *   Residual of "any newer row wins": a newer row that never writes the card
+ *   itself, a rollback or a scheduled deploy refused before dispatch, leaves
+ *   the card as it is (`deploying` after a dropped stream) until the
+ *   stuck-sweep reconciles it.
  * - start time unknown (the `existingDeploy` read failed or the column is null,
  *   a DB hiccup): the weaker fallback `none: { id: { not: deployId },
  *   status: "running" }`: write unless some other deploy of this app is
@@ -502,8 +507,6 @@ async function settleRecoveredDeploy(
  * swallowed like before, with no count known, so no line is claimed; the
  * call sites keep their own `.catch(() => {})` for the same reason.
  */
-type RecoveryAppWrite = { status: "healthy" | "unhealthy"; lastDeployAt?: Date };
-
 async function settleRecoveredAppCard(
   appId: string,
   deployId: string,

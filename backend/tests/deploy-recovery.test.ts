@@ -832,6 +832,7 @@ describe("recoverBrokenDeploy: a row settled by another writer is never rewritte
     // ...and once it came back 0, nothing else was written.
     expect((prisma.deploy as any).update).not.toHaveBeenCalled();
     expect(mAppUpdate).not.toHaveBeenCalled();
+    expect(mAppUpdatePlain).not.toHaveBeenCalled();
   });
 
   it("a Deploy row already settled failed (unhealthy verdict): neither the Deploy row nor the App row is written", async () => {
@@ -847,6 +848,7 @@ describe("recoverBrokenDeploy: a row settled by another writer is never rewritte
     // The tempting side effect here is flipping the App card `unhealthy` for
     // a row that another writer had already settled, that must not happen.
     expect(mAppUpdate).not.toHaveBeenCalled();
+    expect(mAppUpdatePlain).not.toHaveBeenCalled();
   });
 
   it("the skip is named in a log line", async () => {
@@ -871,6 +873,7 @@ describe("recoverBrokenDeploy: a row settled by another writer is never rewritte
       expect.objectContaining({ where: { id: "d1", status: "running" } }),
     );
     expect(mAppUpdate).not.toHaveBeenCalled();
+    expect(mAppUpdatePlain).not.toHaveBeenCalled();
   });
 
   it("a healthy-probe-but-rollback-verdict (failed write) on an already-settled row is skipped the same way", async () => {
@@ -887,6 +890,7 @@ describe("recoverBrokenDeploy: a row settled by another writer is never rewritte
       expect.objectContaining({ where: { id: "d1", status: "running" } }),
     );
     expect(mAppUpdate).not.toHaveBeenCalled();
+    expect(mAppUpdatePlain).not.toHaveBeenCalled();
   });
 });
 
@@ -1061,9 +1065,10 @@ describe("releaseActiveDeploy: double release and a missing release", () => {
 //
 // Guard rule, per input combination:
 // - start time readable: none of the app's OTHER Deploy rows has `createdAt`
-//   after this row's start, whatever its status. A newer deploy that already
-//   FINISHED still owns the card it left behind, so the filter carries no
-//   status; `id: { not: deployId }` excludes this row itself, so the bound is
+//   after this row's start, whatever its status. Any newer row keeps the card,
+//   one that already FINISHED included, so the filter carries no status (a
+//   newer row that never writes the card, such as a rollback, leaves it to the
+//   stuck-sweep); `id: { not: deployId }` excludes this row itself, so the bound is
 //   about "newer", not about "exists".
 // - start time unreadable (the deploy read failed, the column is null, or the
 //   row came back without the field): the weaker fallback, no OTHER Deploy row
@@ -1368,5 +1373,47 @@ describe("recoverBrokenDeploy: the App card write is guarded against a newer dep
     await recoverBrokenDeploy("d1", "a1", "srv-a", "thd", "socket hang up");
 
     expect(fake.applied).toEqual([{ status: "unhealthy" }]);
+  });
+
+  // The guard's rule is "any newer Deploy row of the app keeps the card", and
+  // a rollback row is newer even though a rollback never writes the card at
+  // dispatch: both rollback routes create the `running` row and leave the App
+  // row alone. So after a dropped stream (the card left `deploying`) recovery
+  // skips the card here instead of taking it off `deploying`, and the card
+  // stays as it is until the stuck-sweep reconciles it. The rule holds; this
+  // pins the residual rather than changing the guard.
+  it("a newer ROLLBACK row of the app counts as a newer deploy: recovery writes no App card at all and logs the rule", async () => {
+    const fake = fakeGuardedCardWrite([
+      { id: "d1", status: "running", createdAt: DEPLOY_START },
+      // A rollback row: created by a rollback route, which never touches the
+      // App card, and finished before recovery got here.
+      { id: "d-rollback", status: "rolled_back", createdAt: LATER },
+    ]);
+    mAppUpdate.mockImplementation(fake.impl);
+    mDeployFindUnique.mockResolvedValue({ log: null, createdAt: DEPLOY_START });
+    mGate.mockResolvedValue({ healthy: true });
+    mockRelayDetail({ commit: HEAD, recentDeploys: [] }); // healthy, no proof -> interrupted
+
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    await recoverBrokenDeploy("d1", "a1", "srv-a", "thd", "socket hang up");
+    const logged = logSpy.mock.calls.map((c) => String(c[0]));
+    logSpy.mockRestore();
+
+    // The guarded write was attempted once, with the start-time filter (the
+    // row's start time was readable), and the guard returned count 0 because
+    // the rollback row is newer.
+    expect(mAppUpdate).toHaveBeenCalledOnce();
+    expect(lastCall(mAppUpdate).where).toEqual(guardedWhere);
+    // No App card at all: nothing applied beyond the guarded call, and no
+    // unguarded `app.update` behind it.
+    expect(fake.applied).toEqual([]);
+    expect(mAppUpdatePlain).not.toHaveBeenCalled();
+    // No second Deploy write either: the verdict lands on its own row only.
+    expect((prisma.deploy as any).update).not.toHaveBeenCalled();
+    expect(mDeployUpdate).toHaveBeenCalledOnce();
+    expect(lastCall(mDeployUpdate).data.status).toBe("interrupted");
+    expect(
+      logged.some((s) => s.includes("newer-deploy rule") && s.includes("d1") && s.includes(DEPLOY_START.toISOString())),
+    ).toBe(true);
   });
 });
