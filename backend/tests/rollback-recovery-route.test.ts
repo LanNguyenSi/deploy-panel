@@ -31,6 +31,10 @@ vi.mock("../src/lib/prisma.js", () => ({
     app: {
       upsert: vi.fn(),
       update: vi.fn().mockResolvedValue({}),
+      // Recovery's App-card write is a guarded updateMany (settleRecoveredAppCard
+      // in deploy-recovery.ts): count 1 = no newer deploy of this app, which is
+      // the state both card assertions below run in.
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       findUnique: vi.fn().mockResolvedValue({ liveUrl: null }),
     },
     deploy: {
@@ -68,7 +72,10 @@ const mRelay = relayRequest as unknown as ReturnType<typeof vi.fn>;
 // Recovery's verdict write (the only Deploy write on this connection-lost
 // path) goes through the compare-and-set updateMany.
 const mDeployUpdate = prisma.deploy.updateMany as unknown as ReturnType<typeof vi.fn>;
-const mAppUpdate = prisma.app.update as unknown as ReturnType<typeof vi.fn>;
+// Recovery's App-card write is the guarded updateMany (a plain app.update
+// would clobber the card of a newer deploy of the same app), so this handle,
+// which both card assertions below read, is the app.updateMany mock.
+const mAppUpdate = prisma.app.updateMany as unknown as ReturnType<typeof vi.fn>;
 
 const HEAD = "abc1234";
 const FULL = "abc1234" + "d".repeat(33);
@@ -122,7 +129,7 @@ describe("rollback route with to_commit omitted: connection-lost recovery", () =
     (prisma.deploy.findUnique as any).mockResolvedValue({ log: null, createdAt: ROW_START });
     (prisma.deploy.findFirst as any).mockResolvedValue(null);
     mDeployUpdate.mockResolvedValue({ count: 1 });
-    mAppUpdate.mockResolvedValue({});
+    mAppUpdate.mockResolvedValue({ count: 1 });
   });
 
   it("id-capable relay: the id-matched rollback entry moved the repo to HEAD -> success", async () => {

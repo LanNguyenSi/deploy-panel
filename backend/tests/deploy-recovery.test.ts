@@ -5,6 +5,12 @@ vi.mock("../src/lib/prisma.js", () => ({
     app: {
       findUnique: vi.fn().mockResolvedValue({ liveUrl: "https://status.opentriologue.ai/" }),
       update: vi.fn().mockResolvedValue({}),
+      // Recovery's App-card write is guarded (see settleRecoveredAppCard in
+      // deploy-recovery.ts): an updateMany whose where clause rejects the
+      // write when a newer deploy of the app exists. count 1 = no newer
+      // deploy, which is the state every card-writing test below runs in; the
+      // newer-deploy tests override this with count 0.
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
     deploy: {
       findUnique: vi.fn().mockResolvedValue({ log: null }),
@@ -46,7 +52,13 @@ const mDeployFindUnique = (prisma.deploy as any).findUnique as ReturnType<typeof
 // `deploy.update` stays mocked but unused by recovery: it is what
 // streamDeploy/finalizeDeploy use, not this function.
 const mDeployUpdate = (prisma.deploy as any).updateMany as ReturnType<typeof vi.fn>;
-const mAppUpdate = (prisma.app as any).update as ReturnType<typeof vi.fn>;
+// Same shape for the App card: recovery writes it through the guarded
+// updateMany (settleRecoveredAppCard), so this handle (which every "what did
+// the card say" assertion below reads) is the app.updateMany mock.
+// `app.update` stays mocked but is what the deploy/rollback paths use, never
+// recovery: mAppUpdatePlain below pins that recovery never reaches for it.
+const mAppUpdate = (prisma.app as any).updateMany as ReturnType<typeof vi.fn>;
+const mAppUpdatePlain = (prisma.app as any).update as ReturnType<typeof vi.fn>;
 const mDeployFindFirst = (prisma.deploy as any).findFirst as ReturnType<typeof vi.fn>;
 const mGate = verifyDeployHealth as unknown as ReturnType<typeof vi.fn>;
 const mRelay = relayRequest as unknown as ReturnType<typeof vi.fn>;
@@ -1034,5 +1046,327 @@ describe("releaseActiveDeploy: double release and a missing release", () => {
 
     expect(getActiveDeployRefCount("leak-2")).toBe(1);
     expect(isActiveDeploy("leak-2")).toBe(true);
+  });
+});
+
+// The App-card write that follows a settled verdict must not clobber the card
+// of a NEWER deploy of the same app: recovery polls health for up to ~60s, and
+// a deploy dispatched inside that window (routes/apps.ts, routes/v1.ts or the
+// scheduler, which write `deploying` on the App row at dispatch) owns the card
+// by the time recovery gets there. All four card-writing branches therefore go
+// through one guarded updateMany (settleRecoveredAppCard in deploy-recovery.ts)
+// whose where clause carries a `deploys: { none: ... }` relation filter, so the
+// check and the write are the same statement and a dispatch landing in between
+// still wins (count 0).
+//
+// Guard rule, per input combination:
+// - start time readable: none of the app's OTHER Deploy rows has `createdAt`
+//   after this row's start, whatever its status. A newer deploy that already
+//   FINISHED still owns the card it left behind, so the filter carries no
+//   status; `id: { not: deployId }` excludes this row itself, so the bound is
+//   about "newer", not about "exists".
+// - start time unreadable (the deploy read failed, the column is null, or the
+//   row came back without the field): the weaker fallback, no OTHER Deploy row
+//   of this app is `running`. An older still-running sibling blocks the write;
+//   an older finished one does not, because nothing proves it is not this
+//   deploy's own verdict that belongs on the card.
+// Precedence: a settled-row skip (settleRecoveredDeploy) comes first and writes
+// no card at all, so every case here runs with the compare-and-set returning
+// count 1. Within the card write, the guard is the only condition: count 0 logs
+// the rule and writes nothing else (no plain App write, no second Deploy
+// write). An unreadable start time also fails the target check, which is why
+// the fallback guard appears on the healthy-after-rollback, target-not-reached
+// and unhealthy branches: the success branch is unreachable in that shape.
+describe("recoverBrokenDeploy: the App card write is guarded against a newer deploy of the app", () => {
+  const ROLLBACK_STEP = [{ name: "rollback: compose up", status: "success", durationMs: 300 }];
+
+  const guardedWhere = {
+    id: "a1",
+    deploys: { none: { id: { not: "d1" }, createdAt: { gt: DEPLOY_START } } },
+  };
+  const fallbackWhere = {
+    id: "a1",
+    deploys: { none: { id: { not: "d1" }, status: "running" } },
+  };
+
+  type CardBranch = {
+    name: string;
+    /** The verdict this branch writes to the Deploy row. */
+    deployStatus: string;
+    /** The card data the branch must hand to the guarded write (unchanged by the guard). */
+    cardData: Record<string, unknown>;
+    hasLastDeployAt: boolean;
+    /** startedAt null = the row's start time could not be read. */
+    setup: (startedAt: Date | null) => void;
+    /** Reachable with an unreadable start time (see the precedence note above). */
+    fallback: boolean;
+  };
+
+  const withStart = <T extends object>(row: T, startedAt: Date | null) =>
+    startedAt === null ? row : { ...row, createdAt: startedAt };
+
+  const BRANCHES: CardBranch[] = [
+    {
+      name: "healthy probe over a log that already shows a rollback",
+      deployStatus: "failed",
+      cardData: { status: "healthy", lastDeployAt: expect.any(Date) },
+      hasLastDeployAt: true,
+      fallback: true,
+      setup: (startedAt) => {
+        mDeployFindUnique.mockResolvedValue(withStart({ log: JSON.stringify(ROLLBACK_STEP) }, startedAt));
+        mGate.mockResolvedValue({ healthy: true });
+      },
+    },
+    {
+      name: "healthy probe whose target was not reached",
+      deployStatus: "interrupted",
+      cardData: { status: "healthy" },
+      hasLastDeployAt: false,
+      fallback: true,
+      setup: (startedAt) => {
+        mDeployFindUnique.mockResolvedValue(withStart({ log: null }, startedAt));
+        mGate.mockResolvedValue({ healthy: true });
+        mockRelayDetail({ commit: HEAD, recentDeploys: [] }); // healthy, no proof -> interrupted
+      },
+    },
+    {
+      name: "verified healthy with the relay's proof (success)",
+      deployStatus: "success",
+      cardData: { status: "healthy", lastDeployAt: expect.any(Date) },
+      hasLastDeployAt: true,
+      fallback: false,
+      setup: (startedAt) => {
+        mDeployFindUnique.mockResolvedValue(withStart({ log: null }, startedAt));
+        mGate.mockResolvedValue({ healthy: true });
+        mockTargetReached();
+      },
+    },
+    {
+      name: "unhealthy probe",
+      deployStatus: "failed",
+      cardData: { status: "unhealthy" },
+      hasLastDeployAt: false,
+      fallback: true,
+      setup: (startedAt) => {
+        mDeployFindUnique.mockResolvedValue(withStart({ log: null }, startedAt));
+        mGate.mockResolvedValue({ healthy: false, reason: "service web is restarting" });
+      },
+    },
+  ];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    // Pin both conditional writes per test: a count-0 or rejecting override
+    // below would otherwise leak past vi.clearAllMocks, which clears calls but
+    // not implementations.
+    mDeployUpdate.mockResolvedValue({ count: 1 });
+    mAppUpdate.mockResolvedValue({ count: 1 });
+    mDeployFindFirst.mockResolvedValue(null);
+    mockTargetReached();
+  });
+
+  for (const branch of BRANCHES) {
+    it(`${branch.name}: the card write is an updateMany whose where carries this deploy's id and start time as the newer-deploy guard, with the branch's data unchanged`, async () => {
+      branch.setup(DEPLOY_START);
+
+      await recoverBrokenDeploy("d1", "a1", "srv-a", "thd", "socket hang up");
+
+      // The verdict landed (count 1 = this row was still running), so the card
+      // write was reached.
+      expect(lastCall(mDeployUpdate).data.status).toBe(branch.deployStatus);
+      expect(mAppUpdate).toHaveBeenCalledOnce();
+      expect(lastCall(mAppUpdate).where).toEqual(guardedWhere);
+      expect(lastCall(mAppUpdate).data).toEqual(branch.cardData);
+      expect(lastCall(mAppUpdate).data.lastDeployAt instanceof Date).toBe(branch.hasLastDeployAt);
+      // The unguarded plain App write is gone from this branch.
+      expect(mAppUpdatePlain).not.toHaveBeenCalled();
+    });
+
+    it(`${branch.name}: count 0 (the app has a newer deploy) leaves the card alone, logs the rule, and writes nothing else`, async () => {
+      branch.setup(DEPLOY_START);
+      mAppUpdate.mockResolvedValue({ count: 0 });
+      const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+
+      await recoverBrokenDeploy("d1", "a1", "srv-a", "thd", "socket hang up");
+
+      const logged = logSpy.mock.calls.map((c) => String(c[0]));
+      logSpy.mockRestore();
+
+      expect(mAppUpdate).toHaveBeenCalledOnce();
+      expect(logged.some((s) => s.includes("newer-deploy rule") && s.includes("d1") && s.includes(DEPLOY_START.toISOString()))).toBe(
+        true,
+      );
+      // Nothing else is written: no unguarded App write, no fallback Deploy
+      // write, and the verdict compare-and-set is still the only Deploy write.
+      expect(mAppUpdatePlain).not.toHaveBeenCalled();
+      expect((prisma.deploy as any).update).not.toHaveBeenCalled();
+      expect(mDeployUpdate).toHaveBeenCalledOnce();
+    });
+  }
+
+  for (const branch of BRANCHES.filter((b) => b.fallback)) {
+    it(`${branch.name}: an unreadable start time switches the guard to "no other running deploy" of the app`, async () => {
+      branch.setup(null);
+
+      await recoverBrokenDeploy("d1", "a1", "srv-a", "thd", "socket hang up");
+
+      expect(mAppUpdate).toHaveBeenCalledOnce();
+      expect(lastCall(mAppUpdate).where).toEqual(fallbackWhere);
+      expect(lastCall(mAppUpdate).data).toEqual(branch.cardData);
+      expect(lastCall(mAppUpdate).data.lastDeployAt instanceof Date).toBe(branch.hasLastDeployAt);
+      expect(mAppUpdatePlain).not.toHaveBeenCalled();
+    });
+  }
+
+  it("a Deploy row whose createdAt comes back null is unreadable too, and an unreadable start time never reaches the success branch", async () => {
+    mDeployFindUnique.mockResolvedValue({ log: null, createdAt: null });
+    mGate.mockResolvedValue({ healthy: true });
+    mockTargetReached(); // the relay would prove the target, but the check cannot run without a start time
+
+    await recoverBrokenDeploy("d1", "a1", "srv-a", "thd", "socket hang up");
+
+    // Fail closed on the verdict: interrupted, not success...
+    expect(lastCall(mDeployUpdate).data.status).toBe("interrupted");
+    // ...so the card write is the interrupted branch's, with no lastDeployAt,
+    // under the fallback guard.
+    expect(lastCall(mAppUpdate).where).toEqual(fallbackWhere);
+    expect(lastCall(mAppUpdate).data).toEqual({ status: "healthy" });
+  });
+
+  it("the fallback guard also skips the card when the app has another deploy still running, and logs that rule", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    mDeployFindUnique.mockResolvedValue({ log: null });
+    mGate.mockResolvedValue({ healthy: false, reason: "service web is restarting" });
+    mAppUpdate.mockResolvedValue({ count: 0 });
+
+    await recoverBrokenDeploy("d1", "a1", "srv-a", "thd", "socket hang up");
+
+    const logged = logSpy.mock.calls.map((c) => String(c[0]));
+    logSpy.mockRestore();
+
+    expect(lastCall(mAppUpdate).where).toEqual(fallbackWhere);
+    expect(logged.some((s) => s.includes("newer-deploy rule") && s.includes("still running"))).toBe(true);
+    expect(mAppUpdatePlain).not.toHaveBeenCalled();
+    expect(mDeployUpdate).toHaveBeenCalledOnce();
+  });
+
+  // A fake App write that reads the guard's relation filter the way the DB
+  // does: the write lands only when no OTHER Deploy row of the app satisfies
+  // the filter's inner predicate. This turns the guard's boundaries (a newer
+  // row that already finished, a row in the same millisecond, the fallback's
+  // status) into behaviour under test rather than only a query shape.
+  const fakeGuardedCardWrite = (deployRows: Array<{ id: string; status: string; createdAt: Date }>) => {
+    const applied: Array<Record<string, unknown>> = [];
+    const impl = vi.fn(async (args: any) => {
+      const none = args.where.deploys.none as {
+        id?: { not?: string };
+        status?: string;
+        createdAt?: { gt?: Date };
+      };
+      const blocks = deployRows.some(
+        (d) =>
+          d.id !== none.id?.not &&
+          (none.createdAt?.gt === undefined || d.createdAt.getTime() > none.createdAt.gt.getTime()) &&
+          (none.status === undefined || d.status === none.status),
+      );
+      if (!blocks) applied.push(args.data);
+      return { count: blocks ? 0 : 1 };
+    });
+    return { impl, applied };
+  };
+
+  const LATER = new Date(DEPLOY_START.getTime() + 90_000);
+  const EARLIER = new Date(DEPLOY_START.getTime() - 90_000);
+
+  it("a newer deploy of the app that FINISHED before recovery wrote its verdict keeps the card (the guard carries no status)", async () => {
+    const fake = fakeGuardedCardWrite([
+      { id: "d1", status: "running", createdAt: DEPLOY_START },
+      { id: "d-newer", status: "success", createdAt: LATER },
+    ]);
+    mAppUpdate.mockImplementation(fake.impl);
+    mDeployFindUnique.mockResolvedValue({ log: null, createdAt: DEPLOY_START });
+    mGate.mockResolvedValue({ healthy: true });
+    mockTargetReached();
+
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    await recoverBrokenDeploy("d1", "a1", "srv-a", "thd", "socket hang up");
+    const logged = logSpy.mock.calls.map((c) => String(c[0]));
+    logSpy.mockRestore();
+
+    expect(mAppUpdate).toHaveBeenCalledOnce();
+    expect(fake.applied).toEqual([]);
+    expect(logged.some((s) => s.includes("newer-deploy rule") && s.includes(DEPLOY_START.toISOString()))).toBe(true);
+    expect(mAppUpdatePlain).not.toHaveBeenCalled();
+    // The Deploy row still gets this deploy's verdict; only the card is spared.
+    expect(lastCall(mDeployUpdate).data.status).toBe("success");
+  });
+
+  it("only older finished rows of the app: no newer deploy, the card write lands", async () => {
+    const fake = fakeGuardedCardWrite([
+      { id: "d1", status: "running", createdAt: DEPLOY_START },
+      { id: "d-older", status: "failed", createdAt: EARLIER },
+    ]);
+    mAppUpdate.mockImplementation(fake.impl);
+    mDeployFindUnique.mockResolvedValue({ log: null, createdAt: DEPLOY_START });
+    mGate.mockResolvedValue({ healthy: true });
+    mockTargetReached();
+
+    await recoverBrokenDeploy("d1", "a1", "srv-a", "thd", "socket hang up");
+
+    expect(fake.applied).toEqual([{ status: "healthy", lastDeployAt: expect.any(Date) }]);
+    expect(mAppUpdatePlain).not.toHaveBeenCalled();
+  });
+
+  it("a Deploy row of the app created in the SAME millisecond as this one is not a newer deploy", async () => {
+    // The bound is strict: a row created at the same instant as this one is
+    // not created after it, so it is not a newer deploy and the card still
+    // gets this deploy's verdict. `id: { not: deployId }` keeps this row
+    // itself out of the filter, so widening `gt` to `gte` cannot silently turn
+    // "this deploy exists" into "a newer deploy exists".
+    const fake = fakeGuardedCardWrite([
+      { id: "d1", status: "running", createdAt: DEPLOY_START },
+      { id: "d-tie", status: "running", createdAt: new Date(DEPLOY_START.getTime()) },
+    ]);
+    mAppUpdate.mockImplementation(fake.impl);
+    mDeployFindUnique.mockResolvedValue({ log: null, createdAt: DEPLOY_START });
+    mGate.mockResolvedValue({ healthy: true });
+    mockTargetReached();
+
+    await recoverBrokenDeploy("d1", "a1", "srv-a", "thd", "socket hang up");
+
+    expect(fake.applied).toEqual([{ status: "healthy", lastDeployAt: expect.any(Date) }]);
+  });
+
+  it("fallback rule over real rows: an older sibling deploy that is STILL RUNNING blocks the card", async () => {
+    const fake = fakeGuardedCardWrite([
+      { id: "d1", status: "running", createdAt: DEPLOY_START },
+      { id: "d-sibling", status: "running", createdAt: EARLIER },
+    ]);
+    mAppUpdate.mockImplementation(fake.impl);
+    mDeployFindUnique.mockResolvedValue({ log: null }); // start time unreadable -> fallback guard
+    mGate.mockResolvedValue({ healthy: false, reason: "service web is restarting" });
+
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    await recoverBrokenDeploy("d1", "a1", "srv-a", "thd", "socket hang up");
+    const logged = logSpy.mock.calls.map((c) => String(c[0]));
+    logSpy.mockRestore();
+
+    expect(lastCall(mAppUpdate).where).toEqual(fallbackWhere);
+    expect(fake.applied).toEqual([]);
+    expect(logged.some((s) => s.includes("newer-deploy rule") && s.includes("still running"))).toBe(true);
+  });
+
+  it("fallback rule over real rows: an older sibling deploy that already finished does not block it", async () => {
+    const fake = fakeGuardedCardWrite([
+      { id: "d1", status: "running", createdAt: DEPLOY_START },
+      { id: "d-sibling", status: "success", createdAt: EARLIER },
+    ]);
+    mAppUpdate.mockImplementation(fake.impl);
+    mDeployFindUnique.mockResolvedValue({ log: null }); // start time unreadable -> fallback guard
+    mGate.mockResolvedValue({ healthy: false, reason: "service web is restarting" });
+
+    await recoverBrokenDeploy("d1", "a1", "srv-a", "thd", "socket hang up");
+
+    expect(fake.applied).toEqual([{ status: "unhealthy" }]);
   });
 });

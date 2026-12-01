@@ -41,7 +41,13 @@ vi.mock("../src/lib/deploy-recovery.js", async (importOriginal) => {
 
 vi.mock("../src/lib/prisma.js", () => ({
   prisma: {
-    app: { findUnique: vi.fn(), update: vi.fn().mockResolvedValue({}) },
+    app: {
+      findUnique: vi.fn(),
+      update: vi.fn().mockResolvedValue({}),
+      // Recovery's App-card write is a guarded updateMany (settleRecoveredAppCard
+      // in deploy-recovery.ts): count 1 = no newer deploy of the app.
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+    },
     deploy: {
       findUnique: vi.fn(),
       update: vi.fn().mockResolvedValue({}),
@@ -70,7 +76,11 @@ const mDeployFindUnique = (prisma.deploy as any).findUnique as ReturnType<typeof
 // recovery's verdict now goes through the compare-and-set `updateMany`.
 const mDeployUpdate = (prisma.deploy as any).update as ReturnType<typeof vi.fn>;
 const mDeployUpdateMany = (prisma.deploy as any).updateMany as ReturnType<typeof vi.fn>;
+// streamDeploy's own card writes (finalizeDeploy) use `app.update`; recovery's
+// guarded card write is `app.updateMany`, which also carries the newer-deploy
+// filter (settleRecoveredAppCard in deploy-recovery.ts).
 const mAppUpdate = (prisma.app as any).update as ReturnType<typeof vi.fn>;
+const mAppCardUpdate = (prisma.app as any).updateMany as ReturnType<typeof vi.fn>;
 const mGate = verifyDeployHealth as unknown as ReturnType<typeof vi.fn>;
 
 const lastCall = (m: ReturnType<typeof vi.fn>) => m.mock.calls[m.mock.calls.length - 1][0];
@@ -197,7 +207,13 @@ describe("streamDeploy -> recoverBrokenDeploy — append + rollback-aware succes
     await getRecoveryPromise();
 
     expect(lastCall(mDeployUpdateMany).data.status).toBe("failed");
-    expect(lastCall(mAppUpdate).data.status).toBe("healthy");
+    // Recovery's card write is guarded: with no start time on this fake row it
+    // takes the fallback form (no other deploy of the app is running).
+    expect(lastCall(mAppCardUpdate).where).toEqual({
+      id: "app-1",
+      deploys: { none: { id: { not: "d1" }, status: "running" } },
+    });
+    expect(lastCall(mAppCardUpdate).data.status).toBe("healthy");
 
     const steps = JSON.parse(lastCall(mDeployUpdateMany).data.log);
     const rollbackNames = steps.filter((s: any) => s.name?.startsWith?.("rollback:")).map((s: any) => s.name);
@@ -236,9 +252,11 @@ describe("streamDeploy -> recoverBrokenDeploy — append + rollback-aware succes
     // ...which matched nothing (the fake DB settled the row as success)...
     await expect(mDeployUpdateMany.mock.results[0].value).resolves.toEqual({ count: 0 });
     // ...so the only App write is finalizeDeploy's own `healthy`: recovery's
-    // tempting `unhealthy` flip never happened.
+    // tempting `unhealthy` flip never happened, and its guarded card write was
+    // never even attempted.
     expect(mAppUpdate).toHaveBeenCalledOnce();
     expect(lastCall(mAppUpdate).data.status).toBe("healthy");
+    expect(mAppCardUpdate).not.toHaveBeenCalled();
 
     fetchSpy.mockRestore();
   });
