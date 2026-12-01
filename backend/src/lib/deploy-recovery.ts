@@ -292,6 +292,11 @@ async function recoverBrokenDeployBody(
       return null;
     });
   const existingSteps = readExistingSteps(existingDeploy?.log);
+  // This deploy's own start time, the bound every App-card guard below uses to
+  // decide whether a newer deploy of the app exists. `null` when the read above
+  // failed or the column came back null (a DB hiccup), which is what selects
+  // the guard's fallback form (see settleRecoveredAppCard).
+  const deployStartedAt = existingDeploy?.createdAt instanceof Date ? existingDeploy.createdAt : null;
   // A best-effort `build cache prune` step never changes the relay's deploy result, so its failure/skip is not a deploy failure (see BUILD_CACHE_PRUNE_STEP_NAME); any other failed step or a rollback step still vetoes the optimistic success verdict.
   const hasRollbackOrFailure = hasRollbackOrFailedStep(existingSteps);
 
@@ -341,10 +346,13 @@ async function recoverBrokenDeployBody(
     }
     // The app itself really is up (the old version) — reflect that on the
     // app card while still recording this deploy attempt as failed.
-    await prisma.app.update({
-      where: { id: appId },
-      data: { status: "healthy", lastDeployAt: new Date() },
-    }).catch(() => {});
+    await settleRecoveredAppCard(
+      appId,
+      deployId,
+      appName,
+      deployStartedAt,
+      { status: "healthy", lastDeployAt: new Date() },
+    ).catch(() => {});
   } else if (target && !target.reached) {
     console.log(`[deploy-recovery] ${appName} probe healthy but the deploy's target was not reached, marking deploy interrupted: ${target.failedCheck}`);
     if (
@@ -365,10 +373,9 @@ async function recoverBrokenDeployBody(
     }
     // The app itself really is up (the old version): reflect that on the
     // app card, but no deploy happened, so lastDeployAt stays as it was.
-    await prisma.app.update({
-      where: { id: appId },
-      data: { status: "healthy" },
-    }).catch(() => {});
+    await settleRecoveredAppCard(appId, deployId, appName, deployStartedAt, { status: "healthy" }).catch(
+      () => {},
+    );
   } else if (verdict.healthy) {
     console.log(`[deploy-recovery] ${appName} verified healthy — marking deploy success`);
     if (
@@ -388,10 +395,13 @@ async function recoverBrokenDeployBody(
     )) {
       return;
     }
-    await prisma.app.update({
-      where: { id: appId },
-      data: { status: "healthy", lastDeployAt: new Date() },
-    }).catch(() => {});
+    await settleRecoveredAppCard(
+      appId,
+      deployId,
+      appName,
+      deployStartedAt,
+      { status: "healthy", lastDeployAt: new Date() },
+    ).catch(() => {});
   } else {
     console.log(`[deploy-recovery] ${appName} NOT verified healthy — marking deploy failed: ${verdict.reason}`);
     if (
@@ -405,10 +415,9 @@ async function recoverBrokenDeployBody(
     )) {
       return;
     }
-    await prisma.app.update({
-      where: { id: appId },
-      data: { status: "unhealthy" },
-    }).catch(() => {});
+    await settleRecoveredAppCard(appId, deployId, appName, deployStartedAt, { status: "unhealthy" }).catch(
+      () => {},
+    );
   }
 }
 
@@ -451,6 +460,86 @@ async function settleRecoveredDeploy(
     return false;
   }
   return true;
+}
+
+type RecoveryAppWrite = { status: "healthy" | "unhealthy"; lastDeployAt?: Date };
+
+/**
+ * One recovery App-card write (the four branches in
+ * recoverBrokenDeployBody above), guarded against clobbering a NEWER deploy of
+ * the same app.
+ *
+ * The hazard: recovery polls health for up to ~60s and only then writes its
+ * verdict. A deploy dispatched during that window (routes/apps.ts, routes/v1.ts
+ * or scheduler.ts write `status: "deploying"` on the App row and create their
+ * own Deploy row at dispatch time) owns the card by the time recovery gets
+ * there, and an unguarded write here would stamp it with THIS row's verdict:
+ * the newer card flipped to `healthy`/`unhealthy`, its `lastDeployAt` moved,
+ * or a `deploying` card silently restored to the old version's state. The
+ * stuck-sweep has no such hole: it excludes the app whose card is owned
+ * (startup.ts, the `liveSibling` check and the relation-filtered
+ * `app.updateMany` in `reconcileDeployingApps`), and it only ever reclaims rows
+ * nothing is driving.
+ *
+ * The guard is one statement, the same relation-filter shape `reconcileDeployingApps`
+ * already uses: `updateMany` on the App row with a `deploys: { none: ... }`
+ * filter, so the check and the write are the same query and a dispatch that
+ * lands between the verdict and this write still wins (count 0).
+ *
+ * Two forms, chosen by whether this deploy's start time could be read:
+ * - start time known (the normal case): `none: { id: { not: deployId },
+ *   createdAt: { gt: startedAt } }`: any OTHER Deploy row of the app created
+ *   after this one keeps the card, whatever its status. `id: { not }` excludes
+ *   this row itself, so the bound is strict about newer, not about "exists": a
+ *   row with an equal `createdAt` is not newer and does not block the write.
+ *   Residual of "any newer row wins": a newer row that never writes the card
+ *   itself, a rollback or a scheduled deploy refused before dispatch, leaves
+ *   the card as it is (`deploying` after a dropped stream) until the
+ *   stuck-sweep reconciles it.
+ * - start time unknown (the `existingDeploy` read failed or the column is null,
+ *   a DB hiccup): the weaker fallback `none: { id: { not: deployId },
+ *   status: "running" }`: write unless some other deploy of this app is
+ *   actually running. Nothing older can be proven, but a live dispatch is
+ *   still protected, which is the case that matters.
+ *
+ * `count` 0 means the guard held: the card is left to the newer deploy and one
+ * log line names which rule fired. A write that itself throws (a DB hiccup) is
+ * swallowed like before, with no count known, so no line is claimed; the
+ * call sites keep their own `.catch(() => {})` for the same reason.
+ */
+async function settleRecoveredAppCard(
+  appId: string,
+  deployId: string,
+  appName: string,
+  startedAt: Date | null,
+  data: RecoveryAppWrite,
+): Promise<void> {
+  const rule =
+    startedAt instanceof Date
+      ? `another deploy of the app was created after ${startedAt.toISOString()} (any status)`
+      : "another deploy of the app is still running (this deploy's start time could not be read)";
+  // The filter is written inline rather than in a local so the object literal
+  // is checked against the Deploy model's where input in place: a predicate the
+  // schema does not have is a compile error here, not a Prisma throw at
+  // recovery time, which matters because the backend test job has no Postgres
+  // that would ever run this query.
+  const written = await prisma.app
+    .updateMany({
+      where: {
+        id: appId,
+        deploys:
+          startedAt instanceof Date
+            ? { none: { id: { not: deployId }, createdAt: { gt: startedAt } } }
+            : { none: { id: { not: deployId }, status: "running" } },
+      },
+      data,
+    })
+    .catch(() => null);
+  if (written && written.count === 0) {
+    console.log(
+      `[deploy-recovery] ${appName}: skipping the App card update for deploy ${deployId}, newer-deploy rule: ${rule}`,
+    );
+  }
 }
 
 /** True for the relay's best-effort prune step, whatever its status. */
