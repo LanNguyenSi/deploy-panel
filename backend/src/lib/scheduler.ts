@@ -120,6 +120,10 @@ export async function checkScheduled() {
           where: { id: deploy.id },
           data: {
             status: "failed",
+            // The row never dispatched and never touched the app card:
+            // connection-lost recovery of an older deploy of the app must not
+            // count it as a newer deploy (deploy-recovery.ts, newerRowsKeepCard).
+            kind: "refused",
             // A JSON step array, like every other failure log (see stream-deploy.ts).
             log: JSON.stringify([{ name: "deploy", status: "failure", durationMs: 0, output: reason }]),
           },

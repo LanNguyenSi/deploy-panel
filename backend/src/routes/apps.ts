@@ -371,7 +371,7 @@ appsRouter.post("/:name/rollback", async (c) => {
     throw err;
   }
   const deploy = await prisma.deploy.create({
-    data: { serverId, appId: app.id, status: "running", triggeredBy: "panel" },
+    data: { serverId, appId: app.id, status: "running", triggeredBy: "panel", kind: "rollback" },
   });
 
   audit("rollback", `${name} on server ${serverId}`, `deployId: ${deploy.id}`, getActor(c), getActorUserId(c));

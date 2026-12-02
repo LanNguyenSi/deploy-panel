@@ -83,6 +83,8 @@ describe("apps router: streamDeploy delegation", () => {
     });
 
     expect(res.status).toBe(202);
+    // A deploy row takes the column default (`deploy`); it never names a kind.
+    expect(mDeployCreate.mock.calls[0][0].data).not.toHaveProperty("kind");
     expect(mStreamDeploy).toHaveBeenCalledOnce();
     expect(mStreamDeploy).toHaveBeenCalledWith(
       expect.objectContaining({

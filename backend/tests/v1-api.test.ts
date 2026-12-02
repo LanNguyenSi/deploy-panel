@@ -570,6 +570,9 @@ describe("v1 POST /deploy — core flow and ownership", () => {
     expect(createData.status).toBe("running");
     expect(createData.serverId).toBe("srv-a");
     expect(createData.appId).toBe("app-a");
+    // A deploy row takes the column default (`deploy`); only rollbacks and
+    // refused scheduled rows name their kind.
+    expect(createData).not.toHaveProperty("kind");
     expect(mApp.update).toHaveBeenCalledOnce();
     expect(streamDeploy).toHaveBeenCalledOnce();
     expect(streamDeploy).toHaveBeenCalledWith(expect.objectContaining({ previousStatus: appRecord.status }));
@@ -945,6 +948,9 @@ describe("v1 POST /rollback — owned server flow", () => {
     expect(mDeploy.create).toHaveBeenCalledOnce();
     const createData = mDeploy.create.mock.calls[0][0].data;
     expect(createData.status).toBe("running");
+    // The row is recorded as a rollback: connection-lost recovery of an older
+    // deploy of the app counts a rollback by its own rule, not as a deploy.
+    expect(createData.kind).toBe("rollback");
 
     // Flush the fire-and-forget IIFE so relayRequest has a chance to run
     await new Promise((r) => setTimeout(r, 0));

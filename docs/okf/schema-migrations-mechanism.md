@@ -39,7 +39,11 @@ holds the cross-file picture.
   `make setup`; `db-push` survives only as an alias of it) and
   `npm run db:migrate --workspace=backend`.
 - **CI**: the `migrations` job runs it against a Postgres service and
-  `scripts/backend-migrate.test.sh` covers every outcome.
+  `scripts/backend-migrate.test.sh` covers every outcome. The same job runs
+  `backend/tests/deploy-recovery-pg.test.ts` (gated on
+  `DEPLOY_PANEL_PG_TEST_URL`, skipped elsewhere), which applies the committed
+  migrations to a scratch schema and runs the App-card guard's filter on
+  Deploy rows of each `kind`.
 
 The script picks by database state: a history table with a finished migration,
 or an empty database, means `prisma migrate deploy`. Tables without history (a

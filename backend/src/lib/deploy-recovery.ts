@@ -462,6 +462,34 @@ async function settleRecoveredDeploy(
   return true;
 }
 
+/**
+ * The relation filter of the known-start-time guard: `app.updateMany` lands
+ * only while this returns no Deploy row of the app, that is only while no
+ * OTHER row created after `startedAt` is one that keeps the card:
+ * - `kind` is not `refused`: a scheduled deploy refused before dispatch
+ *   (scheduler.ts marks its row in the same update that fails it) never wrote
+ *   or reserved the card;
+ * - and it is not a `rollback` that is still `running`: that rollback writes
+ *   the card when it finalizes, so it overwrites this write anyway.
+ * Everything else blocks: a `deploy` in any status (a dispatched deploy owns
+ * the card, `deploying` while it runs and its verdict once it finished), a
+ * finished `rollback`, and any kind this code does not know (fail closed).
+ * Exported so the real-Postgres test runs the filter production runs.
+ */
+export function newerRowsKeepCard(
+  deployId: string,
+  startedAt: Date,
+): import("@prisma/client").Prisma.AppWhereInput["deploys"] {
+  return {
+    none: {
+      id: { not: deployId },
+      createdAt: { gt: startedAt },
+      kind: { not: "refused" },
+      NOT: { kind: "rollback", status: "running" },
+    },
+  };
+}
+
 type RecoveryAppWrite = { status: "healthy" | "unhealthy"; lastDeployAt?: Date };
 
 /**
@@ -487,15 +515,18 @@ type RecoveryAppWrite = { status: "healthy" | "unhealthy"; lastDeployAt?: Date }
  * lands between the verdict and this write still wins (count 0).
  *
  * Two forms, chosen by whether this deploy's start time could be read:
- * - start time known (the normal case): `none: { id: { not: deployId },
- *   createdAt: { gt: startedAt } }`: any OTHER Deploy row of the app created
- *   after this one keeps the card, whatever its status. `id: { not }` excludes
- *   this row itself, so the bound is strict about newer, not about "exists": a
- *   row with an equal `createdAt` is not newer and does not block the write.
- *   Residual of "any newer row wins": a newer row that never writes the card
- *   itself, a rollback or a scheduled deploy refused before dispatch, leaves
- *   the card as it is (`deploying` after a dropped stream) until the
- *   stuck-sweep reconciles it.
+ * - start time known (the normal case): any OTHER Deploy row of the app
+ *   created after this one keeps the card, counted by the row's `kind` (see
+ *   newerRowsKeepCard): a newer `deploy` row blocks in any status, a newer
+ *   `rollback` row blocks once it is no longer `running`, a `refused` row
+ *   (a scheduled deploy the scheduler refused before dispatch) never blocks.
+ *   A rollback writes the card itself when it finishes, so a still running
+ *   one is about to overwrite whatever this write would put there and does
+ *   not need to be protected; a finished one has written it and is protected.
+ *   A refused row never dispatched, so it never touched the card. `id: { not }`
+ *   excludes this row itself, so the bound is strict about newer, not about
+ *   "exists": a row with an equal `createdAt` is not newer and does not block
+ *   the write.
  * - start time unknown (the `existingDeploy` read failed or the column is null,
  *   a DB hiccup): the weaker fallback `none: { id: { not: deployId },
  *   status: "running" }`: write unless some other deploy of this app is
@@ -516,20 +547,20 @@ async function settleRecoveredAppCard(
 ): Promise<void> {
   const rule =
     startedAt instanceof Date
-      ? `another deploy of the app was created after ${startedAt.toISOString()} (any status)`
+      ? `another deploy of the app was created after ${startedAt.toISOString()} (a deploy in any status, a rollback once finished; a refused scheduled deploy does not count)`
       : "another deploy of the app is still running (this deploy's start time could not be read)";
-  // The filter is written inline rather than in a local so the object literal
-  // is checked against the Deploy model's where input in place: a predicate the
-  // schema does not have is a compile error here, not a Prisma throw at
-  // recovery time, which matters because the backend test job has no Postgres
-  // that would ever run this query.
+  // Both forms are typed against the Deploy model's where input (the known-time
+  // form through newerRowsKeepCard's return type): a predicate the schema does
+  // not have is a compile error, not a Prisma throw at recovery time, which
+  // matters because the backend test job has no Postgres. The migrations CI job
+  // runs the known-time filter against a real database (tests/deploy-recovery-pg.test.ts).
   const written = await prisma.app
     .updateMany({
       where: {
         id: appId,
         deploys:
           startedAt instanceof Date
-            ? { none: { id: { not: deployId }, createdAt: { gt: startedAt } } }
+            ? newerRowsKeepCard(deployId, startedAt)
             : { none: { id: { not: deployId }, status: "running" } },
       },
       data,

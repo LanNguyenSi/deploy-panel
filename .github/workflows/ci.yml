@@ -250,6 +250,23 @@ jobs:
           MIGRATE_TEST_PG: postgresql://postgres:postgres@localhost:5432
         run: bash scripts/backend-migrate.test.sh
 
+      # The backend-test job mocks Prisma, so the relation filter that
+      # connection-lost recovery sends when it writes an App card
+      # (lib/deploy-recovery.ts, newerRowsKeepCard) is only compared as an
+      # object there. This runs it against the migrated database: the test
+      # applies the committed migrations to its own scratch schema, seeds
+      # Deploy rows of each kind and state, and drops the schema afterwards.
+      # A skipped run (the variable not reaching the test) must not pass.
+      - name: App-card guard of connection-lost recovery on a real database
+        env:
+          DEPLOY_PANEL_PG_TEST_URL: postgresql://postgres:postgres@localhost:5432/deploy_panel
+        run: |
+          npx prisma generate --schema=backend/prisma/schema.prisma
+          cd backend
+          npx vitest run tests/deploy-recovery-pg.test.ts > "$RUNNER_TEMP/deploy-recovery-pg.log" 2>&1 || { cat "$RUNNER_TEMP/deploy-recovery-pg.log"; exit 1; }
+          cat "$RUNNER_TEMP/deploy-recovery-pg.log"
+          grep -qE '^ *Tests +[0-9]+ passed \([0-9]+\)$' "$RUNNER_TEMP/deploy-recovery-pg.log" || { echo "the real-database test did not run to completion (skipped or partial)"; exit 1; }
+
   smoke:
     # Runtime guard against the class of regression that caused the
     # 2026-04-12 production incident: silent schema drift between the

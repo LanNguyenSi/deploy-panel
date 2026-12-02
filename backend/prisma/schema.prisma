@@ -215,6 +215,8 @@ model Deploy {
   duration     Int?     // milliseconds
   log          String?  // full deploy output
   triggeredBy  String?  // "panel", "mcp", "api"
+  // What the row records: "deploy" (every dispatched deploy, the default, so rows from before the column count as deploys), "rollback" (both rollback routes), "refused" (a scheduled deploy the scheduler refused before dispatch). Connection-lost recovery reads it to decide whether a newer row owns the app card (lib/deploy-recovery.ts).
+  kind         String   @default("deploy")
   createdAt    DateTime @default(now())
 
   server       Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
