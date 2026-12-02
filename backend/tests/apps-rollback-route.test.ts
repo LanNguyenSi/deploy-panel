@@ -278,6 +278,19 @@ describe("POST /:name/rollback — RelayError from the relay call itself", () =>
     mDeployUpdate.mockResolvedValue({});
   });
 
+  it("creates its Deploy row as a rollback (kind), so recovery of an older deploy of the app counts it by the rollback rule", async () => {
+    mRelay.mockRejectedValueOnce(new RelayError('Relay error (400): {"error":"no previous deploy to roll back to"}', 400));
+
+    await app().request("/servers/srv-a/apps/my-app/rollback", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+
+    expect(mDeployCreate).toHaveBeenCalledOnce();
+    expect(mDeployCreate.mock.calls[0][0].data).toMatchObject({ status: "running", kind: "rollback" });
+  });
+
   it("4xx RelayError: deploy row is marked failed directly, the caller gets the relay's message, and recoverBrokenDeploy is NOT invoked", async () => {
     mRelay.mockRejectedValueOnce(new RelayError('Relay error (400): {"error":"no previous deploy to roll back to"}', 400));
 

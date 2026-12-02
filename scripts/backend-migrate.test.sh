@@ -12,10 +12,10 @@
 #
 # "Equal" and "differs" mean: compared with backend/prisma/baseline.prisma, the
 # frozen schema of the baseline migration, never with the current schema.prisma.
-# Because the repository holds only the baseline migration today, the scenarios
-# that tell the two apart run the script from a scratch copy of the migrations
-# folder with one extra migration (a nullable column on servers) and a
-# schema.prisma extended by the same column; nothing of it is committed.
+# The scenarios that tell the two apart run the script from a scratch copy of
+# the migrations folder (every committed migration) with one extra migration (a
+# nullable column on servers) and a schema.prisma extended by the same column;
+# nothing of it is committed.
 #
 # plus the entrypoint's retry loop (database not ready, then ready; never
 # ready; a definitive failure is not retried), its validation of
@@ -241,16 +241,21 @@ check "entrypoint, differing legacy database: untouched" test "$(has_history_tab
 
 # --- the baseline is compared with the frozen baseline schema ---------------
 # A scratch copy of the migrations folder with one extra migration (a nullable
-# column on servers) and a schema.prisma extended by the same column. Today the
-# repository holds only the baseline, where schema.prisma and baseline.prisma
-# agree, so only this fixture tells apart a comparison with the baseline schema
-# from one with the current schema.
+# column on servers) and a schema.prisma extended by the same column. The
+# committed migrations after the baseline make schema.prisma differ from
+# baseline.prisma already; the extra migration keeps the fixture independent of
+# how many there are, and it is the one that tells apart a comparison with the
+# baseline schema from one with the current schema.
 FX_DIR="${WORK_DIR}/fx"
 FX_SCRIPT="${FX_DIR}/backend/scripts/migrate.sh"
 mkdir -p "${FX_DIR}/backend/scripts" "${FX_DIR}/backend/prisma/migrations/20261030000000_extra_note"
 cp "${REPO_ROOT}/backend/scripts/migrate.sh" "${FX_SCRIPT}"
 cp "${REPO_ROOT}/${BASELINE_SCHEMA}" "${FX_DIR}/${BASELINE_SCHEMA}"
-cp -R "${REPO_ROOT}/backend/prisma/migrations/${BASELINE}" "${FX_DIR}/backend/prisma/migrations/"
+COMMITTED=0
+for m in "${REPO_ROOT}"/backend/prisma/migrations/*/; do
+  cp -R "${m%/}" "${FX_DIR}/backend/prisma/migrations/"
+  COMMITTED=$((COMMITTED + 1))
+done
 cp "${REPO_ROOT}/backend/prisma/migrations/migration_lock.toml" "${FX_DIR}/backend/prisma/migrations/"
 awk '{ print } /^  sshKeyPath +String\?$/ { print "  extraNote String?" }' "${REPO_ROOT}/${SCHEMA}" > "${FX_DIR}/${SCHEMA}"
 echo 'ALTER TABLE "servers" ADD COLUMN "extraNote" TEXT;' > "${FX_DIR}/backend/prisma/migrations/20261030000000_extra_note/migration.sql"
@@ -262,7 +267,7 @@ legacy_db fx_baseline
 run_migrate
 check "extra migration, database at the baseline: exit 0 (baselined, then the extra migration applied)" test "${RC}" -eq 0
 check "extra migration, database at the baseline: baseline recorded as applied" has_text "recording the baseline migration ${BASELINE} as applied"
-check "extra migration, database at the baseline: both migrations finished" test "$(finished_rows)" = 2
+check "extra migration, database at the baseline: every migration finished" test "$(finished_rows)" = "$((COMMITTED + 1))"
 check "extra migration, database at the baseline: the extra column exists" has_column extraNote
 check "extra migration, database at the baseline: data kept" test "$(sql "${DB}" "SELECT count(*) FROM servers")" = 1
 check "extra migration, database at the baseline: now equals the extended schema.prisma" schema_matches "${SCHEMA}" "${FX_DIR}"
@@ -278,19 +283,19 @@ check "extra migration, extended no-history database: row and column untouched" 
 new_db fx_fresh
 run_migrate
 check "extra migration, fresh database: exit 0" test "${RC}" -eq 0
-check "extra migration, fresh database: both migrations finished" test "$(finished_rows)" = 2
+check "extra migration, fresh database: every migration finished" test "$(finished_rows)" = "$((COMMITTED + 1))"
 check "extra migration, fresh database: equals the extended schema.prisma" schema_matches "${SCHEMA}" "${FX_DIR}"
 
-# A deployed database that has only the baseline in its history picks up the new migration.
+# A deployed database that has only the committed migrations in its history picks up the new migration.
 new_db fx_upgrade
 MIGRATE_SCRIPT=
 run_migrate
-check "upgrade: the baseline alone is applied by the repository's own migrations" test "$(finished_rows)" = 1
+check "upgrade: the repository's own migrations are applied" test "$(finished_rows)" = "${COMMITTED}"
 MIGRATE_SCRIPT="${FX_SCRIPT}"
 run_migrate
 check "upgrade: exit 0" test "${RC}" -eq 0
 check "upgrade: takes the migration-history path" has_text "migration history found"
-check "upgrade: the extra migration is applied" test "$(finished_rows)$(has_column extraNote && echo c)" = 2c
+check "upgrade: the extra migration is applied" test "$(finished_rows)$(has_column extraNote && echo c)" = "$((COMMITTED + 1))c"
 
 legacy_db fx_nobaselinefile
 mv "${FX_DIR}/${BASELINE_SCHEMA}" "${FX_DIR}/${BASELINE_SCHEMA}.off"

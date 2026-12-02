@@ -384,7 +384,7 @@ v1Router.post("/rollback", async (c) => {
   const triggeredBy = c.get("authType") === "api_key" ? "api" : "panel";
 
   const deploy = await prisma.deploy.create({
-    data: { serverId: srv.id, appId: appRecord.id, status: "running", triggeredBy },
+    data: { serverId: srv.id, appId: appRecord.id, status: "running", triggeredBy, kind: "rollback" },
   });
 
   audit("rollback", `${appName} on ${srv.name}`, `deployId: ${deploy.id}, via: v1 api`, triggeredBy === "api" ? `api:${c.get("apiKeyName") ?? "unknown"}` : "panel", getActorUserId(c));

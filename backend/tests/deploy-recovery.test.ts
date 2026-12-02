@@ -1065,10 +1065,12 @@ describe("releaseActiveDeploy: double release and a missing release", () => {
 //
 // Guard rule, per input combination:
 // - start time readable: none of the app's OTHER Deploy rows has `createdAt`
-//   after this row's start, whatever its status. Any newer row keeps the card,
-//   one that already FINISHED included, so the filter carries no status (a
-//   newer row that never writes the card, such as a rollback, leaves it to the
-//   stuck-sweep); `id: { not: deployId }` excludes this row itself, so the bound is
+//   after this row's start and counts by its `kind`: a `deploy` row keeps the
+//   card in any status (one that already FINISHED included), a `rollback` row
+//   keeps it once it is no longer `running` (it has written, or is about to
+//   write, the card itself; a running one overwrites the card when it finalizes), a `refused` row (a
+//   scheduled deploy refused before dispatch) never does;
+//   `id: { not: deployId }` excludes this row itself, so the bound is
 //   about "newer", not about "exists".
 // - start time unreadable (the deploy read failed, the column is null, or the
 //   row came back without the field): the weaker fallback, no OTHER Deploy row
@@ -1087,7 +1089,14 @@ describe("recoverBrokenDeploy: the App card write is guarded against a newer dep
 
   const guardedWhere = {
     id: "a1",
-    deploys: { none: { id: { not: "d1" }, createdAt: { gt: DEPLOY_START } } },
+    deploys: {
+      none: {
+        id: { not: "d1" },
+        createdAt: { gt: DEPLOY_START },
+        kind: { not: "refused" },
+        NOT: { kind: "rollback", status: "running" },
+      },
+    },
   };
   const fallbackWhere = {
     id: "a1",
@@ -1260,20 +1269,30 @@ describe("recoverBrokenDeploy: the App card write is guarded against a newer dep
   // the filter's inner predicate. This turns the guard's boundaries (a newer
   // row that already finished, a row in the same millisecond, the fallback's
   // status) into behaviour under test rather than only a query shape.
-  const fakeGuardedCardWrite = (deployRows: Array<{ id: string; status: string; createdAt: Date }>) => {
+  // Rows without a `kind` are `deploy` rows, the column's default.
+  const fakeGuardedCardWrite = (deployRows: Array<{ id: string; status: string; createdAt: Date; kind?: string }>) => {
     const applied: Array<Record<string, unknown>> = [];
     const impl = vi.fn(async (args: any) => {
       const none = args.where.deploys.none as {
         id?: { not?: string };
         status?: string;
+        kind?: { not?: string };
+        NOT?: { kind?: string; status?: string };
         createdAt?: { gt?: Date };
       };
-      const blocks = deployRows.some(
-        (d) =>
+      const blocks = deployRows.some((d) => {
+        const kind = d.kind ?? "deploy";
+        return (
           d.id !== none.id?.not &&
           (none.createdAt?.gt === undefined || d.createdAt.getTime() > none.createdAt.gt.getTime()) &&
-          (none.status === undefined || d.status === none.status),
-      );
+          (none.status === undefined || d.status === none.status) &&
+          (none.kind?.not === undefined || kind !== none.kind.not) &&
+          // Prisma's NOT with several fields negates their conjunction.
+          (none.NOT === undefined ||
+            !((none.NOT.kind === undefined || kind === none.NOT.kind) &&
+              (none.NOT.status === undefined || d.status === none.NOT.status)))
+        );
+      });
       if (!blocks) applied.push(args.data);
       return { count: blocks ? 0 : 1 };
     });
@@ -1375,19 +1394,17 @@ describe("recoverBrokenDeploy: the App card write is guarded against a newer dep
     expect(fake.applied).toEqual([{ status: "unhealthy" }]);
   });
 
-  // The guard's rule is "any newer Deploy row of the app keeps the card", and
-  // a rollback row is newer even though a rollback never writes the card at
-  // dispatch: both rollback routes create the `running` row and leave the App
-  // row alone. So after a dropped stream (the card left `deploying`) recovery
-  // skips the card here instead of taking it off `deploying`, and the card
-  // stays as it is until the stuck-sweep reconciles it. The rule holds; this
-  // pins the residual rather than changing the guard.
-  it("a newer ROLLBACK row of the app counts as a newer deploy: recovery writes no App card at all and logs the rule", async () => {
+  // A finished rollback row has written, or is about to write, the card itself (rollback-app-status.ts),
+  // so a deploy that recovery settles AFTER it must not overwrite that card. A
+  // rollback row that is still `running` has not, and writes the card when it
+  // finalizes, so it does not protect anything and the dropped deploy's card is
+  // corrected now. Refused scheduler rows never dispatched.
+  it("a newer FINISHED ROLLBACK row of the app keeps the card: recovery writes no App card at all and logs the rule", async () => {
     const fake = fakeGuardedCardWrite([
       { id: "d1", status: "running", createdAt: DEPLOY_START },
-      // A rollback row: created by a rollback route, which never touches the
-      // App card, and finished before recovery got here.
-      { id: "d-rollback", status: "rolled_back", createdAt: LATER },
+      // A rollback row, finished before recovery got here (the rollback has
+      // written, or is about to write, the card itself).
+      { id: "d-rollback", status: "rolled_back", createdAt: LATER, kind: "rollback" },
     ]);
     mAppUpdate.mockImplementation(fake.impl);
     mDeployFindUnique.mockResolvedValue({ log: null, createdAt: DEPLOY_START });
@@ -1415,5 +1432,103 @@ describe("recoverBrokenDeploy: the App card write is guarded against a newer dep
     expect(
       logged.some((s) => s.includes("newer-deploy rule") && s.includes("d1") && s.includes(DEPLOY_START.toISOString())),
     ).toBe(true);
+  });
+
+  // The newer row's kind and state against each of the four card-writing call
+  // sites (the branches above): the same table drives every site, so a site
+  // that stopped going through the kind-aware guard fails in its own row.
+  type NewerRow = { name: string; row: { id: string; status: string; createdAt: Date; kind?: string }; blocks: boolean };
+  const NEWER_ROWS: NewerRow[] = [
+    { name: "a newer real deploy that is still running", row: { id: "n", status: "running", createdAt: LATER, kind: "deploy" }, blocks: true },
+    { name: "a newer real deploy that finished (success)", row: { id: "n", status: "success", createdAt: LATER, kind: "deploy" }, blocks: true },
+    { name: "a newer real deploy that finished (failed)", row: { id: "n", status: "failed", createdAt: LATER, kind: "deploy" }, blocks: true },
+    { name: "a newer rollback that is still running", row: { id: "n", status: "running", createdAt: LATER, kind: "rollback" }, blocks: false },
+    { name: "a newer rollback that finished (rolled_back)", row: { id: "n", status: "rolled_back", createdAt: LATER, kind: "rollback" }, blocks: true },
+    { name: "a newer rollback that finished (failed)", row: { id: "n", status: "failed", createdAt: LATER, kind: "rollback" }, blocks: true },
+    { name: "a newer rollback that finished (interrupted)", row: { id: "n", status: "interrupted", createdAt: LATER, kind: "rollback" }, blocks: true },
+    { name: "a newer rollback that finished (success)", row: { id: "n", status: "success", createdAt: LATER, kind: "rollback" }, blocks: true },
+    { name: "a newer refused scheduled row", row: { id: "n", status: "failed", createdAt: LATER, kind: "refused" }, blocks: false },
+    { name: "a newer refused scheduled row still marked running", row: { id: "n", status: "running", createdAt: LATER, kind: "refused" }, blocks: false },
+    { name: "a newer row of a kind this code does not know", row: { id: "n", status: "failed", createdAt: LATER, kind: "future-kind" }, blocks: true },
+    { name: "a newer row without a kind (the column default is deploy)", row: { id: "n", status: "failed", createdAt: LATER }, blocks: true },
+  ];
+
+  for (const branch of BRANCHES) {
+    for (const newer of NEWER_ROWS) {
+      it(`${branch.name}: ${newer.name} ${newer.blocks ? "keeps" : "does not keep"} the card`, async () => {
+        const fake = fakeGuardedCardWrite([{ id: "d1", status: "running", createdAt: DEPLOY_START }, newer.row]);
+        mAppUpdate.mockImplementation(fake.impl);
+        branch.setup(DEPLOY_START);
+        const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+
+        await recoverBrokenDeploy("d1", "a1", "srv-a", "thd", "socket hang up");
+
+        const logged = logSpy.mock.calls.map((c) => String(c[0]));
+        logSpy.mockRestore();
+        expect(mAppUpdate).toHaveBeenCalledOnce();
+        expect(lastCall(mAppUpdate).where).toEqual(guardedWhere);
+        if (newer.blocks) {
+          expect(fake.applied).toEqual([]);
+          expect(logged.some((s) => s.includes("newer-deploy rule"))).toBe(true);
+        } else {
+          expect(fake.applied).toEqual([branch.cardData]);
+          expect(logged.some((s) => s.includes("newer-deploy rule"))).toBe(false);
+        }
+        expect(mAppUpdatePlain).not.toHaveBeenCalled();
+        // The verdict lands on this row either way.
+        expect(lastCall(mDeployUpdate).data.status).toBe(branch.deployStatus);
+      });
+    }
+
+    it(`${branch.name}: no newer row at all (only older ones) writes the card`, async () => {
+      const fake = fakeGuardedCardWrite([
+        { id: "d1", status: "running", createdAt: DEPLOY_START },
+        { id: "o1", status: "failed", createdAt: EARLIER, kind: "deploy" },
+        { id: "o2", status: "rolled_back", createdAt: EARLIER, kind: "rollback" },
+      ]);
+      mAppUpdate.mockImplementation(fake.impl);
+      branch.setup(DEPLOY_START);
+
+      await recoverBrokenDeploy("d1", "a1", "srv-a", "thd", "socket hang up");
+
+      expect(fake.applied).toEqual([branch.cardData]);
+    });
+
+    it(`${branch.name}: a refused row between two blocking rows changes nothing (a later real deploy still wins)`, async () => {
+      const fake = fakeGuardedCardWrite([
+        { id: "d1", status: "running", createdAt: DEPLOY_START },
+        { id: "refused", status: "failed", createdAt: LATER, kind: "refused" },
+        { id: "later-deploy", status: "running", createdAt: new Date(LATER.getTime() + 1_000), kind: "deploy" },
+      ]);
+      mAppUpdate.mockImplementation(fake.impl);
+      branch.setup(DEPLOY_START);
+
+      await recoverBrokenDeploy("d1", "a1", "srv-a", "thd", "socket hang up");
+
+      expect(fake.applied).toEqual([]);
+    });
+  }
+
+  it("the unreadable-start-time fallback is unchanged by the kind: a running sibling blocks whatever its kind", async () => {
+    for (const kind of ["deploy", "rollback", "refused"]) {
+      vi.clearAllMocks();
+      mDeployUpdate.mockResolvedValue({ count: 1 });
+      mDeployFindFirst.mockResolvedValue(null);
+      mockTargetReached();
+      const fake = fakeGuardedCardWrite([
+        { id: "d1", status: "running", createdAt: DEPLOY_START },
+        { id: "sibling", status: "running", createdAt: EARLIER, kind },
+      ]);
+      mAppUpdate.mockImplementation(fake.impl);
+      mDeployFindUnique.mockResolvedValue({ log: null }); // start time unreadable
+      mGate.mockResolvedValue({ healthy: false, reason: "service web is restarting" });
+      const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+
+      await recoverBrokenDeploy("d1", "a1", "srv-a", "thd", "socket hang up");
+      logSpy.mockRestore();
+
+      expect(lastCall(mAppUpdate).where).toEqual(fallbackWhere);
+      expect(fake.applied, `kind ${kind}`).toEqual([]);
+    }
   });
 });

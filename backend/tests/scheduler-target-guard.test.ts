@@ -86,6 +86,30 @@ describe("checkScheduled: relayUrl host check for non-admin owned servers", () =
     expect(mApp.update).not.toHaveBeenCalled();
   });
 
+  it("marks the refused row (kind refused) in the same update that fails it, so recovery of an older deploy of the app does not count it", async () => {
+    mScheduled.findMany.mockResolvedValue([
+      entry({ userId: "user-a", relayUrl: "http://169.254.169.254/latest" }),
+    ]);
+    await checkScheduled();
+
+    const failed = mDeploy.update.mock.calls.filter((c) => c[0].data.status === "failed");
+    expect(failed).toHaveLength(1);
+    expect(failed[0][0].data.kind).toBe("refused");
+    // The row was created before the check, as a plain deploy row.
+    expect(mDeploy.create.mock.calls[0][0].data).not.toHaveProperty("kind");
+  });
+
+  it("a scheduled deploy that is not refused never carries a kind on its row", async () => {
+    mScheduled.findMany.mockResolvedValue([
+      entry({ userId: "user-a", relayUrl: "https://relay.example.com" }),
+    ]);
+    await checkScheduled();
+
+    expect(mStream).toHaveBeenCalledTimes(1);
+    expect(mDeploy.create.mock.calls[0][0].data).not.toHaveProperty("kind");
+    expect(mDeploy.update.mock.calls.some((c) => "kind" in c[0].data)).toBe(false);
+  });
+
   it("fails the deploy when the relayUrl name resolves to a private address", async () => {
     lookupMock.mockResolvedValue([{ address: "10.1.2.3", family: 4 }]);
     mScheduled.findMany.mockResolvedValue([
