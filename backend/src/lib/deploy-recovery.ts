@@ -522,8 +522,13 @@ type RecoveryAppWrite = { status: "healthy" | "unhealthy"; lastDeployAt?: Date }
  *   (a scheduled deploy the scheduler refused before dispatch) never blocks.
  *   A rollback writes the card itself when it finishes, so a still running
  *   one is about to overwrite whatever this write would put there and does
- *   not need to be protected; a finished one has written it and is protected.
- *   A refused row never dispatched, so it never touched the card. `id: { not }`
+ *   not need to be protected; a finished one has written, or is about to
+ *   write, it (the rollback routes set the row final first and write the card
+ *   afterwards, fire and forget, once the health gate is through) and is
+ *   protected. A refused row never dispatched, so it never touched the card;
+ *   residual: the scheduler creates that row as a plain `deploy` and marks it
+ *   `refused` only after its relayUrl host check, which includes a DNS lookup,
+ *   so until then it keeps the card like any newer deploy. `id: { not }`
  *   excludes this row itself, so the bound is strict about newer, not about
  *   "exists": a row with an equal `createdAt` is not newer and does not block
  *   the write.

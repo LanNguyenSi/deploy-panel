@@ -11,7 +11,7 @@ this directory:
   same script. No deploy or dev path runs `prisma db push` any more (CI and
   the test fixtures use it to build legacy databases).
 
-The folder holds one baseline migration, `20261029120000_baseline`, generated
+The first migration is the baseline, `20261029120000_baseline`, generated
 from `schema.prisma` as it stood when the repo moved from `db push` to
 migrations (the seven hand-written, replay-incomplete folders before it are in
 git history). That schema is frozen next to it as `../baseline.prisma`, which is

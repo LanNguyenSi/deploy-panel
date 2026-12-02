@@ -217,8 +217,15 @@ jobs:
           out=$(sh backend/scripts/migrate.sh 2>&1) || { echo "$out"; exit 1; }
           echo "$out"
           grep -qF "recording the baseline migration" <<< "$out" || { echo "the baseline was not recorded"; exit 1; }
+          # The baseline is recorded as applied without running (applied_steps_count 0);
+          # every migration after it is then applied by migrate deploy, so the history
+          # holds one row per committed migration folder.
+          baseline=$(psql "$DATABASE_URL" -At -c "SELECT count(*) FROM _prisma_migrations WHERE migration_name = '20261029120000_baseline' AND applied_steps_count = 0 AND finished_at IS NOT NULL")
+          [ "$baseline" = 1 ] || { echo "expected the baseline recorded as applied without running, got $baseline matching rows"; exit 1; }
           rows=$(psql "$DATABASE_URL" -At -c 'SELECT count(*) FROM _prisma_migrations')
-          [ "$rows" = 1 ] || { echo "expected one _prisma_migrations row, got $rows"; exit 1; }
+          set -- backend/prisma/migrations/*/
+          folders=$#
+          [ "$rows" = "$folders" ] || { echo "expected $folders _prisma_migrations rows (one per migration folder), got $rows"; exit 1; }
           servers=$(psql "$DATABASE_URL" -At -c 'SELECT count(*) FROM servers')
           [ "$servers" = 1 ] || { echo "the baseline changed the data: $servers servers, expected 1"; exit 1; }
 
@@ -256,16 +263,17 @@ jobs:
       # object there. This runs it against the migrated database: the test
       # applies the committed migrations to its own scratch schema, seeds
       # Deploy rows of each kind and state, and drops the schema afterwards.
-      # A skipped run (the variable not reaching the test) must not pass.
+      # The result is read from vitest's JSON report, not from the console
+      # summary (vitest colours it when CI is set). A skipped or empty run must
+      # not pass: every test must have run and passed.
       - name: App-card guard of connection-lost recovery on a real database
         env:
           DEPLOY_PANEL_PG_TEST_URL: postgresql://postgres:postgres@localhost:5432/deploy_panel
         run: |
           npx prisma generate --schema=backend/prisma/schema.prisma
           cd backend
-          npx vitest run tests/deploy-recovery-pg.test.ts > "$RUNNER_TEMP/deploy-recovery-pg.log" 2>&1 || { cat "$RUNNER_TEMP/deploy-recovery-pg.log"; exit 1; }
-          cat "$RUNNER_TEMP/deploy-recovery-pg.log"
-          grep -qE '^ *Tests +[0-9]+ passed \([0-9]+\)$' "$RUNNER_TEMP/deploy-recovery-pg.log" || { echo "the real-database test did not run to completion (skipped or partial)"; exit 1; }
+          npx vitest run tests/deploy-recovery-pg.test.ts --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/deploy-recovery-pg.json"
+          jq -e '.numTotalTests > 0 and .numPassedTests == .numTotalTests and .numPendingTests == 0 and .numTodoTests == 0 and .numFailedTests == 0' "$RUNNER_TEMP/deploy-recovery-pg.json" > /dev/null || { echo "the real-database test did not run to completion (skipped, empty or failing)"; jq '{numTotalTests, numPassedTests, numFailedTests, numPendingTests, numTodoTests}' "$RUNNER_TEMP/deploy-recovery-pg.json"; exit 1; }
 
   smoke:
     # Runtime guard against the class of regression that caused the

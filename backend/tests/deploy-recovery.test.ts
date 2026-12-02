@@ -1067,8 +1067,8 @@ describe("releaseActiveDeploy: double release and a missing release", () => {
 // - start time readable: none of the app's OTHER Deploy rows has `createdAt`
 //   after this row's start and counts by its `kind`: a `deploy` row keeps the
 //   card in any status (one that already FINISHED included), a `rollback` row
-//   keeps it once it is no longer `running` (it has written the card itself; a
-//   running one overwrites the card when it finalizes), a `refused` row (a
+//   keeps it once it is no longer `running` (it has written, or is about to
+//   write, the card itself; a running one overwrites the card when it finalizes), a `refused` row (a
 //   scheduled deploy refused before dispatch) never does;
 //   `id: { not: deployId }` excludes this row itself, so the bound is
 //   about "newer", not about "exists".
@@ -1394,7 +1394,7 @@ describe("recoverBrokenDeploy: the App card write is guarded against a newer dep
     expect(fake.applied).toEqual([{ status: "unhealthy" }]);
   });
 
-  // A finished rollback row has written the card itself (rollback-app-status.ts),
+  // A finished rollback row has written, or is about to write, the card itself (rollback-app-status.ts),
   // so a deploy that recovery settles AFTER it must not overwrite that card. A
   // rollback row that is still `running` has not, and writes the card when it
   // finalizes, so it does not protect anything and the dropped deploy's card is
@@ -1403,7 +1403,7 @@ describe("recoverBrokenDeploy: the App card write is guarded against a newer dep
     const fake = fakeGuardedCardWrite([
       { id: "d1", status: "running", createdAt: DEPLOY_START },
       // A rollback row, finished before recovery got here (the rollback has
-      // written the card itself).
+      // written, or is about to write, the card itself).
       { id: "d-rollback", status: "rolled_back", createdAt: LATER, kind: "rollback" },
     ]);
     mAppUpdate.mockImplementation(fake.impl);
