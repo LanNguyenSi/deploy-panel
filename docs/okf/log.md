@@ -2,6 +2,7 @@
 
 <!-- Add new entries at the top, newest first. -->
 
+- 2026-12-02T12:31:42Z, Re-stamped after the recent merges; every claim of the stamped docs was re-verified against the merged change.
 - 2026-12-01T14:25:59Z, Re-stamped deploy-outcome-trust-chain.md after the recovery card guard: the claims on the newer-deploy rule, its fallback and the rollback residual were re-verified against backend/src/lib/deploy-recovery.ts.
 - 2026-11-30T10:43:55Z, re-stamp after the audit record for scheduler-cancelled scheduled deploys; claims re-verified in review
 - 2026-11-30T08:21:22Z, re-stamp of `app-secrets-config-footgun.md` and `auth-and-ownership-model.md` after #300 (`docs/configuration.md`: the request-body cap sentence names the env-replace route exception; `docs/api.md`: the `/test` row names the `no-relay` answer) and the Renovate merge #299 (no bundle source). Re-read at HEAD: neither doc makes a claim about the body cap or the test statuses, and neither cites a line of the two changed docs. No claim became false, only the two timestamps changed.
