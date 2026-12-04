@@ -1677,7 +1677,7 @@ serversRouter.post("/:id/update-relay-image", async (c) => {
   });
 });
 
-// GET /api/servers/:id/relay-status — compare the running relay revision (its /api/health) with GHCR :latest
+// GET /api/servers/:id/relay-status: compare the running relay revision (its /api/health) with GHCR :latest
 serversRouter.get("/:id/relay-status", async (c) => {
   const actor = getActorContext(c);
   const server = await findOwnedServer(actor, c.req.param("id"));
@@ -1699,7 +1699,7 @@ const relaySelfUpdateSchema = z
   })
   .strict();
 
-// POST /api/servers/:id/relay-self-update — trigger relay self-update without SSH, poll its health endpoint
+// POST /api/servers/:id/relay-self-update: trigger relay self-update without SSH, poll its health endpoint
 serversRouter.post("/:id/relay-self-update", async (c) => {
   const actor = getActorContext(c);
   const server = await findOwnedServer(actor, c.req.param("id"));
@@ -1981,6 +1981,25 @@ serversRouter.post("/:id/relay-self-update", async (c) => {
         status: previousProbe.failureStatus ?? "unknown",
         source: "action",
       });
+      // A 401/403 on the pre-trigger probe means the relay is up and rejects the
+      // stored token: the operator must fix the token, not recover over SSH.
+      if (previousProbe.failureStatus === "auth") {
+        await audit(
+          "server.relay-self-update.failed",
+          targetLabel,
+          "auth",
+          actorName,
+          actorUserId,
+        );
+        return c.json(
+          {
+            error: "self_update_failed",
+            kind: "auth",
+            message: `The relay rejected the stored relay token (trigger returned HTTP ${triggerRes.status}). Check the relay token of this server.`,
+          },
+          502,
+        );
+      }
       await audit(
         "server.relay-self-update.failed",
         targetLabel,

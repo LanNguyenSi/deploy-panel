@@ -693,6 +693,42 @@ describe("POST /servers/:id/relay-self-update", () => {
     });
   }
 
+  it("returns 502 kind auth and sets Server.status to auth when the relay rejects the stored token on the health probe and the trigger", async () => {
+    mServer.findUnique.mockResolvedValue(OWNED_SERVER);
+    fetchMock.mockImplementation(async () =>
+      jsonRes({ error: "unauthorized" }, 401),
+    );
+
+    const res = await appFor({ userId: "user-a", isAdmin: false }).request(
+      "/servers/srv-1/relay-self-update",
+      { method: "POST" },
+    );
+    expect(res.status).toBe(502);
+    const body = await res.json();
+    expect(body).toMatchObject({
+      error: "self_update_failed",
+      kind: "auth",
+      message: expect.stringContaining("rejected the stored relay token"),
+    });
+    expect(body.message).toContain("Check the relay token");
+    expect(body.message).not.toContain("SSH");
+    expect(mServer.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: "srv-1" },
+        data: expect.objectContaining({ status: "auth" }),
+      }),
+    );
+    expect(mAudit.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          action: "server.relay-self-update.failed",
+          detail: "auth",
+        }),
+      }),
+    );
+    expect(activeInstalls.has("self-update:srv-1")).toBe(false);
+  });
+
   it("returns 502 without touching Server.status when the relay answers with a server error", async () => {
     mServer.findUnique.mockResolvedValue(OWNED_SERVER);
     relayAnswering(async () => jsonRes({ error: "Failed to pull image" }, 502));
