@@ -160,18 +160,18 @@ describe("relay deploy-id capability", () => {
     expect(relayVersionSupportsDeployIds(undefined)).toBe(false);
   });
 
-  it("checkDeployTarget reads the relay version from /health", async () => {
+  it("checkDeployTarget reads the relay version from /api/health", async () => {
     mRelay.mockImplementation(async ({ path }: { path: string }) =>
-      path === "/health" ? { status: "ok", version: "0.6.0" } : detail([entry()]),
+      path === "/api/health" ? { status: "ok", version: "0.6.0" } : detail([entry()]),
     );
     const verdict = await checkDeployTarget({ id: OWN_ID, appId: "a1", createdAt: START }, "srv", "thd");
-    expect(mRelay.mock.calls.map((c) => c[0].path)).toContain("/health");
+    expect(mRelay.mock.calls.map((c) => c[0].path)).toContain("/api/health");
     expect(verdict.reached).toBe(false);
   });
 
-  it("checkDeployTarget falls back to the history when /health is unreadable", async () => {
+  it("checkDeployTarget falls back to the history when /api/health is unreadable", async () => {
     mRelay.mockImplementation(async ({ path }: { path: string }) => {
-      if (path === "/health") throw new Error("down");
+      if (path === "/api/health") throw new Error("down");
       return detail([entry()]);
     });
     const verdict = await checkDeployTarget({ id: OWN_ID, appId: "a1", createdAt: START }, "srv", "thd");
@@ -211,7 +211,7 @@ describe("the relay entry as evidence, and the noEntry flag", () => {
   it("checkDeployTargetDetailed passes the evidence and the noEntry flag through; checkDeployTarget strips both", async () => {
     const full = { id: OWN_ID, appId: "a1", createdAt: START };
     mRelay.mockImplementation(async ({ path }: { path: string }) =>
-      path === "/health" ? {} : detail([entry({ deployId: OWN_ID, commitBefore: "old1111" })]),
+      path === "/api/health" ? {} : detail([entry({ deployId: OWN_ID, commitBefore: "old1111" })]),
     );
     expect(await checkDeployTargetDetailed(full, "srv", "thd")).toEqual({
       reached: true,
@@ -220,7 +220,7 @@ describe("the relay entry as evidence, and the noEntry flag", () => {
     });
     expect(await checkDeployTarget(full, "srv", "thd")).toEqual({ reached: true });
 
-    mRelay.mockImplementation(async ({ path }: { path: string }) => (path === "/health" ? {} : detail([entry({ deployId: OTHER_ID })])));
+    mRelay.mockImplementation(async ({ path }: { path: string }) => (path === "/api/health" ? {} : detail([entry({ deployId: OTHER_ID })])));
     expect(await checkDeployTargetDetailed(full, "srv", "thd")).toMatchObject({ reached: false, noEntry: true });
     expect(await checkDeployTarget(full, "srv", "thd")).not.toHaveProperty("noEntry");
   });
@@ -244,11 +244,11 @@ describe("the relay entry as evidence, and the noEntry flag", () => {
   it("idMatched: set only when the entry was chosen by the deploy id, not by timing correlation", async () => {
     const full = { id: OWN_ID, appId: "a1", createdAt: START };
     mRelay.mockImplementation(async ({ path }: { path: string }) =>
-      path === "/health" ? {} : detail([entry({ deployId: OWN_ID })]),
+      path === "/api/health" ? {} : detail([entry({ deployId: OWN_ID })]),
     );
     expect(await checkDeployTargetDetailed(full, "srv", "thd")).toMatchObject({ reached: true, idMatched: true });
 
-    mRelay.mockImplementation(async ({ path }: { path: string }) => (path === "/health" ? {} : detail([entry()])));
+    mRelay.mockImplementation(async ({ path }: { path: string }) => (path === "/api/health" ? {} : detail([entry()])));
     const byTiming = await checkDeployTargetDetailed(full, "srv", "thd");
     expect(byTiming).toMatchObject({ reached: true });
     expect(byTiming).not.toHaveProperty("idMatched");

@@ -44,6 +44,8 @@ import {
   getLatestRelayRevision,
   getServerRelayStatus,
   normalizeRevision,
+  relayHealthAnswer,
+  relayHealthEndpoint,
 } from "../lib/ghcr.js";
 
 /** Strip sensitive fields from server objects */
@@ -232,35 +234,33 @@ serversRouter.post("/:id/test", async (c) => {
     });
   }
 
-  try {
-    const headers: Record<string, string> = {};
-    if (server.relayToken) {
-      // Stored sealed (lib/relay-token.ts); a token that does not open
-      // throws, is not a probe failure (classifyProbeError → null) and
-      // surfaces as a 500. The stored value never goes out as a bearer.
-      headers["Authorization"] = `Bearer ${openRelayToken(server.relayToken)}`;
-    }
+  // With a stored relay token the probe is the authenticated GET /api/health,
+  // the only source of the relay's revision and version; without one it is the
+  // public GET /health, a liveness answer only (relayHealthEndpoint, lib/ghcr.ts).
+  // A token that does not open throws before any request: a 500 with no bearer.
+  const endpoint = relayHealthEndpoint(server);
 
-    const response = await relayFetch(`${server.relayUrl}/health`, {
-      headers,
+  try {
+    const response = await relayFetch(`${server.relayUrl}${endpoint.path}`, {
+      headers: endpoint.headers,
       signal: AbortSignal.timeout(5000),
     }, { guarded: connectGuardRequired(server, actor) });
 
     if (response.ok) {
-      const data = await readRelayJson(response);
-      const relayRevision = normalizeRevision(
-        (data as Record<string, unknown> | null)?.revision,
-      );
+      const data = (await readRelayJson(response)) as Record<string, unknown> | null;
+      // The documented `{ status, version, revision }`, its build fields
+      // filled only by an answer from the authenticated endpoint.
+      const answer = relayHealthAnswer(data, endpoint.reportsBuild);
       const latestRevision = await getLatestRelayRevision();
-      const relayOutdated = computeRelayOutdated(relayRevision, latestRevision);
+      const relayOutdated = computeRelayOutdated(answer.revision, latestRevision);
       // Probe source — an in-flight install / re-install / update-image
       // on this server will short-circuit the write so its final
       // authoritative status wins.
       await setServerStatus({ serverId: server.id, status: "online", source: "probe" });
       return c.json({
         status: "online",
-        relay: data,
-        relayRevision,
+        relay: answer,
+        relayRevision: answer.revision,
         latestRevision,
         relayOutdated,
       });
@@ -294,7 +294,7 @@ serversRouter.post("/:id/test", async (c) => {
       status,
       message:
         err instanceof SyntaxError
-          ? "Relay answered /health but the response could not be parsed"
+          ? `Relay answered ${endpoint.path} but the response could not be parsed`
           : err.message ?? "Connection failed",
       relayRevision: null,
       latestRevision,
@@ -1566,12 +1566,12 @@ serversRouter.post("/:id/update-relay-image", async (c) => {
         return;
       }
 
-      // Post-update health check. The relay may take a few seconds
-      // to come back up after compose recreated the container, so
-      // try a couple of times with short backoffs before marking
-      // offline. Success flips status → online; failure keeps the
-      // previous status (the update DID happen, it's just that the
-      // probe window was too short).
+      // Post-update health check: liveness only, so it stays on the public
+      // GET /health and its body is never read (no build field comes from it).
+      // The relay may take a few seconds to come back up after compose
+      // recreated the container, so try a couple of times with short backoffs
+      // before marking offline. Success sets status online; a failure keeps
+      // the previous status (the update DID happen, the window was short).
       let healthOk = false;
       if (server.relayUrl) {
         for (const delay of [0, 2000, 4000]) {
@@ -1677,7 +1677,7 @@ serversRouter.post("/:id/update-relay-image", async (c) => {
   });
 });
 
-// GET /api/servers/:id/relay-status — compare running relay /health revision with GHCR :latest
+// GET /api/servers/:id/relay-status — compare the running relay revision (its /api/health) with GHCR :latest
 serversRouter.get("/:id/relay-status", async (c) => {
   const actor = getActorContext(c);
   const server = await findOwnedServer(actor, c.req.param("id"));
@@ -1699,7 +1699,7 @@ const relaySelfUpdateSchema = z
   })
   .strict();
 
-// POST /api/servers/:id/relay-self-update — trigger relay self-update without SSH and poll /health
+// POST /api/servers/:id/relay-self-update — trigger relay self-update without SSH, poll its health endpoint
 serversRouter.post("/:id/relay-self-update", async (c) => {
   const actor = getActorContext(c);
   const server = await findOwnedServer(actor, c.req.param("id"));
@@ -1756,7 +1756,7 @@ serversRouter.post("/:id/relay-self-update", async (c) => {
     previousRevision: string | null;
     targetRevision: string | null;
     latestRevision: string | null;
-    /** Revision seen on /health at the end of the poll, if any. */
+    /** Revision seen on the relay health endpoint at the end of the poll, if any. */
     relayRevision: string | null;
   };
 
@@ -1973,7 +1973,7 @@ serversRouter.post("/:id/relay-self-update", async (c) => {
       );
     }
 
-    // A relay that did not answer /health before the trigger is down, not old:
+    // A relay whose health probe failed before the trigger is down, not old:
     // Traefik answers 404 (no router) or 502/503 for a stopped relay container.
     if (!triggerRes.ok && !previousProbe.online) {
       await setServerStatus({
@@ -1992,7 +1992,7 @@ serversRouter.post("/:id/relay-self-update", async (c) => {
         {
           error: "self_update_failed",
           kind: "relay_down",
-          message: `Relay is not answering /health (trigger returned HTTP ${triggerRes.status}). Use 'Update via SSH (fallback)' to recover.`,
+          message: `Relay is not answering its health check (trigger returned HTTP ${triggerRes.status}). Use 'Update via SSH (fallback)' to recover.`,
         },
         502,
       );
@@ -2017,7 +2017,7 @@ serversRouter.post("/:id/relay-self-update", async (c) => {
       );
     }
 
-    // /health answered before the trigger, so the relay is up; only the self-update failed.
+    // The health probe answered before the trigger, so the relay is up; only the self-update failed.
     if (!triggerRes.ok) {
       await audit(
         "server.relay-self-update.failed",
@@ -2086,7 +2086,7 @@ serversRouter.post("/:id/relay-self-update", async (c) => {
         status: finalStatus,
         source: "action",
       });
-      // /health did not settle it. The relay's own record can: it tells a
+      // The revision poll did not settle it. The relay's own record can: it tells a
       // slow compose (in progress) from a real failure (helper exit code
       // and logs). Only reached when no verified revision was seen.
       const windowRecord = await readRelaySelfUpdateOutcome({
@@ -2119,7 +2119,7 @@ serversRouter.post("/:id/relay-self-update", async (c) => {
           error: "self_update_failed",
           kind,
           message: lastProbe.online
-            ? "Relay answered /health after self-update, but its revision did not reach the target image revision within the poll window. Use 'Update via SSH (fallback)' if it stays outdated."
+            ? "Relay answered its health endpoint after self-update, but its revision did not reach the target image revision within the poll window. Use 'Update via SSH (fallback)' if it stays outdated."
             : "Relay did not come back healthy within the poll window after self-update. Use 'Update via SSH (fallback)' to recover.",
           previousRevision,
           relayRevision,

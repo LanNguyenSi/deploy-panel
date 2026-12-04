@@ -1,6 +1,6 @@
 // Every read site that turns `Server.relayToken` into a bearer header goes
 // through openRelayToken (lib/relay-token.ts), one sealed-fixture test per
-// site: relayRequest (lib/relay.ts), the /health probe (lib/ghcr.ts) and the
+// site: relayRequest (lib/relay.ts), the relay health probe (lib/ghcr.ts) and the
 // self-update record read (services/relay-self-update.ts). streamDeploy
 // (lib/stream-deploy.ts) and the routes in routes/servers.ts are covered by
 // their own suites (stream-deploy-deploy-id, server-probe-status,
@@ -82,7 +82,7 @@ describe("fetchRelayHealth (lib/ghcr.ts)", () => {
     relayToken: SEALED,
   };
 
-  it("probes /health with the OPENED token", async () => {
+  it("probes /api/health with the OPENED token", async () => {
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")
       .mockResolvedValue(Response.json({ status: "ok", revision: "abc1234" }));
@@ -90,6 +90,7 @@ describe("fetchRelayHealth (lib/ghcr.ts)", () => {
     const probe = await fetchRelayHealth(server);
 
     expect(probe.online).toBe(true);
+    expect(String(fetchSpy.mock.calls[0][0])).toBe("http://relay.example/api/health");
     expect(bearerOf(fetchSpy.mock.calls[0][1])).toBe(`Bearer ${PLAIN}`);
     fetchSpy.mockRestore();
   });

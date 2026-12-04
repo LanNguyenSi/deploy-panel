@@ -4,15 +4,15 @@
  *
  * Why: the relay pulls the target image before it answers 202, so a slow
  * pull can outlast the panel's trigger timeout, and compose can take longer
- * than the panel's `/health` poll window. In both cases the panel cannot tell
+ * than the panel's relay health poll window (`/api/health` with a stored
+ * relay token, see lib/ghcr.ts). In both cases the panel cannot tell
  * "failed" from "still running". The relay can: its state record says
  * `in_progress`, `succeeded`, `unverified`, `failed` (with the helper's exit
  * code and log tail in `error`) or `refused`.
  *
- * Source precedence (enforced by the caller): a `/health` revision that
- * matches the target wins and this record is never read. The record is
- * only consulted when `/health` did not settle the question, and then it
- * decides.
+ * Source precedence (enforced by the caller): a health revision that matches
+ * the target wins and this record is never read. The record is only consulted
+ * when the revision poll did not settle the question, and then it decides.
  *
  * The read is best effort and never throws. A relay without the endpoint
  * (404/405, older image), a failing read, an unparseable body, no record, or

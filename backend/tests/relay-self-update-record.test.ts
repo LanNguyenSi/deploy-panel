@@ -1,7 +1,7 @@
 // The relay pulls the image before it answers 202 and compose can outlast
-// the panel's /health poll window, so the panel reads the relay's own
-// GET /api/self-update record when /health did not settle the update.
-// Precedence: a /health revision matching the target wins and the record is
+// the panel's revision poll window, so the panel reads the relay's own
+// GET /api/self-update record when the poll did not settle the update.
+// Precedence: a /api/health revision matching the target wins and the record is
 // never read; otherwise the record decides; no usable record keeps the
 // panel's own result.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -111,13 +111,13 @@ describe("POST /servers/:id/relay-self-update reads the relay's own record", () 
   });
 
   /**
-   * @param healthAfter revision /health reports after the trigger
+   * @param healthAfter revision /api/health reports after the trigger
    * @param trigger how POST /api/self-update behaves
    * @param record how GET /api/self-update behaves
    */
   function relay(opts: {
     healthAfter: string;
-    /** First /health answer (pre-trigger probe); default: online at OLD_SHA. */
+    /** First /api/health answer (pre-trigger probe); default: online at OLD_SHA. */
     firstHealth?: () => Response;
     trigger?: RecordResponder;
     record: RecordResponder;
@@ -127,7 +127,7 @@ describe("POST /servers/:id/relay-self-update reads the relay's own record", () 
     let healthCalls = 0;
     fetchMock.mockImplementation(async (input: string | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url === `${RELAY}/health`) {
+      if (url === `${RELAY}/api/health`) {
         healthCalls += 1;
         if (healthCalls === 1 && opts.firstHealth) return opts.firstHealth();
         return jsonRes({
@@ -204,7 +204,7 @@ describe("POST /servers/:id/relay-self-update reads the relay's own record", () 
     });
 
     it("a sealed stored row sends the OPENED token on every relay call of the route", async () => {
-      // Encryption at rest (lib/relay-token.ts): the /health probe, the
+      // Encryption at rest (lib/relay-token.ts): the /api/health probe, the
       // trigger POST and the record read all open the stored value; the
       // ciphertext itself never goes out as a bearer.
       mServer.findUnique.mockResolvedValue({
@@ -373,7 +373,7 @@ describe("POST /servers/:id/relay-self-update reads the relay's own record", () 
       let healthCalls = 0;
       fetchMock.mockImplementation(async (input: string | URL, init?: RequestInit) => {
         const url = String(input);
-        if (url === `${RELAY}/health`) {
+        if (url === `${RELAY}/api/health`) {
           healthCalls += 1;
           return healthCalls === 1
             ? jsonRes({ status: "ok", revision: OLD_SHA })
@@ -553,7 +553,7 @@ describe("POST /servers/:id/relay-self-update reads the relay's own record", () 
   });
 
   describe("source precedence", () => {
-    it("a verified /health revision wins: the record is never read, even if it says failed", async () => {
+    it("a verified /api/health revision wins: the record is never read, even if it says failed", async () => {
       relay({
         healthAfter: NEW_SHA,
         record: () =>
@@ -654,7 +654,7 @@ describe("POST /servers/:id/relay-self-update reads the relay's own record", () 
       expect(res.status).toBe(504);
     });
 
-    describe("pre-trigger /health failed (previous revision unknown): no record is decisive", () => {
+    describe("pre-trigger health probe failed (previous revision unknown): no record is decisive", () => {
       for (const status of ["succeeded", "failed", "in_progress"]) {
         it(`${status} -> 504`, async () => {
           relay({

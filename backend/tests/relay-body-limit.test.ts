@@ -407,7 +407,7 @@ function adminApp() {
 const bigObject = (key: string, bytes: number) => JSON.stringify({ [key]: "x".repeat(bytes) });
 
 describe("servers routes", () => {
-  it("POST /:id/test: an over-cap /health answer is an unusable answer (unknown), not online", async () => {
+  it("POST /:id/test: an over-cap /api/health answer is an unusable answer (unknown), not online", async () => {
     fetchReturning(() => new Response(bigObject("status", RELAY_RESPONSE_MAX_BYTES + 1)));
     const res = await adminApp().request("/servers/srv-1/test", { method: "POST" });
     const body = await res.json();
@@ -419,7 +419,7 @@ describe("servers routes", () => {
     expect(mSetStatus).not.toHaveBeenCalledWith(expect.objectContaining({ status: "online" }));
   });
 
-  it("POST /:id/test: a small /health answer is still online", async () => {
+  it("POST /:id/test: a small /api/health answer is still online", async () => {
     fetchReturning(() => Response.json({ status: "ok", version: "1.0.0" }));
     const body = await (await adminApp().request("/servers/srv-1/test", { method: "POST" })).json();
     expect(body.status).toBe("online");
@@ -441,7 +441,7 @@ describe("servers routes", () => {
     mServer.findUnique.mockResolvedValue({ ...SERVER_ROW, relayMode: "greenfield", relayDir: "/opt/agent-relay" });
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
-      if (url.endsWith("/health")) return Response.json({ status: "ok", revision: "89b3f8b920be3ae58617395fddb4d73fe5138f72" });
+      if (url.endsWith("/api/health")) return Response.json({ status: "ok", revision: "89b3f8b920be3ae58617395fddb4d73fe5138f72" });
       if (url.endsWith("/api/self-update") && init?.method === "POST") {
         return new Response(bigObject("error", RELAY_RESPONSE_MAX_BYTES + 1), { status: 409 });
       }
@@ -461,7 +461,7 @@ describe("servers routes", () => {
     mServer.findUnique.mockResolvedValue({ ...SERVER_ROW, relayMode: "greenfield", relayDir: "/opt/agent-relay" });
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
-      if (url.endsWith("/health")) return Response.json({ status: "ok", revision: "89b3f8b920be3ae58617395fddb4d73fe5138f72" });
+      if (url.endsWith("/api/health")) return Response.json({ status: "ok", revision: "89b3f8b920be3ae58617395fddb4d73fe5138f72" });
       if (url.endsWith("/api/self-update") && init?.method === "POST") {
         return Response.json({ error: "busy right now" }, { status: 409 });
       }
