@@ -2,6 +2,7 @@
 
 <!-- Add new entries at the top, newest first. -->
 
+- 2026-12-04T12:47:30Z, re-verified relay health reads after the switch to the authenticated /api/health (deploy-outcome-trust-chain, app-secrets-config-footgun, realtime-update-strategy, vps-onboarding-relay-provisioning)
 - 2026-12-02T12:31:42Z, Re-stamped after the recent merges; every claim of the stamped docs was re-verified against the merged change.
 - 2026-12-01T14:25:59Z, Re-stamped deploy-outcome-trust-chain.md after the recovery card guard: the claims on the newer-deploy rule, its fallback and the rollback residual were re-verified against backend/src/lib/deploy-recovery.ts.
 - 2026-11-30T10:43:55Z, re-stamp after the audit record for scheduler-cancelled scheduled deploys; claims re-verified in review

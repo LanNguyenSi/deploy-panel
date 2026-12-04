@@ -91,13 +91,13 @@ const lastCall = (m: ReturnType<typeof vi.fn>) => m.mock.calls[m.mock.calls.leng
 // GET /api/apps/:name returns (agent-relay getAppDetail + recentDeploys).
 const mockRelay = (opts: {
   passed?: boolean;
-  /** What GET /health returns; omitted means the relay reports no version. */
+  /** What GET /api/health returns; omitted means the relay reports no version. */
   health?: { status?: string; version?: string };
   detail?: { commit?: string; recentDeploys?: Array<Record<string, unknown>>; containers?: string };
 }) => {
   mRelay.mockImplementation(async ({ path }: { path: string }) => {
     if (path.endsWith("/preflight")) return { app: "x", passed: opts.passed ?? true };
-    if (path === "/health") return opts.health ?? { status: "ok" };
+    if (path === "/api/health") return opts.health ?? { status: "ok" };
     return { app: { name: "x", containers: "[]", ...(opts.detail ?? {}) } };
   });
 };
@@ -417,12 +417,12 @@ describe("recoverStuckDeploys", () => {
         expect(finalizedStatus()).toBe("success");
       });
 
-      it("an unreadable /health falls back to the history inference (no ids in history: timing correlation)", async () => {
+      it("an unreadable /api/health falls back to the history inference (no ids in history: timing correlation)", async () => {
         setStuck([relayDeploy()]);
         mockRelay({ detail: { commit: "newsha2", recentDeploys: [relayDeployAfterStart()] } });
         const base = mRelay.getMockImplementation()!;
         mRelay.mockImplementation(async (o: { path: string }) => {
-          if (o.path === "/health") throw new Error("ECONNREFUSED");
+          if (o.path === "/api/health") throw new Error("ECONNREFUSED");
           return base(o);
         });
 
@@ -1166,7 +1166,7 @@ describe("recoverStuckDeploys", () => {
       let detailCalls = 0;
       mRelay.mockImplementation(async ({ path }: { path: string }) => {
         if (path.endsWith("/preflight")) return { app: "x", passed: true };
-        if (path === "/health") return { status: "ok" };
+        if (path === "/api/health") return { status: "ok" };
         if (++detailCalls > 1) throw new Error("relay unreachable");
         return { app: { name: "x", containers: "[]", commit: "newsha2", recentDeploys: [entry(3 * MIN)] } };
       });
@@ -1265,7 +1265,7 @@ describe("recoverStuckDeploys", () => {
       let detailCalls = 0;
       mRelay.mockImplementation(async ({ path }: { path: string }) => {
         if (path.endsWith("/preflight")) return { app: "x", passed: true };
-        if (path === "/health") return { status: "ok" };
+        if (path === "/api/health") return { status: "ok" };
         const n = ++detailCalls;
         if (n === 1) return { app: { name: "x", containers: "[]", commit: "newsha2", recentDeploys: [entry(11 * MIN)] } };
         await new Promise((resolve) => setTimeout(resolve, 6_000));
@@ -1293,7 +1293,7 @@ describe("recoverStuckDeploys", () => {
       const polls: number[] = [];
       mRelay.mockImplementation(async ({ path }: { path: string }) => {
         if (path.endsWith("/preflight")) return { app: "x", passed: true };
-        if (path === "/health") return { status: "ok" };
+        if (path === "/api/health") return { status: "ok" };
         polls.push(Date.now());
         // The first request is the target check; the rest are gate polls.
         if (polls.length === 1) return { app: { name: "x", containers: "[]", commit: "newsha2", recentDeploys: [entry(11 * MIN)] } };

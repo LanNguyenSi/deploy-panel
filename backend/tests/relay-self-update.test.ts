@@ -251,11 +251,11 @@ describe("GET /servers/:id/relay-status and POST /servers/:id/test", () => {
     expect(res.status).toBe(404);
   });
 
-  it("reports relayOutdated: false and state: 'current' when relay /health matches GHCR :latest", async () => {
+  it("reports relayOutdated: false and state: 'current' when relay /api/health matches GHCR :latest", async () => {
     mServer.findUnique.mockResolvedValue(OWNED_SERVER);
     fetchMock.mockImplementation(async (input: string | URL) => {
       const url = String(input);
-      if (url === "https://relay.example.com/health") {
+      if (url === "https://relay.example.com/api/health") {
         return jsonRes({ status: "ok", version: "0.6.0", revision: NEW_SHA });
       }
       if (url === GHCR_TOKEN_URL) return jsonRes({ token: "anon" });
@@ -279,11 +279,11 @@ describe("GET /servers/:id/relay-status and POST /servers/:id/test", () => {
     });
   });
 
-  it("reports relayOutdated: true and state: 'outdated' when relay /health differs from GHCR :latest", async () => {
+  it("reports relayOutdated: true and state: 'outdated' when relay /api/health differs from GHCR :latest", async () => {
     mServer.findUnique.mockResolvedValue(OWNED_SERVER);
     fetchMock.mockImplementation(async (input: string | URL) => {
       const url = String(input);
-      if (url === "https://relay.example.com/health") {
+      if (url === "https://relay.example.com/api/health") {
         return jsonRes({ status: "ok", version: "0.6.0", revision: OLD_SHA });
       }
       if (url === GHCR_TOKEN_URL) return jsonRes({ token: "anon" });
@@ -324,7 +324,7 @@ describe("GET /servers/:id/relay-status and POST /servers/:id/test", () => {
     mServer.findUnique.mockResolvedValue(OWNED_SERVER);
     fetchMock.mockImplementation(async (input: string | URL) => {
       const url = String(input);
-      if (url === "https://relay.example.com/health") {
+      if (url === "https://relay.example.com/api/health") {
         return jsonRes({ status: "ok", version: "0.6.0", revision: "unknown" });
       }
       if (url === GHCR_TOKEN_URL) return jsonRes({ token: "anon" });
@@ -353,7 +353,7 @@ describe("GET /servers/:id/relay-status and POST /servers/:id/test", () => {
     mockGhcrLatest(null);
     fetchMock.mockImplementation(async (input: string | URL) => {
       const url = String(input);
-      if (url === "https://relay.example.com/health") {
+      if (url === "https://relay.example.com/api/health") {
         return jsonRes({ status: "ok", version: "0.6.0", revision: OLD_SHA });
       }
       return jsonRes({ error: "ghcr down" }, 503);
@@ -442,7 +442,7 @@ describe("POST /servers/:id/relay-self-update", () => {
     mServer.findUnique.mockResolvedValue(OWNED_SERVER);
     fetchMock.mockImplementation(async (input: string | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url === "https://relay.example.com/health") {
+      if (url === "https://relay.example.com/api/health") {
         return jsonRes({ status: "ok", version: "0.6.0", revision: OLD_SHA });
       }
       if (url === "https://relay.example.com/api/self-update" && init?.method === "POST") {
@@ -479,7 +479,7 @@ describe("POST /servers/:id/relay-self-update", () => {
     mServer.findUnique.mockResolvedValue(OWNED_SERVER);
     fetchMock.mockImplementation(async (input: string | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url === "https://relay.example.com/health") {
+      if (url === "https://relay.example.com/api/health") {
         return jsonRes({ status: "ok", version: "0.6.0", revision: OLD_SHA });
       }
       if (url === "https://relay.example.com/api/self-update" && init?.method === "POST") {
@@ -505,13 +505,13 @@ describe("POST /servers/:id/relay-self-update", () => {
     });
   });
 
-  it("triggers POST /api/self-update, polls /health until the new revision answers, updates Server.status via action source, and audits success", async () => {
+  it("triggers POST /api/self-update, polls /api/health until the new revision answers, updates Server.status via action source, and audits success", async () => {
     mServer.findUnique.mockResolvedValue(OWNED_SERVER);
     let healthCalls = 0;
 
     fetchMock.mockImplementation(async (input: string | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url === "https://relay.example.com/health") {
+      if (url === "https://relay.example.com/api/health") {
         healthCalls += 1;
         // Call 1: pre-trigger probe (OLD_SHA)
         // Call 2: first post-trigger poll while container is restarting (502)
@@ -581,7 +581,7 @@ describe("POST /servers/:id/relay-self-update", () => {
 
     fetchMock.mockImplementation(async (input: string | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url === "https://relay.example.com/health") {
+      if (url === "https://relay.example.com/api/health") {
         healthCalls += 1;
         if (healthCalls === 1) {
           return jsonRes({ status: "ok", version: "0.6.0", revision: OLD_SHA });
@@ -624,7 +624,7 @@ describe("POST /servers/:id/relay-self-update", () => {
   function relayAnswering(trigger: () => Promise<Response>) {
     fetchMock.mockImplementation(async (input: string | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url === "https://relay.example.com/health") {
+      if (url === "https://relay.example.com/api/health") {
         return jsonRes({ status: "ok", version: "0.6.0", revision: OLD_SHA });
       }
       if (url === "https://relay.example.com/api/self-update" && init?.method === "POST") {
@@ -671,7 +671,7 @@ describe("POST /servers/:id/relay-self-update", () => {
   }
 
   for (const status of [404, 502]) {
-    it(`returns 502 relay_down and sets Server.status to unknown (the proxy answered ${status}) when /health and the trigger both fail with ${status} (stopped relay behind Traefik)`, async () => {
+    it(`returns 502 relay_down and sets Server.status to unknown (the proxy answered ${status}) when the health probe and the trigger both fail with ${status} (stopped relay behind Traefik)`, async () => {
       mServer.findUnique.mockResolvedValue(OWNED_SERVER);
       fetchMock.mockImplementation(async () =>
         new Response("404 page not found", { status, headers: { "content-type": "text/plain" } }),
@@ -692,6 +692,42 @@ describe("POST /servers/:id/relay-self-update", () => {
       expect(activeInstalls.has("self-update:srv-1")).toBe(false);
     });
   }
+
+  it("returns 502 kind auth and sets Server.status to auth when the relay rejects the stored token on the health probe and the trigger", async () => {
+    mServer.findUnique.mockResolvedValue(OWNED_SERVER);
+    fetchMock.mockImplementation(async () =>
+      jsonRes({ error: "unauthorized" }, 401),
+    );
+
+    const res = await appFor({ userId: "user-a", isAdmin: false }).request(
+      "/servers/srv-1/relay-self-update",
+      { method: "POST" },
+    );
+    expect(res.status).toBe(502);
+    const body = await res.json();
+    expect(body).toMatchObject({
+      error: "self_update_failed",
+      kind: "auth",
+      message: expect.stringContaining("rejected the stored relay token"),
+    });
+    expect(body.message).toContain("Check the relay token");
+    expect(body.message).not.toContain("SSH");
+    expect(mServer.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: "srv-1" },
+        data: expect.objectContaining({ status: "auth" }),
+      }),
+    );
+    expect(mAudit.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          action: "server.relay-self-update.failed",
+          detail: "auth",
+        }),
+      }),
+    );
+    expect(activeInstalls.has("self-update:srv-1")).toBe(false);
+  });
 
   it("returns 502 without touching Server.status when the relay answers with a server error", async () => {
     mServer.findUnique.mockResolvedValue(OWNED_SERVER);

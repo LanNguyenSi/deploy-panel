@@ -428,13 +428,13 @@ describe("recoverBrokenDeploy: a healthy probe needs proof the target was reache
     expect(mRelay).not.toHaveBeenCalled();
   });
 
-  // Answers /health with `health` and every other path with the app detail.
+  // Answers /api/health with `health` and every other path with the app detail.
   const mockRelayWithHealth = (
     health: Record<string, unknown>,
     detail: { commit?: string; recentDeploys?: Array<Record<string, unknown>> },
   ) => {
     mRelay.mockImplementation(async ({ path }: { path: string }) =>
-      path === "/health" ? health : { app: { name: "thd", containers: "[]", ...detail } },
+      path === "/api/health" ? health : { app: { name: "thd", containers: "[]", ...detail } },
     );
   };
 
@@ -564,7 +564,7 @@ describe("recoverBrokenDeploy: a healthy probe needs proof the target was reache
     expect(lastOutput()).toContain("none of its recent entries carries this rollback's id");
   });
 
-  it("version-capable relay (/health 0.6.0), lone rollback-shaped entry without a deployId, no ids in history -> interrupted", async () => {
+  it("version-capable relay (/api/health 0.6.0), lone rollback-shaped entry without a deployId, no ids in history -> interrupted", async () => {
     mockRelayWithHealth({ status: "ok", version: "0.6.0" }, { commit: HEAD, recentDeploys: [rollbackEntry()] });
 
     await recoverRollback();
@@ -750,7 +750,7 @@ describe("recoverBrokenDeploy: a healthy probe needs proof the target was reache
 
   it("kind rollback ends interrupted (fail closed) when the app lookup at the relay throws", async () => {
     mRelay.mockImplementation(async ({ path }: { path: string }) => {
-      if (path === "/health") return { status: "ok", version: "0.6.0" };
+      if (path === "/api/health") return { status: "ok", version: "0.6.0" };
       throw new Error("relay down");
     });
 

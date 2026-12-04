@@ -40,10 +40,9 @@ interface RelayAppDetail {
 /**
  * First agent-relay release that records a caller-supplied deploy id in its
  * history (the X-Deploy-Id support): agent-relay 0.6.0. The relay reports its
- * version on the public GET /health ({ status, version }, agent-relay
- * src/index.ts), so the capability is read per check instead of being inferred
- * from history, and survives a panel restart. Confirmed against the 0.6.0
- * release.
+ * version on the authenticated GET /api/health ({ status, version, revision },
+ * agent-relay src/api/routes.ts), so the capability is read per check instead
+ * of being inferred from history and survives a panel restart (0.6.0 confirmed).
  */
 export const RELAY_DEPLOY_ID_MIN_VERSION = "0.6.0";
 
@@ -66,13 +65,14 @@ export function relayVersionSupportsDeployIds(version: unknown): boolean {
 }
 
 /**
- * Whether the server's relay records deploy ids, from its /health version.
- * A relay that cannot be asked, or reports no parseable version, is "unknown"
- * (false): the history-based inference in assessTargetReached then applies.
+ * Whether the server's relay records deploy ids, from the version its
+ * authenticated GET /api/health reports (a row with no stored token gets that
+ * endpoint's 401). An unreadable or unparseable version is "unknown" (false):
+ * the history-based inference in assessTargetReached then applies.
  */
 async function relayReportsIdCapability(serverId: string): Promise<boolean> {
   try {
-    const health = await relayRequest<{ version?: string }>({ serverId, path: "/health" });
+    const health = await relayRequest<{ version?: string }>({ serverId, path: "/api/health" });
     return relayVersionSupportsDeployIds(health?.version);
   } catch {
     return false;
@@ -170,7 +170,7 @@ function commitsMatch(a: string, b: string): boolean {
  *   deploy; the record is never consulted for one.
  * - Id match (preferred). The panel sends its Deploy row id as X-Deploy-Id on
  *   every relay deploy and rollback call. A relay is id-capable when its
- *   /health version is at or above RELAY_DEPLOY_ID_MIN_VERSION
+ *   /api/health version is at or above RELAY_DEPLOY_ID_MIN_VERSION
  *   (options.relayRecordsIds) or when any history entry carries a deployId.
  *   For an id-capable relay the entry whose deployId equals this deploy's id
  *   is THE entry for this deploy: no other deploy, rollback or non-panel call
@@ -181,7 +181,7 @@ function commitsMatch(a: string, b: string): boolean {
  *   apply.
  * - Fallback correlation, only for a relay that is neither id-capable by
  *   version nor shows an id in its history (an older relay, or one whose
- *   /health version could not be read). That entry must be the ONLY relay
+ *   /api/health version could not be read). That entry must be the ONLY relay
  *   history entry recorded at or after this deploy's start. A rollback or
  *   redeploy next to this deploy's own entry leaves several candidates whose
  *   commitAfter equals HEAD no matter what this deploy did, so the check
@@ -305,7 +305,7 @@ export const COMMIT_SHA_PATTERN = /^[0-9a-f]{7,40}$/i;
  * that never ran leaves the old version up and healthy.
  *
  * The entry is picked by capability:
- * - id-capable relay (options.relayRecordsIds from its /health version, or an
+ * - id-capable relay (options.relayRecordsIds from its /api/health version, or an
  *   id in its history): the entry carrying this rollback's own deploy id is
  *   THE entry; no time window or exactly-one rule is applied, because no other
  *   call can be mistaken for it, and the HEAD equality below still catches a

@@ -86,11 +86,11 @@ function app() {
   return a;
 }
 
-/** The relay: POST rollback drops the connection (5xx), /health and the app lookup answer. */
+/** The relay: POST rollback drops the connection (5xx), /api/health and the app lookup answer. */
 function relayDropsRollbackThen(version: string, recentDeploys: Array<Record<string, unknown>>, commit = HEAD) {
   mRelay.mockImplementation(async ({ path, method }: { path: string; method?: string }) => {
     if (method === "POST") throw new RelayError("Relay error (502): socket hang up", 502);
-    if (path === "/health") return { status: "ok", version };
+    if (path === "/api/health") return { status: "ok", version };
     return { app: { name: "my-app", commit, containers: "[]", recentDeploys } };
   });
 }

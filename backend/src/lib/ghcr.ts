@@ -1,7 +1,8 @@
 /**
  * Resolve the newest published `ghcr.io/lannguyensi/agent-relay:latest` image
  * revision via GHCR's anonymous token + OCI manifest/config endpoints, and
- * compare it against a server's running relay `/health` revision.
+ * compare it against a server's running relay revision, read on the
+ * authenticated relay `/api/health` (see `relayHealthEndpoint`).
  *
  * Fail-soft rule: if GHCR is unreachable, rate-limited, returns an unexpected
  * shape, or the relay is unreachable / reports `"unknown"` (or no revision),
@@ -218,9 +219,65 @@ export interface RelayHealthProbe {
   failureStatus: ProbeFailureStatus | null;
 }
 
+export interface RelayHealthEndpoint {
+  /** Relay path the probe requests. */
+  path: "/api/health" | "/health";
+  /** Request headers; the opened bearer when a relay token is stored. */
+  headers: Record<string, string>;
+  /** Whether the answer may be read for the relay's revision and version. */
+  reportsBuild: boolean;
+}
+
 /**
- * Probe a server's relay `GET /health` endpoint and extract its normalized
- * build revision. Never throws.
+ * Decide which relay health endpoint the panel asks, and with what headers.
+ *
+ * With a stored relay token the probe is `GET /api/health`: the authenticated
+ * endpoint, and the only one from which the panel reads the relay's build
+ * revision and version. Without a token the probe is the public `GET /health`,
+ * which is a liveness answer only: such a probe reports the relay online and
+ * no revision, even when an older relay still lists one in that body (the
+ * panel never reads it there).
+ *
+ * A stored value that does not open throws here (lib/relay-token.ts), BEFORE
+ * any request is issued: the caller reports the probe failure and the stored
+ * bytes never go out as a bearer.
+ */
+export function relayHealthEndpoint(server: {
+  relayUrl?: string | null;
+  relayToken?: string | null;
+}): RelayHealthEndpoint {
+  if (server.relayToken) {
+    return {
+      path: "/api/health",
+      headers: { Authorization: `Bearer ${openRelayToken(server.relayToken)}` },
+      reportsBuild: true,
+    };
+  }
+  return { path: "/health", headers: {}, reportsBuild: false };
+}
+
+/**
+ * The documented `relay` field of the `POST /:id/test` answer:
+ * `{ status, version, revision }`, never the raw body (the public `/health`
+ * also carries `uptime` and whatever a future relay adds). `revision` and
+ * `version` are null unless the answer came from the authenticated endpoint.
+ */
+export function relayHealthAnswer(
+  data: Record<string, unknown> | null,
+  reportsBuild: boolean,
+): { status: unknown; version: string | null; revision: string | null } {
+  return {
+    status: data?.status ?? null,
+    version: reportsBuild && typeof data?.version === "string" ? data.version : null,
+    revision: reportsBuild ? normalizeRevision(data?.revision) : null,
+  };
+}
+
+/**
+ * Probe a server's relay health endpoint (`relayHealthEndpoint`: `/api/health`
+ * with a stored relay token, the public `/health` without one) and extract its
+ * normalized build revision, which only the authenticated answer supplies.
+ * Never throws.
  */
 export async function fetchRelayHealth(
   server: { id: string; userId: string | null; relayUrl?: string | null; relayToken?: string | null },
@@ -233,16 +290,16 @@ export async function fetchRelayHealth(
   }
 
   try {
-    const headers: Record<string, string> = {};
-    if (server.relayToken) {
-      // Stored sealed (lib/relay-token.ts). A token that does not open
-      // throws into the catch below: the probe reports its failure status
-      // and the fetch never happens, so the stored value is never sent.
-      headers["Authorization"] = `Bearer ${openRelayToken(server.relayToken)}`;
-    }
+    // With a stored relay token the probe is the authenticated
+    // GET /api/health, the only source of the relay's revision and version;
+    // without one it is the public GET /health, a liveness answer only. A
+    // token that does not open throws into the catch below: the probe
+    // reports its failure status and the fetch never happens, so the stored
+    // value is never sent.
+    const endpoint = relayHealthEndpoint(server);
 
-    const response = await relayFetch(`${server.relayUrl}/health`, {
-      headers,
+    const response = await relayFetch(`${server.relayUrl}${endpoint.path}`, {
+      headers: endpoint.headers,
       signal: AbortSignal.timeout(timeoutMs),
     }, { guarded });
 
@@ -261,8 +318,12 @@ export async function fetchRelayHealth(
       string,
       unknown
     > | null;
-    const revision = normalizeRevision(data?.revision);
-    const version = typeof data?.version === "string" ? data.version : null;
+    // The build fields come from the authenticated answer only: a public
+    // `/health` that still lists a revision or a version (an older relay) is
+    // read as liveness only, so the probe carries neither.
+    const revision = endpoint.reportsBuild ? normalizeRevision(data?.revision) : null;
+    const version =
+      endpoint.reportsBuild && typeof data?.version === "string" ? data.version : null;
     return {
       online: true,
       status: response.status,
@@ -292,7 +353,9 @@ export interface ServerRelayStatus {
 
 /**
  * Compute `{ relayRevision, latestRevision, relayOutdated, state }` for a
- * server by reading its `/health` and the cached GHCR `:latest` revision.
+ * server by reading its relay health endpoint (the authenticated
+ * `/api/health` when a relay token is stored, see `relayHealthEndpoint`) and
+ * the cached GHCR `:latest` revision.
  */
 export async function getServerRelayStatus(server: {
   id: string;
