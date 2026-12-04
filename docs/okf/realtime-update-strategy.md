@@ -3,7 +3,7 @@ type: overview
 title: Realtime update strategy — three coexisting mechanisms, not one
 description: backend-to-relay deploy streaming is real SSE parsed manually; backend-to-browser relay provisioning progress (install, re-install, update-relay-image) is SSE-shaped but sent over POST because EventSource only supports GET; everything else (deploy/app status in the browser) is plain interval polling.
 tags: [sse, polling, realtime, overview]
-timestamp: 2026-11-29T10:37:07Z
+timestamp: 2026-12-04T12:47:30Z
 sources:
   - backend/src/lib/stream-deploy.ts
   - backend/src/routes/servers.ts
