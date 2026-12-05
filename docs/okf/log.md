@@ -2,6 +2,7 @@
 
 <!-- Add new entries at the top, newest first. -->
 
+- 2026-12-05T12:45:57Z, re-verified after the post-update relay health poll stopped sending the relay token to the public /health (servers.ts change; neither doc makes a claim about that poll's credential, the streamSSE anchor still resolves): realtime-update-strategy, vps-onboarding-relay-provisioning
 - 2026-12-04T12:47:30Z, re-verified relay health reads after the switch to the authenticated /api/health (deploy-outcome-trust-chain, app-secrets-config-footgun, realtime-update-strategy, vps-onboarding-relay-provisioning)
 - 2026-12-02T12:31:42Z, Re-stamped after the recent merges; every claim of the stamped docs was re-verified against the merged change.
 - 2026-12-01T14:25:59Z, Re-stamped deploy-outcome-trust-chain.md after the recovery card guard: the claims on the newer-deploy rule, its fallback and the rollback residual were re-verified against backend/src/lib/deploy-recovery.ts.
