@@ -155,12 +155,27 @@ async function readSse(res: Response): Promise<Array<{ event: string; data: any 
   return events;
 }
 
-/** A header value looked up case-insensitively (the route picks the spelling). */
-function headerOf(init: RequestInit | undefined, name: string): string | undefined {
-  const headers = init?.headers as Record<string, string> | undefined;
-  if (!headers) return undefined;
-  const key = Object.keys(headers).find((k) => k.toLowerCase() === name.toLowerCase());
-  return key === undefined ? undefined : headers[key];
+/**
+ * Headers of a fetch init, normalized the way fetch and guardedFetch
+ * normalize them (`new Headers(init.headers)`), so a Headers instance, an
+ * array of name/value pairs and a plain object all read the same way here.
+ */
+function headersOf(init: RequestInit | undefined): Headers {
+  return new Headers(init?.headers);
+}
+
+/**
+ * The public liveness poll must carry no credential in any header spelling:
+ * no headers at all, no `Authorization` under any name, and no header value
+ * holding the stored token (opened or as stored).
+ */
+function expectNoCredential(init: RequestInit | undefined, secrets: string[]): void {
+  const h = headersOf(init);
+  expect([...h.keys()]).toEqual([]);
+  expect(h.has("authorization")).toBe(false);
+  for (const value of h.values()) {
+    for (const secret of secrets) expect(value).not.toContain(secret);
+  }
 }
 
 /**
@@ -349,7 +364,9 @@ describe("POST /servers/:id/update-relay-image", () => {
       .fn()
       .mockResolvedValue(new Response(JSON.stringify({ status: "ok" }), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
-    mServer.findUnique.mockResolvedValue(serverFixture({ relayToken: sealRelayToken("tok") }));
+    const plaintext = "tok";
+    const sealed = sealRelayToken(plaintext);
+    mServer.findUnique.mockResolvedValue(serverFixture({ relayToken: sealed }));
     const res = await appFor({ userId: null, isAdmin: true }).request(
       "/servers/srv-a/update-relay-image",
       asJson(validBody),
@@ -361,7 +378,7 @@ describe("POST /servers/:id/update-relay-image", () => {
     // The exact URL: the liveness poll stays on the public path, it does not
     // move to the authenticated /api/health to keep a bearer around.
     expect(healthCalls[0]![0]).toBe("http://a.example:8222/health");
-    expect(headerOf(healthCalls[0]![1], "authorization")).toBeUndefined();
+    expectNoCredential(healthCalls[0]![1], [plaintext, sealed]);
   });
 
   it("post-update /health retries stay unauthenticated: every attempt of a 503, 503, 200 poll sends no bearer", async () => {
@@ -371,7 +388,9 @@ describe("POST /servers/:id/update-relay-image", () => {
       .mockResolvedValueOnce(new Response("warming up", { status: 503 }))
       .mockResolvedValue(new Response(JSON.stringify({ status: "ok" }), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
-    mServer.findUnique.mockResolvedValue(serverFixture({ relayToken: sealRelayToken("tok") }));
+    const plaintext = "tok";
+    const sealed = sealRelayToken(plaintext);
+    mServer.findUnique.mockResolvedValue(serverFixture({ relayToken: sealed }));
     const res = await appFor({ userId: null, isAdmin: true }).request(
       "/servers/srv-a/update-relay-image",
       asJson(validBody),
@@ -382,7 +401,7 @@ describe("POST /servers/:id/update-relay-image", () => {
     expect(healthCalls.length).toBe(3);
     for (const call of healthCalls) {
       expect(call[0]).toBe("http://a.example:8222/health");
-      expect(headerOf(call[1], "authorization")).toBeUndefined();
+      expectNoCredential(call[1], [plaintext, sealed]);
     }
   }, 20000);
 
@@ -408,7 +427,8 @@ describe("POST /servers/:id/update-relay-image", () => {
       }
       vi.stubGlobal("fetch", fetchMock);
       // Ciphertext shape, never decryptable: a fake `v1:` plaintext.
-      mServer.findUnique.mockResolvedValue(serverFixture({ relayToken: "v1:AAA:BBB:CCC" }));
+      const unopenable = "v1:AAA:BBB:CCC";
+      mServer.findUnique.mockResolvedValue(serverFixture({ relayToken: unopenable }));
       const res = await appFor({ userId: null, isAdmin: true }).request(
         "/servers/srv-a/update-relay-image",
         asJson(validBody),
@@ -419,7 +439,7 @@ describe("POST /servers/:id/update-relay-image", () => {
       expect(healthCalls.length).toBe(attempts);
       for (const call of healthCalls) {
         expect(call[0]).toBe("http://a.example:8222/health");
-        expect(headerOf(call[1], "authorization")).toBeUndefined();
+        expectNoCredential(call[1], [unopenable]);
       }
     },
     20000,

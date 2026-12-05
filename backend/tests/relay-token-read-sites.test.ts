@@ -92,15 +92,34 @@ const SEALED = sealRelayToken(PLAIN);
 const FAKE = "v1:AAA:BBB:CCC";
 const LATEST_SHA = "6b2c7bb27d0db0f37b7abb9e3e8286cf44baa4a6";
 
+/**
+ * The `Authorization` value of a fetch init, read through `new Headers(...)`
+ * the way fetch and guardedFetch normalize it, so a Headers instance, an
+ * array of name/value pairs and a plain object all answer the same way.
+ */
 function bearerOf(init: RequestInit | undefined): string | undefined {
-  const headers = init?.headers as Record<string, string> | undefined;
-  return headers?.["Authorization"];
+  return new Headers(init?.headers).get("authorization") ?? undefined;
 }
 
 /** Header names of a request (or of a `{ headers }` value), lowercased. */
 function headerNamesOf(request: unknown): string[] {
-  const headers = (request as { headers?: Record<string, string> } | undefined)?.headers;
-  return Object.keys(headers ?? {}).map((name) => name.toLowerCase());
+  const headers = (request as { headers?: HeadersInit } | undefined)?.headers;
+  return [...new Headers(headers).keys()];
+}
+
+/**
+ * A request to the public `/health` carries no credential: no `Authorization`
+ * under any name or in any shape, and no header value holding the stored
+ * token (opened, as stored, or the unopenable ciphertext).
+ */
+function expectNoCredential(init: RequestInit | undefined): void {
+  const h = new Headers(init?.headers);
+  expect(h.has("authorization")).toBe(false);
+  for (const value of h.values()) {
+    expect(value).not.toContain(PLAIN);
+    expect(value).not.toContain(SEALED);
+    expect(value).not.toContain(FAKE);
+  }
 }
 
 afterEach(() => {
@@ -232,8 +251,8 @@ describe("fixtures", () => {
 // The authenticated paths keep their opened bearer: `/api/health` through
 // `relayHealthEndpoint` with a stored token (proved for the route here and for
 // the probe above), `/api/system` (here), the `/api/self-update` record read
-// (above) and `relayRequest` (above); the `POST /api/self-update` trigger takes
-// its header from the same `openRelayToken` call the record read does.
+// (above) and `relayRequest` (above); the `POST /api/self-update` trigger
+// (servers.ts) is pinned in tests/relay-self-update.test.ts.
 // ---------------------------------------------------------------------------
 
 type ActorVars = { Variables: { userId?: string; isAdmin?: boolean; authType?: string } };
@@ -336,7 +355,7 @@ describe("class: no credential on the public /health", () => {
     expect(publicHealthOf(calls)).toEqual(["http://relay.example/health"]);
     for (const call of calls) {
       expect(headerNamesOf(call)).not.toContain("authorization");
-      expect(bearerOf(call.init)).toBeUndefined();
+      expectNoCredential(call.init);
     }
   });
 
@@ -348,9 +367,11 @@ describe("class: no credential on the public /health", () => {
       await postUpdateImage();
 
       expect(publicHealthOf(calls)).toEqual(["http://relay.example/health"]);
-      for (const call of calls) {
+      for (const call of calls.filter((c) => new URL(c.url).pathname === "/health")) {
+        // The poll sends no headers at all, in any shape or spelling.
+        expect([...new Headers(call.init?.headers).keys()]).toEqual([]);
         expect(headerNamesOf(call)).not.toContain("authorization");
-        expect(bearerOf(call.init)).toBeUndefined();
+        expectNoCredential(call.init);
       }
       vi.unstubAllGlobals();
     }
