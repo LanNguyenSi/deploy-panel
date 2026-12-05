@@ -155,6 +155,41 @@ async function readSse(res: Response): Promise<Array<{ event: string; data: any 
   return events;
 }
 
+/**
+ * Headers of a fetch init, normalized the way fetch and guardedFetch
+ * normalize them (`new Headers(init.headers)`), so a Headers instance, an
+ * array of name/value pairs and a plain object all read the same way here.
+ */
+function headersOf(init: RequestInit | undefined): Headers {
+  return new Headers(init?.headers);
+}
+
+/**
+ * The public liveness poll must carry no credential in any header spelling:
+ * no headers at all, no `Authorization` under any name, and no header value
+ * holding the stored token (opened or as stored).
+ */
+function expectNoCredential(init: RequestInit | undefined, secrets: string[]): void {
+  const h = headersOf(init);
+  expect([...h.keys()]).toEqual([]);
+  expect(h.has("authorization")).toBe(false);
+  for (const value of h.values()) {
+    for (const secret of secrets) expect(value).not.toContain(secret);
+  }
+}
+
+/**
+ * The fetches whose URL path is exactly `/health` (the public liveness
+ * endpoint; `/api/health` has another path), as [url, init] pairs in call order.
+ */
+function publicHealthCalls(
+  fetchMock: ReturnType<typeof vi.fn>,
+): Array<[string, RequestInit | undefined]> {
+  return fetchMock.mock.calls
+    .filter(([url]) => new URL(String(url)).pathname === "/health")
+    .map(([url, init]) => [String(url), init as RequestInit | undefined]);
+}
+
 const serverFixture = (overrides: Record<string, unknown> = {}) => ({
   id: "srv-a",
   userId: null,
@@ -322,25 +357,93 @@ describe("POST /servers/:id/update-relay-image", () => {
     expect(updateCall?.data.status).toBe("online");
   });
 
-  it("post-update /health opens an encrypted-at-rest token and sends the plaintext bearer", async () => {
-    // Encryption at rest (lib/relay-token.ts): the stored row holds
-    // ciphertext; the health probe must open it, not send it raw.
+  it("post-update /health sends no credential: a sealed stored token is never opened for the public poll", async () => {
+    // The public liveness endpoint answers without a bearer, so the poll must
+    // carry none: neither the ciphertext nor the opened token is ever sent.
     const fetchMock = vi
       .fn()
       .mockResolvedValue(new Response(JSON.stringify({ status: "ok" }), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
-    mServer.findUnique.mockResolvedValue(serverFixture({ relayToken: sealRelayToken("tok") }));
+    const plaintext = "tok";
+    const sealed = sealRelayToken(plaintext);
+    mServer.findUnique.mockResolvedValue(serverFixture({ relayToken: sealed }));
     const res = await appFor({ userId: null, isAdmin: true }).request(
       "/servers/srv-a/update-relay-image",
       asJson(validBody),
     );
     const done = (await readSse(res)).find((e) => e.event === "done");
     expect(done?.data.healthOk).toBe(true);
-    const healthCall = fetchMock.mock.calls.find(([url]) => String(url).includes("/health"));
-    expect(healthCall).toBeDefined();
-    expect(healthCall![1] as RequestInit).toBeDefined();
-    expect((healthCall![1] as RequestInit).headers).toMatchObject({ Authorization: "Bearer tok" });
+    const healthCalls = publicHealthCalls(fetchMock);
+    expect(healthCalls.length).toBe(1);
+    // The exact URL: the liveness poll stays on the public path, it does not
+    // move to the authenticated /api/health to keep a bearer around.
+    expect(healthCalls[0]![0]).toBe("http://a.example:8222/health");
+    expectNoCredential(healthCalls[0]![1], [plaintext, sealed]);
   });
+
+  it("post-update /health retries stay unauthenticated: every attempt of a 503, 503, 200 poll sends no bearer", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("warming up", { status: 503 }))
+      .mockResolvedValueOnce(new Response("warming up", { status: 503 }))
+      .mockResolvedValue(new Response(JSON.stringify({ status: "ok" }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const plaintext = "tok";
+    const sealed = sealRelayToken(plaintext);
+    mServer.findUnique.mockResolvedValue(serverFixture({ relayToken: sealed }));
+    const res = await appFor({ userId: null, isAdmin: true }).request(
+      "/servers/srv-a/update-relay-image",
+      asJson(validBody),
+    );
+    const done = (await readSse(res)).find((e) => e.event === "done");
+    expect(done?.data.healthOk).toBe(true);
+    const healthCalls = publicHealthCalls(fetchMock);
+    expect(healthCalls.length).toBe(3);
+    for (const call of healthCalls) {
+      expect(call[0]).toBe("http://a.example:8222/health");
+      expectNoCredential(call[1], [plaintext, sealed]);
+    }
+  }, 20000);
+
+  // A stored relay token that does not decrypt used to throw inside every
+  // attempt, so the poll never reached the relay and healthOk came out false
+  // whatever the relay was doing. The poll asks the public endpoint with no
+  // credential, so the stored value is not consulted at all: healthOk follows
+  // the HTTP status of the attempts, which is all this probe ever read.
+  it.each([
+    { label: "200 on the first attempt", answers: [200], healthOk: true, attempts: 1 },
+    {
+      label: "every attempt refused",
+      answers: [503, 503, 503],
+      healthOk: false,
+      attempts: 3,
+    },
+  ])(
+    "post-update /health ignores a stored value that does not open: $label",
+    async ({ answers, healthOk, attempts }) => {
+      const fetchMock = vi.fn();
+      for (const status of answers) {
+        fetchMock.mockResolvedValueOnce(new Response("answer", { status }));
+      }
+      vi.stubGlobal("fetch", fetchMock);
+      // Ciphertext shape, never decryptable: a fake `v1:` plaintext.
+      const unopenable = "v1:AAA:BBB:CCC";
+      mServer.findUnique.mockResolvedValue(serverFixture({ relayToken: unopenable }));
+      const res = await appFor({ userId: null, isAdmin: true }).request(
+        "/servers/srv-a/update-relay-image",
+        asJson(validBody),
+      );
+      const done = (await readSse(res)).find((e) => e.event === "done");
+      expect(done?.data.healthOk).toBe(healthOk);
+      const healthCalls = publicHealthCalls(fetchMock);
+      expect(healthCalls.length).toBe(attempts);
+      for (const call of healthCalls) {
+        expect(call[0]).toBe("http://a.example:8222/health");
+        expectNoCredential(call[1], [unopenable]);
+      }
+    },
+    20000,
+  );
 
   it("releases the post-update /health connection unread: only its status counts, so the body is cancelled", async () => {
     const health = new Response(JSON.stringify({ status: "ok" }), { status: 200 });

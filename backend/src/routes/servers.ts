@@ -1568,6 +1568,11 @@ serversRouter.post("/:id/update-relay-image", async (c) => {
 
       // Post-update health check: liveness only, so it stays on the public
       // GET /health and its body is never read (no build field comes from it).
+      // The request carries no credential at all: this endpoint answers
+      // without one, so the stored relay token is never opened and never sent
+      // to a public endpoint, and a stored value that does not open cannot
+      // fail the poll either (the build fields come from /api/health only,
+      // relayHealthEndpoint in lib/ghcr.ts).
       // The relay may take a few seconds to come back up after compose
       // recreated the container, so try a couple of times with short backoffs
       // before marking offline. Success sets status online; a failure keeps
@@ -1577,15 +1582,7 @@ serversRouter.post("/:id/update-relay-image", async (c) => {
         for (const delay of [0, 2000, 4000]) {
           if (delay > 0) await new Promise((r) => setTimeout(r, delay));
           try {
-            const headers: Record<string, string> = {};
-            if (server.relayToken) {
-              // Stored sealed (lib/relay-token.ts); a decrypt failure is
-              // caught per attempt below like any other probe failure,
-              // and the stored value is never sent.
-              headers["Authorization"] = `Bearer ${openRelayToken(server.relayToken)}`;
-            }
             const response = await relayFetch(`${server.relayUrl}/health`, {
-              headers,
               signal: AbortSignal.timeout(5000),
             }, { guarded: connectGuardRequired(server, actor) });
             // Only the status counts here; release the connection unread.
