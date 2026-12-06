@@ -439,9 +439,9 @@ async function recoverStuckRecords(stuckDeploys: StuckDeploy[]): Promise<void> {
               }
               gateStep = gate.step;
               if (gate.kind === "undecided") {
-                // The gate was cut off: no health claim and no failure claim,
-                // and no commits either (the row is not verified).
-                failedCheck = gate.reason;
+                // The gate was cut off: no health claim, no failure claim, no commits. A self
+                // row keeps the marker, so upgradeSelfDeploys revisits it on a later pass.
+                failedCheck = isPanelSelfApp(deploy.app.name) ? `${gate.reason}; the panel is up, but ${SELF_DEPLOY_UNVERIFIED_MARKER}` : gate.reason;
               } else if (gate.kind === "pass") {
                 evidence = target.evidence;
                 newStatus = "success";
@@ -727,6 +727,8 @@ export interface RelayTokenBackfillSummary {
   rewritten: number;
   /** Rows already in the target shape: untouched. */
   unchanged: number;
+  /** Rows whose stored token is the empty string: "no token", never sealed or opened. */
+  empty: number;
   /** Rows the CAS update did not match (changed concurrently): retried next start. */
   casMisses: number;
   /** Rows in ciphertext shape that did not decrypt: left untouched, ids logged. */
@@ -761,6 +763,7 @@ export async function backfillRelayTokenCiphertext(): Promise<RelayTokenBackfill
   const summary: RelayTokenBackfillSummary = {
     rewritten: 0,
     unchanged: 0,
+    empty: 0,
     casMisses: 0,
     undecryptable: [],
   };
@@ -769,8 +772,9 @@ export async function backfillRelayTokenCiphertext(): Promise<RelayTokenBackfill
     if (stored === "") {
       // An empty stored token means "no token" (the write routes store null
       // for an empty submission): sealing "" would fabricate a truthy
-      // ciphertext, so the row is left exactly as it is.
-      summary.unchanged++;
+      // ciphertext, so the row is left exactly as it is, and it is not
+      // "already ciphertext" either: it gets its own counter.
+      summary.empty++;
       continue;
     }
     if (isRelayTokenCiphertext(stored)) {
@@ -801,7 +805,7 @@ export async function backfillRelayTokenCiphertext(): Promise<RelayTokenBackfill
     }
   }
   console.log(
-    `[startup] relay-token backfill: encrypted=${summary.rewritten} already-ciphertext=${summary.unchanged} cas-misses=${summary.casMisses} undecryptable=${summary.undecryptable.length}`,
+    `[startup] relay-token backfill: encrypted=${summary.rewritten} already-ciphertext=${summary.unchanged} empty=${summary.empty} cas-misses=${summary.casMisses} undecryptable=${summary.undecryptable.length}`,
   );
   return summary;
 }
@@ -823,11 +827,18 @@ export async function unsealAllRelayTokens(): Promise<RelayTokenBackfillSummary>
   const summary: RelayTokenBackfillSummary = {
     rewritten: 0,
     unchanged: 0,
+    empty: 0,
     casMisses: 0,
     undecryptable: [],
   };
   for (const row of rows) {
     const stored = row.relayToken as string;
+    if (stored === "") {
+      // "no token": nothing to open and nothing to write back. Counted as
+      // `empty`, not as a plaintext row, the same rule as the backfill pass.
+      summary.empty++;
+      continue;
+    }
     if (!isRelayTokenCiphertext(stored)) {
       summary.unchanged++;
       continue;
@@ -857,7 +868,7 @@ export async function unsealAllRelayTokens(): Promise<RelayTokenBackfillSummary>
     }
   }
   console.log(
-    `[relay-tokens:decrypt] plaintext=${summary.rewritten} untouched=${summary.unchanged + summary.undecryptable.length} (plaintext or undecryptable) cas-misses=${summary.casMisses}`,
+    `[relay-tokens:decrypt] plaintext=${summary.rewritten} untouched=${summary.unchanged + summary.empty + summary.undecryptable.length} (plaintext, empty or undecryptable) empty=${summary.empty} cas-misses=${summary.casMisses}`,
   );
   return summary;
 }
