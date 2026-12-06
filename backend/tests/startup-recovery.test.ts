@@ -1255,6 +1255,34 @@ describe("recoverStuckDeploys", () => {
       const steps = writtenSteps();
       expect(steps.at(-2)).toMatchObject({ name: "post-deploy health gate", status: "failure", output: "the post-deploy health gate did not finish within 120s" });
       expect(steps.at(-1)!.output).toContain("check failed: the post-deploy health gate did not finish within 120s");
+      // "the undecided self row carries the retry marker": the panel's own app
+      // also gets SELF_DEPLOY_UNVERIFIED_MARKER in the same step, after the
+      // reason, so the row is one the late-proof pass may revisit.
+      expect(steps.at(-1)!.output, "an undecided gate on the panel's own app leaves the retry marker in the recovery step").toContain(
+        "the panel is up, but this self-deploy is not verified",
+      );
+      expect(steps.at(-1)!.output).toContain(
+        "check failed: the post-deploy health gate did not finish within 120s; the panel is up, but this self-deploy is not verified",
+      );
+    });
+
+    it("leaves no marker on another app's row: a gate with no verdict after the grace ends interrupted with the reason alone", async () => {
+      // Same cut-off gate, another app: nothing marks it, so upgradeSelfDeploys
+      // never sees the row (it only asks for the panel's own app anyway, and
+      // the marker stays the sweep's own signal for the rows it left open).
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      mVerify.mockImplementationOnce(() => new Promise(() => {}));
+      setStuck([row(11 * MIN, "other-app")]);
+      relayWith(11 * MIN, [svc("backend")]);
+
+      const pass = recoverStuckDeploys();
+      await vi.advanceTimersByTimeAsync(120_000);
+      await pass;
+
+      expect(written().status).toBe("interrupted");
+      const steps = writtenSteps();
+      expect(steps.at(-1)!.output).toContain("check failed: the post-deploy health gate did not finish within 120s");
+      expect(steps.at(-1)!.output).not.toContain("this self-deploy is not verified");
     });
 
     it("a cut-off gate that had already seen an offender is interrupted, never success: slow relay, frontend starting then restarting, row past the grace", async () => {
@@ -1482,6 +1510,91 @@ describe("recoverStuckDeploys", () => {
 
         expect(written().status).toBe("success");
         expect(lastCall(mAppUpdateMany).data).toEqual({ status: "healthy", lastDeployAt: expect.any(Date) });
+      });
+    });
+
+    describe("a self row the undecided gate left interrupted is revisited (no retry cap)", () => {
+      // One sweep pass whose gate is cut off with no verdict on the panel's own
+      // row, then that row exactly as the pass wrote it: `interrupted`, the
+      // marker in its last `startup-recovery` step. This is what the next pass
+      // reads back, marker and all: the upgrade pass only asks for rows carrying
+      // it, so the marker this pass leaves is the whole hand-over.
+      const undecidedSelfRow = async (startedMsAgo = 11 * MIN) => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        mVerify.mockImplementationOnce(() => new Promise(() => {}));
+        setStuck([row(startedMsAgo)]);
+        relayWith(startedMsAgo, [svc("backend")]);
+        const pass = recoverStuckDeploys();
+        await vi.advanceTimersByTimeAsync(120_000);
+        await pass;
+        vi.useRealTimers();
+
+        expect(written().status).toBe("interrupted");
+        expect(writtenSteps().at(-1)!.output).toContain("the panel is up, but this self-deploy is not verified");
+        const settledLog = written().log as string;
+        mUpdateMany.mockClear();
+        mAppUpdate.mockClear();
+        mAppUpdateMany.mockClear();
+        return { ...row(startedMsAgo), status: "interrupted", log: settledLog };
+      };
+
+      it("the next pass upgrades it to success with the relay entry's evidence once the gate is clean", async () => {
+        const settled = await undecidedSelfRow();
+        setStuck([]);
+        upgradeRows = [settled];
+        relayWith(11 * MIN, [svc("backend"), svc("frontend")]);
+
+        await recoverStuckDeploys();
+
+        const call = lastCall(mUpdateMany);
+        expect(call.where).toEqual({ id: "g1", status: "interrupted", log: { contains: "this self-deploy is not verified" } });
+        expect(call.data).toMatchObject({ status: "success", commitBefore: "oldsha1111111", commitAfter: "newsha2222222", duration: 20_000 });
+        const steps = JSON.parse(call.data.log);
+        expect(steps.at(-2)).toMatchObject({ name: "post-deploy health gate", status: "success" });
+        expect(steps.at(-1)).toMatchObject({ name: "startup-recovery", status: "success" });
+        expect(lastCall(mAppUpdateMany).data).toEqual({ status: "healthy", lastDeployAt: expect.any(Date) });
+      });
+
+      it("the same row with a timing-only proof (an entry that carries no deploy id) stays interrupted, with no write", async () => {
+        const settled = await undecidedSelfRow();
+        setStuck([]);
+        upgradeRows = [settled];
+        const entryNoId = entry(11 * MIN);
+        delete (entryNoId as Record<string, unknown>).deployId;
+        mockRelay({ detail: { commit: "newsha2", recentDeploys: [entryNoId] } });
+
+        await recoverStuckDeploys();
+
+        expect(mUpdateMany).not.toHaveBeenCalled();
+        expect(mAppUpdateMany).not.toHaveBeenCalled();
+      });
+
+      it("a second undecided gate leaves it interrupted with no write, and a third pass still upgrades it (no retry cap)", async () => {
+        const settled = await undecidedSelfRow();
+        setStuck([]);
+        upgradeRows = [settled];
+
+        // Pass 2: the relay now proves the row, but the gate is cut off again.
+        // No verdict writes nothing at all, so the marker and the row's place
+        // in the next pass's query survive: there is no cap on the tries, only
+        // the hour of SELF_DEPLOY_UPGRADE_WINDOW_MS.
+        mVerify.mockImplementationOnce(() => new Promise(() => {}));
+        relayWith(11 * MIN, [svc("backend")]);
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const second = recoverStuckDeploys();
+        await vi.advanceTimersByTimeAsync(120_000);
+        await second;
+        vi.useRealTimers();
+
+        expect(mUpdateMany).not.toHaveBeenCalled();
+        expect(mAppUpdateMany).not.toHaveBeenCalled();
+
+        // Pass 3: the same row, still eligible, upgrades on the clean gate.
+        relayWith(11 * MIN, [svc("backend"), svc("frontend")]);
+        await recoverStuckDeploys();
+
+        expect(lastCall(mUpdateMany).data).toMatchObject({ status: "success", duration: 20_000 });
+        expect(JSON.parse(lastCall(mUpdateMany).data.log).at(-1)).toMatchObject({ name: "startup-recovery", status: "success" });
       });
     });
   });

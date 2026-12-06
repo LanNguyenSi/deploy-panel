@@ -152,12 +152,47 @@ describe("backfillRelayTokenCiphertext", () => {
   it("leaves an empty-string row unchanged: empty means no token, a sealed empty string would not be", async () => {
     // The write routes store null for an empty submission; a legacy "" row
     // must survive the pass untouched, never sealed into a truthy bearer.
+    // The row is counted as `empty`, not as `already-ciphertext`: an empty
+    // stored token is not ciphertext, and a log that said otherwise would
+    // make the operator look for a token that is not there.
     table.set("empty", "");
     table.set("real", "plain-token");
     const summary = await backfillRelayTokenCiphertext();
-    expect(summary).toMatchObject({ rewritten: 1, unchanged: 1, casMisses: 0, undecryptable: [] });
+    expect(summary).toMatchObject({ rewritten: 1, unchanged: 0, empty: 1, casMisses: 0, undecryptable: [] });
     expect(table.get("empty")).toBe("");
     expect(openRelayToken(table.get("real")!)).toBe("plain-token");
+    const line = logSpy.mock.calls.map((c) => c.map(String).join(" ")).find((s) => s.includes("relay-token backfill:"));
+    expect(line).toContain("empty=1");
+    expect(line).toContain("already-ciphertext=0");
+  });
+
+  it("counts a plaintext row as already-ciphertext only when it really is, and never mixes the two counters", async () => {
+    // Input combinations of the three row shapes, each alone and together:
+    // ciphertext stays `unchanged`, empty stays `empty`, and a mixed table
+    // reports both, so neither counter absorbs the other's rows.
+    table.set("cipher", sealRelayToken("tok-cipher"));
+    const onlyCipher = await backfillRelayTokenCiphertext();
+    expect(onlyCipher).toMatchObject({ rewritten: 0, unchanged: 1, empty: 0, casMisses: 0 });
+
+    table.clear();
+    table.set("empty", "");
+    const onlyEmpty = await backfillRelayTokenCiphertext();
+    expect(onlyEmpty).toMatchObject({ rewritten: 0, unchanged: 0, empty: 1, casMisses: 0 });
+
+    table.clear();
+    table.set("plain", "tok-plain");
+    const onlyPlain = await backfillRelayTokenCiphertext();
+    expect(onlyPlain).toMatchObject({ rewritten: 1, unchanged: 0, empty: 0, casMisses: 0 });
+
+    table.clear();
+    table.set("cipher", sealRelayToken("tok-cipher"));
+    table.set("empty", "");
+    table.set("plain", "tok-plain");
+    table.set("bad", "v1:AAA:BBB:CCC");
+    const mixed = await backfillRelayTokenCiphertext();
+    expect(mixed).toMatchObject({ rewritten: 1, unchanged: 1, empty: 1, casMisses: 0, undecryptable: ["bad"] });
+    const line = logSpy.mock.calls.map((c) => c.map(String).join(" ")).filter((s) => s.includes("relay-token backfill:")).at(-1);
+    expect(line).toContain("encrypted=1 already-ciphertext=1 empty=1 cas-misses=0 undecryptable=1");
   });
 
   it("production without APP_SECRETS_KEY: the pass rejects (secret-crypto fails closed) and writes nothing", async () => {
@@ -197,6 +232,23 @@ describe("unsealAllRelayTokens (decrypt-back)", () => {
     // Idempotent: a second run finds only plaintext and the bad row.
     const second = await unsealAllRelayTokens();
     expect(second).toMatchObject({ rewritten: 0, unchanged: 2, undecryptable: ["bad"] });
+  });
+
+  it("counts an empty-string row under `empty`, not as a plaintext row it left behind", async () => {
+    // Same rule as the backfill pass: an empty stored token means "no token",
+    // so the decrypt-back counts it on its own and still leaves the row alone.
+    table.set("empty", "");
+    table.set("plain", "already-plaintext");
+    table.set("sealed", sealRelayToken("EMPTY-COUNT-MARKER-token"));
+    const summary = await unsealAllRelayTokens();
+    expect(summary).toMatchObject({ rewritten: 1, unchanged: 1, empty: 1, casMisses: 0, undecryptable: [] });
+    expect(table.get("empty")).toBe("");
+    expect(table.get("plain")).toBe("already-plaintext");
+    expect(table.get("sealed")).toBe("EMPTY-COUNT-MARKER-token");
+    const line = logSpy.mock.calls.map((c) => c.map(String).join(" ")).find((s) => s.includes("[relay-tokens:decrypt] plaintext="));
+    // The untouched total still accounts for every row the pass did not write.
+    expect(line).toContain("untouched=2 (plaintext, empty or undecryptable) empty=1");
+    expect(allLogged()).not.toContain("EMPTY-COUNT-MARKER-token");
   });
 
   it("leaves a concurrently changed row alone (CAS miss)", async () => {
