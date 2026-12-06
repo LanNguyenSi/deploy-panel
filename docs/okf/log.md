@@ -2,6 +2,7 @@
 
 <!-- Add new entries at the top, newest first. -->
 
+- 2026-12-06T09:54:43Z, re-stamp of `deploy-outcome-trust-chain.md` after #313 (`backend/src/lib/startup.ts`: an undecided gate on the panel's own deploy leaves the retry marker after the reason and the upgrade pass revisits it with no cap; the relay token backfill and unseal count empty rows as `empty`). The claims at the no-verdict gate and the marker sentence were rewritten and re-verified in review; the other `startup.ts` citations still resolve, `deploy-target.ts` claims unchanged.
 - 2026-12-05T12:45:57Z, re-verified after the post-update relay health poll stopped sending the relay token to the public /health (servers.ts change; neither doc makes a claim about that poll's credential, the streamSSE anchor still resolves): realtime-update-strategy, vps-onboarding-relay-provisioning
 - 2026-12-04T12:47:30Z, re-verified relay health reads after the switch to the authenticated /api/health (deploy-outcome-trust-chain, app-secrets-config-footgun, realtime-update-strategy, vps-onboarding-relay-provisioning)
 - 2026-12-02T12:31:42Z, Re-stamped after the recent merges; every claim of the stamped docs was re-verified against the merged change.
