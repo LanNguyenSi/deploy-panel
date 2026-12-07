@@ -573,3 +573,47 @@ describe("refundLoginFailure", () => {
     expect(_loginFailureCount("other")).toBe(1);
   });
 });
+
+describe("checkLoginBlocked Retry-After rounding and window boundary", () => {
+  const t0 = 1_000_000;
+
+  function checkAtRemainder(remainderMs: number) {
+    _resetLoginRateLimit();
+    for (let i = 0; i < LOGIN_RATE_MAX; i++) recordLoginFailure("k", t0);
+    return checkLoginBlocked("k", t0 + LOGIN_RATE_WINDOW_MS - remainderMs);
+  }
+
+  it("Retry-After of a 1001 ms remainder is 2", () => {
+    expect(checkAtRemainder(1_001)).toEqual({ blocked: true, retryAfterSec: 2 });
+  });
+
+  it("Retry-After of a 1500 ms remainder is 2", () => {
+    expect(checkAtRemainder(1_500)).toEqual({ blocked: true, retryAfterSec: 2 });
+  });
+
+  it("Retry-After of a 1000 ms remainder is 1", () => {
+    expect(checkAtRemainder(1_000)).toEqual({ blocked: true, retryAfterSec: 1 });
+  });
+
+  it("Retry-After of a 1 ms remainder is 1", () => {
+    expect(checkAtRemainder(1)).toEqual({ blocked: true, retryAfterSec: 1 });
+  });
+
+  it("blocked with Retry-After 1 one millisecond before the oldest failure leaves", () => {
+    _resetLoginRateLimit();
+    for (let i = 0; i < LOGIN_RATE_MAX; i++) recordLoginFailure("k", t0);
+    expect(checkLoginBlocked("k", t0 + LOGIN_RATE_WINDOW_MS - 1)).toEqual({
+      blocked: true,
+      retryAfterSec: 1,
+    });
+  });
+
+  it("not blocked once the oldest failure is exactly one window old", () => {
+    _resetLoginRateLimit();
+    for (let i = 0; i < LOGIN_RATE_MAX; i++) recordLoginFailure("k", t0);
+    expect(checkLoginBlocked("k", t0 + LOGIN_RATE_WINDOW_MS)).toEqual({
+      blocked: false,
+      retryAfterSec: 0,
+    });
+  });
+});
