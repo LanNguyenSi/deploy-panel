@@ -42,7 +42,7 @@ import { prisma } from "../src/lib/prisma.js";
 import { config } from "../src/config/index.js";
 import { serversRouter } from "../src/routes/servers.js";
 import { executeSshCommand } from "../src/services/ssh-executor.js";
-import { openRelayToken, sealRelayToken } from "../src/lib/relay-token.js";
+import { isRelayTokenCiphertext, openRelayToken, sealRelayToken } from "../src/lib/relay-token.js";
 import { Hono } from "hono";
 
 const installOkOutput = (token: string) =>
@@ -877,13 +877,19 @@ describe("POST /servers/:id/install-relay with a refused installer relay URL", (
     config.TRUSTED_RELAY_SERVER_IDS.length = 0;
   });
 
-  // The write is the whole update: one call, one key, and that key opens
-  // back to the emitted plaintext (the row is sealed, lib/relay-token.ts).
+  // The write is the whole update: one call, one key, and that key is the
+  // SEALED emitted token (the row is ciphertext, lib/relay-token.ts). The
+  // shape checks come first because `openRelayToken` returns any
+  // non-ciphertext value unchanged: an opened-equals-emitted check on its
+  // own also passes when the route stores the plaintext.
   const refusedTokenWrite = (emitted: string) => {
     const writes = updates();
     expect(writes).toHaveLength(1);
     expect(Object.keys(writes[0])).toEqual(["relayToken"]);
-    expect(openRelayToken(writes[0].relayToken as string)).toBe(emitted);
+    const stored = writes[0].relayToken as string;
+    expect(stored).not.toBe(emitted);
+    expect(isRelayTokenCiphertext(stored)).toBe(true);
+    expect(openRelayToken(stored)).toBe(emitted);
   };
   const refusalEvent = (events: Array<{ event: string; data: any }>, kind: string, message: string) => {
     expect(errors(events)).toEqual([{ event: "error", data: { kind, message } }]);
@@ -958,6 +964,27 @@ describe("POST /servers/:id/install-relay with a refused installer relay URL", (
     const events = await run();
     refusalEvent(events, "private_host", PRIVATE_MESSAGE);
     refusedTokenWrite("fresh-tok");
+  });
+
+  // The refusal write is awaited, so a rejection there is the route's own
+  // failure, not a background one: it leaves the refusal branch and reaches
+  // the handler's catch, which records the failure audit with kind
+  // `install_failed` and the thrown message, and writes the single error
+  // event of that kind. The refusal's own `private_host` error never fires
+  // (that write is what threw) and there is never a `done` event, so the
+  // client sees one error and nothing that claims success.
+  it("a refusal write that rejects ends the run with one install_failed error, no private_host error, no done", async () => {
+    mServer.findUnique.mockResolvedValue(row(sealRelayToken("old-tok")));
+    mockSshOk({ stdout: output(PRIVATE_URL, "fresh-rotated-tok") });
+    mServer.update.mockRejectedValueOnce(new Error("db down"));
+    const events = await run({ rotateToken: true });
+    expect(errors(events)).toEqual([
+      { event: "error", data: { kind: "install_failed", message: "db down" } },
+    ]);
+    expect(audits()).toEqual([["server.reinstall-relay.failed", "install_failed"]]);
+    expect(prisma.server.update).toHaveBeenCalledTimes(1);
+    refusedTokenWrite("fresh-rotated-tok");
+    expect(events.some((e) => e.event === "done")).toBe(false);
   });
 
   it("a row with no stored token + a private URL stores the emitted token (absent counts as changed)", async () => {
