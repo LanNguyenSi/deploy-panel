@@ -881,6 +881,11 @@ export const reinstallRelaySchema = z
 //     token in /opt/agent-relay/.env, so we only overwrite the DB when
 //     the caller explicitly passes rotateToken=true.
 //   - Updates relayUrl / relayMode (and hostKeySha256 on first capture).
+//   - A relay URL the installer printed that the guard refuses (private
+//     host, or an unparsable placeholder) is never stored, but a rotated
+//     or otherwise changed relay token still is: the installer already
+//     wrote it on the VPS, so the refusal writes that one field alone
+//     (status and URL untouched) before its failure audit and error event.
 serversRouter.post("/:id/install-relay", async (c) => {
   const actor = getActorContext(c);
   const server = await findOwnedServer(actor, c.req.param("id"));
@@ -1083,28 +1088,6 @@ serversRouter.post("/:id/install-relay", async (c) => {
         return;
       }
 
-      // Same check as first install: the installer's relay URL is
-      // host-controlled output and must not reach the row unchecked.
-      const relayCheck = await assertServerTargetsAllowed(actor, {
-        relayUrl: parsedOutput.value.relayUrl,
-      });
-      if (!relayCheck.ok) {
-        const unusable = relayCheck.reason === "unparsable";
-        const kind = unusable ? "relay_url_invalid" : "private_host";
-        await audit(
-          "server.reinstall-relay.failed",
-          `${server.name} (${server.host})`,
-          kind,
-          getActor(c),
-          getActorUserId(c),
-        );
-        await stream.writeSSE({
-          event: "error",
-          data: JSON.stringify({ kind, message: installerRelayUrlMessage(unusable) }),
-        });
-        return;
-      }
-
       // Token handling:
       //   - install.sh preserves the existing AUTH_TOKEN if it sees
       //     /opt/agent-relay/.env. When the operator opts into
@@ -1118,6 +1101,12 @@ serversRouter.post("/:id/install-relay", async (c) => {
       //     because the VPS is now the source of truth.
       //   - Steady-state: rotateToken=false + emittedToken equals DB →
       //     no relayToken write at all (idempotent re-install).
+      //
+      // This verdict is computed BEFORE the installer-URL check below on
+      // purpose: install.sh has already rewritten the relay's .env by the
+      // time its output is read, so a refused relay URL must not leave the
+      // row pointing at a token the relay no longer accepts. The refusal
+      // branch stores the emitted token when `tokenChanged`, nothing else.
       const emittedToken = parsedOutput.value.relayToken;
       // The stored token is sealed (lib/relay-token.ts) and install.sh emits
       // plaintext, so the comparison runs on the OPENED stored value: it
@@ -1144,6 +1133,41 @@ serversRouter.post("/:id/install-relay", async (c) => {
       // this re-install? Only true when we both wiped the .env upstream
       // AND a different token came back.
       const tokenRotated = input.rotateToken === true && tokenChanged;
+
+      // Same check as first install: the installer's relay URL is
+      // host-controlled output and must not reach the row unchecked. It
+      // runs AFTER the token verdict above, and a refusal still stores a
+      // changed token: the relay on the VPS already answers to the emitted
+      // token, so the panel must not be left holding an older one. The
+      // refused URL itself never reaches the row, and nothing else is
+      // written here: no `status`, no `lastSeenAt`, no `relayUrl`, no
+      // `relayMode` / `relayDir` / `relayComposeFile`, no success audit and
+      // no `done` event.
+      const relayCheck = await assertServerTargetsAllowed(actor, {
+        relayUrl: parsedOutput.value.relayUrl,
+      });
+      if (!relayCheck.ok) {
+        const unusable = relayCheck.reason === "unparsable";
+        const kind = unusable ? "relay_url_invalid" : "private_host";
+        if (tokenChanged) {
+          await prisma.server.update({
+            where: { id: server.id },
+            data: { relayToken: sealRelayToken(emittedToken) },
+          });
+        }
+        await audit(
+          "server.reinstall-relay.failed",
+          `${server.name} (${server.host})`,
+          kind,
+          getActor(c),
+          getActorUserId(c),
+        );
+        await stream.writeSSE({
+          event: "error",
+          data: JSON.stringify({ kind, message: installerRelayUrlMessage(unusable) }),
+        });
+        return;
+      }
 
       // Don't persist `auto` as a stored mode — re-install would then
       // pass RELAY_MODE=auto next time, which is identical to omitting

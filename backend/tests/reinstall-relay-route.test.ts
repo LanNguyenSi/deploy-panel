@@ -42,7 +42,7 @@ import { prisma } from "../src/lib/prisma.js";
 import { config } from "../src/config/index.js";
 import { serversRouter } from "../src/routes/servers.js";
 import { executeSshCommand } from "../src/services/ssh-executor.js";
-import { openRelayToken, sealRelayToken } from "../src/lib/relay-token.js";
+import { isRelayTokenCiphertext, openRelayToken, sealRelayToken } from "../src/lib/relay-token.js";
 import { Hono } from "hono";
 
 const installOkOutput = (token: string) =>
@@ -818,5 +818,232 @@ describe("POST /servers/:id/install-relay on a server listed in TRUSTED_RELAY_SE
     expect(done?.data.relayUrlPinned).toBeUndefined();
     const data = vi.mocked(prisma.server.update).mock.calls[0][0].data as Record<string, unknown>;
     expect(data.relayUrl).toBe("http://10.0.0.5:8222");
+  });
+});
+
+// A refused installer URL must not throw away the token the freshly
+// re-installed relay now answers to: install.sh already rewrote the VPS-side
+// .env before its output was read, so a rotated or otherwise changed token is
+// stored even when the URL check refuses. The refused URL itself never
+// reaches the row, and the refusal writes that ONE field alone (no status,
+// no lastSeenAt, no relayUrl, no install metadata), followed by today's
+// failure audit and error event, and never a `done` event.
+describe("POST /servers/:id/install-relay with a refused installer relay URL", () => {
+  const PRIVATE_URL = "http://10.0.0.5:8222";
+  const PLACEHOLDER_URL = "https://<relay-domain>";
+  const PUBLIC_URL = "https://203.0.113.20:8222";
+  const PRIVATE_MESSAGE =
+    "the installer reported a relay URL on a private/loopback address; re-run the install with a public relay domain";
+  const PLACEHOLDER_MESSAGE =
+    "the installer did not report a usable relay URL (it printed a placeholder); re-run the install with a public relay domain";
+  const NON_ADMIN = { userId: "user-a", isAdmin: false };
+
+  // hostKeySha256 is set on every row here, so the post-handshake
+  // fingerprint update never fires: whatever update count a test sees is the
+  // refusal (or success) write alone.
+  const row = (relayToken: string | null) => ({
+    id: "srv-a",
+    userId: "user-a",
+    name: "a",
+    host: "203.0.113.10",
+    relayUrl: "http://agent-relay:8222",
+    relayToken,
+    hostKeySha256: "fp==".padEnd(44, "="),
+    relayMode: "greenfield",
+    relayDir: null,
+    relayComposeFile: null,
+    status: "online",
+  });
+  const output = (url: string, token: string) =>
+    `\n  Mode:  greenfield\n  URL:   ${url}\n  Token: ${token}\n`;
+
+  const run = async (body: Record<string, unknown> = {}) => {
+    const res = await appFor(NON_ADMIN).request(
+      "/servers/srv-a/install-relay",
+      asJson({ ...validBody, ...body }),
+    );
+    expect(res.status).toBe(200);
+    return readSse(res);
+  };
+  const errors = (events: Array<{ event: string; data: any }>) =>
+    events.filter((e) => e.event === "error");
+  const audits = () =>
+    vi.mocked(prisma.auditLog.create).mock.calls.map((c) => [c[0].data.action, c[0].data.detail]);
+  const updates = () =>
+    vi.mocked(prisma.server.update).mock.calls.map((c) => c[0].data as Record<string, unknown>);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    config.TRUSTED_RELAY_SERVER_IDS.length = 0;
+  });
+
+  // The write is the whole update: one call, one key, and that key is the
+  // SEALED emitted token (the row is ciphertext, lib/relay-token.ts). The
+  // shape checks come first because `openRelayToken` returns any
+  // non-ciphertext value unchanged: an opened-equals-emitted check on its
+  // own also passes when the route stores the plaintext.
+  const refusedTokenWrite = (emitted: string) => {
+    const writes = updates();
+    expect(writes).toHaveLength(1);
+    expect(Object.keys(writes[0])).toEqual(["relayToken"]);
+    const stored = writes[0].relayToken as string;
+    expect(stored).not.toBe(emitted);
+    expect(isRelayTokenCiphertext(stored)).toBe(true);
+    expect(openRelayToken(stored)).toBe(emitted);
+  };
+  const refusalEvent = (events: Array<{ event: string; data: any }>, kind: string, message: string) => {
+    expect(errors(events)).toEqual([{ event: "error", data: { kind, message } }]);
+    expect(events.some((e) => e.event === "done")).toBe(false);
+    expect(audits()).toEqual([["server.reinstall-relay.failed", kind]]);
+  };
+
+  it("rotateToken=true + a private URL on a listed id: the emitted token alone is stored, private_host error, no done", async () => {
+    config.TRUSTED_RELAY_SERVER_IDS.push("srv-a");
+    mServer.findUnique.mockResolvedValue(row(sealRelayToken("old-tok")));
+    mockSshOk({ stdout: output(PRIVATE_URL, "fresh-rotated-tok") });
+    const events = await run({ rotateToken: true });
+    refusalEvent(events, "private_host", PRIVATE_MESSAGE);
+    refusedTokenWrite("fresh-rotated-tok");
+    // The write goes to the row before the failure audit is recorded, so an
+    // audit reader never sees a refusal of a run whose token is not stored.
+    const updateOrder = vi.mocked(prisma.server.update).mock.invocationCallOrder;
+    const auditOrder = vi.mocked(prisma.auditLog.create).mock.invocationCallOrder;
+    expect(updateOrder[0]).toBeLessThan(auditOrder[0]);
+  });
+
+  it("rotateToken=true + a private URL on an unlisted id stores the emitted token alone too", async () => {
+    mServer.findUnique.mockResolvedValue(row(sealRelayToken("old-tok")));
+    mockSshOk({ stdout: output(PRIVATE_URL, "fresh-rotated-tok") });
+    const events = await run({ rotateToken: true });
+    refusalEvent(events, "private_host", PRIVATE_MESSAGE);
+    refusedTokenWrite("fresh-rotated-tok");
+  });
+
+  it("rotateToken=true + an unparsable placeholder URL stores the emitted token alone, relay_url_invalid, no done", async () => {
+    config.TRUSTED_RELAY_SERVER_IDS.push("srv-a");
+    mServer.findUnique.mockResolvedValue(row(sealRelayToken("old-tok")));
+    mockSshOk({ stdout: output(PLACEHOLDER_URL, "fresh-rotated-tok") });
+    const events = await run({ rotateToken: true });
+    refusalEvent(events, "relay_url_invalid", PLACEHOLDER_MESSAGE);
+    refusedTokenWrite("fresh-rotated-tok");
+  });
+
+  it("no rotateToken + an out-of-band changed token + a private URL stores it, and reports no tokenDiverged (there is no done event)", async () => {
+    mServer.findUnique.mockResolvedValue(row(sealRelayToken("old-tok")));
+    mockSshOk({ stdout: output(PRIVATE_URL, "vps-side-tok") });
+    const events = await run();
+    refusalEvent(events, "private_host", PRIVATE_MESSAGE);
+    refusedTokenWrite("vps-side-tok");
+    // tokenDiverged is a `done` field only: the refusal event carries kind
+    // and message and nothing else.
+    expect(Object.keys(errors(events)[0].data)).toEqual(["kind", "message"]);
+  });
+
+  it("no rotateToken + an unchanged token + a private URL writes nothing (today's refusal, unchanged)", async () => {
+    mServer.findUnique.mockResolvedValue(row(sealRelayToken("same-tok")));
+    mockSshOk({ stdout: output(PRIVATE_URL, "same-tok") });
+    const events = await run();
+    refusalEvent(events, "private_host", PRIVATE_MESSAGE);
+    expect(prisma.server.update).not.toHaveBeenCalled();
+  });
+
+  // The refusal write follows `tokenChanged`, not the rotate flag: a
+  // rotation that came back with the stored token (the .env removal changed
+  // nothing the installer would report) is still the steady state.
+  it("rotateToken=true but an emitted token equal to the stored one writes nothing on a refusal", async () => {
+    mServer.findUnique.mockResolvedValue(row(sealRelayToken("same-tok")));
+    mockSshOk({ stdout: output(PRIVATE_URL, "same-tok") });
+    const events = await run({ rotateToken: true });
+    refusalEvent(events, "private_host", PRIVATE_MESSAGE);
+    expect(prisma.server.update).not.toHaveBeenCalled();
+  });
+
+  it("a stored token that does not open counts as changed on a refusal and is replaced by the sealed emitted one", async () => {
+    mServer.findUnique.mockResolvedValue(row("v1:AAA:BBB:CCC"));
+    mockSshOk({ stdout: output(PRIVATE_URL, "fresh-tok") });
+    const events = await run();
+    refusalEvent(events, "private_host", PRIVATE_MESSAGE);
+    refusedTokenWrite("fresh-tok");
+  });
+
+  // The refusal write is awaited, so a rejection there is the route's own
+  // failure, not a background one: it leaves the refusal branch and reaches
+  // the handler's catch, which records the failure audit with kind
+  // `install_failed` and the thrown message, and writes the single error
+  // event of that kind. The refusal's own `private_host` error never fires
+  // (that write is what threw) and there is never a `done` event, so the
+  // client sees one error and nothing that claims success.
+  it("a refusal write that rejects ends the run with one install_failed error, no private_host error, no done", async () => {
+    mServer.findUnique.mockResolvedValue(row(sealRelayToken("old-tok")));
+    mockSshOk({ stdout: output(PRIVATE_URL, "fresh-rotated-tok") });
+    mServer.update.mockRejectedValueOnce(new Error("db down"));
+    const events = await run({ rotateToken: true });
+    expect(errors(events)).toEqual([
+      { event: "error", data: { kind: "install_failed", message: "db down" } },
+    ]);
+    expect(audits()).toEqual([["server.reinstall-relay.failed", "install_failed"]]);
+    expect(prisma.server.update).toHaveBeenCalledTimes(1);
+    refusedTokenWrite("fresh-rotated-tok");
+    expect(events.some((e) => e.event === "done")).toBe(false);
+  });
+
+  it("a row with no stored token + a private URL stores the emitted token (absent counts as changed)", async () => {
+    mServer.findUnique.mockResolvedValue(row(null));
+    mockSshOk({ stdout: output(PRIVATE_URL, "first-tok") });
+    const events = await run();
+    refusalEvent(events, "private_host", PRIVATE_MESSAGE);
+    refusedTokenWrite("first-tok");
+  });
+
+  // Postcondition, read the way the panel reads it: every later relay call
+  // opens the stored column. After the refusal above the opened value is the
+  // emitted token, so the next re-install of that same token is a steady
+  // state (no relayToken write, no divergence) and the old token is gone.
+  it("after a refused rotate the stored row opens to the emitted token, and a later re-install of it is a steady state", async () => {
+    config.TRUSTED_RELAY_SERVER_IDS.push("srv-a");
+    mServer.findUnique.mockResolvedValue(row(sealRelayToken("old-tok")));
+    mockSshOk({ stdout: output(PRIVATE_URL, "fresh-rotated-tok") });
+    await run({ rotateToken: true });
+    const stored = updates()[0].relayToken as string;
+    expect(openRelayToken(stored)).toBe("fresh-rotated-tok");
+    expect(openRelayToken(stored)).not.toBe("old-tok");
+
+    vi.clearAllMocks();
+    config.TRUSTED_RELAY_SERVER_IDS.length = 0;
+    mServer.findUnique.mockResolvedValue(row(stored));
+    mockSshOk({ stdout: output(PUBLIC_URL, "fresh-rotated-tok") });
+    const events = await run();
+    expect(errors(events)).toEqual([]);
+    const done = events.find((e) => e.event === "done");
+    expect(done?.data.tokenDiverged).toBe(false);
+    expect(done?.data.tokenRotated).toBe(false);
+    const writes = updates();
+    expect(writes).toHaveLength(1);
+    expect("relayToken" in writes[0]).toBe(false);
+    expect(writes[0].relayUrl).toBe(PUBLIC_URL);
+    expect(audits()[0]?.[0]).toBe("server.reinstall-relay.success");
+  });
+
+  // Admins are never filtered by the URL guard, so the refusal branch (and
+  // with it the refusal write) is unreachable for them: one success-path
+  // update carrying URL, status and token, plus the done event.
+  it("an admin is never refused, so the refusal write never applies to an admin", async () => {
+    mServer.findUnique.mockResolvedValue({ ...row(sealRelayToken("old-tok")), userId: null });
+    mockSshOk({ stdout: output(PRIVATE_URL, "fresh-rotated-tok") });
+    const res = await appFor({ userId: null, isAdmin: true }).request(
+      "/servers/srv-a/install-relay",
+      asJson({ ...validBody, rotateToken: true }),
+    );
+    const events = await readSse(res);
+    expect(errors(events)).toEqual([]);
+    expect(events.some((e) => e.event === "done")).toBe(true);
+    const writes = vi.mocked(prisma.server.update).mock.calls.map(
+      (c) => c[0].data as Record<string, unknown>,
+    );
+    expect(writes).toHaveLength(1);
+    expect(writes[0].relayUrl).toBe(PRIVATE_URL);
+    expect(writes[0].status).toBe("online");
+    expect(openRelayToken(writes[0].relayToken as string)).toBe("fresh-rotated-tok");
+    expect(audits()[0]?.[0]).toBe("server.reinstall-relay.success");
   });
 });
