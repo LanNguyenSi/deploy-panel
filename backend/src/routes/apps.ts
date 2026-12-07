@@ -88,7 +88,9 @@ appsRouter.get("/", async (c) => {
 
   // Newest deploy per app, to classify how it ended; the log is not sent on.
   // One bounded query per app (LIMIT 1): a nested `take` on findMany makes
-  // Prisma load every deploy row and log, and deploys are never pruned.
+  // Prisma load every deploy row and log. Deploy rows go only with their app or
+  // server (cascade); the opt-in history prune (scripts/prune-history.sh) only
+  // clears the log column of old successful deploys, never a row.
   const newest = await Promise.all(
     apps.map((a) =>
       prisma.deploy.findFirst({
