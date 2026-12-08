@@ -38,6 +38,7 @@ import { prisma } from "../src/lib/prisma.js";
 import { serversRouter, buildComposeInspectCommand } from "../src/routes/servers.js";
 import { executeSshCommand, SshError } from "../src/services/ssh-executor.js";
 import { sealRelayToken } from "../src/lib/relay-token.js";
+import { activeInstalls } from "../src/services/active-installs.js";
 import { Hono } from "hono";
 import { execSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -323,6 +324,61 @@ describe("POST /servers/:id/update-relay-image", () => {
     const err = events.find((e) => e.event === "error");
     expect(err?.data.kind).toBe("host_key_rejected");
     expect(err?.data.message).toMatch(/VPS rebuilt/);
+  });
+
+  describe("over-limit SSH output", () => {
+    const limitError = () =>
+      new SshError("SSH output exceeded the limit of 4194304 bytes", "output_limit_exceeded");
+    const runAndRead = async () => {
+      const res = await appFor({ userId: null, isAdmin: true }).request(
+        "/servers/srv-a/update-relay-image",
+        asJson(validBody),
+      );
+      return readSse(res);
+    };
+    const expectFailed = (events: Array<{ event: string; data: any }>) => {
+      expect(events.filter((e) => e.event === "error")).toEqual([
+        {
+          event: "error",
+          data: {
+            kind: "output_limit_exceeded",
+            message: "SSH output exceeded the limit of 4194304 bytes",
+          },
+        },
+      ]);
+      expect(events.some((e) => e.event === "done")).toBe(false);
+      const auditCalls = vi.mocked(prisma.auditLog.create).mock.calls.map((c) => [
+        c[0].data.action,
+        c[0].data.detail,
+      ]);
+      expect(auditCalls).toEqual([["server.update-relay-image.failed", "output_limit_exceeded"]]);
+      for (const call of vi.mocked(prisma.server.update).mock.calls) {
+        const data = call[0].data as Record<string, unknown>;
+        expect(data).not.toHaveProperty("relayToken");
+        expect(data).not.toHaveProperty("relayUrl");
+        expect(data).not.toHaveProperty("relayMode");
+        expect(data).not.toHaveProperty("status");
+      }
+      expect(activeInstalls.size).toBe(0);
+    };
+
+    it("the docker call hitting the cap fails the update and releases the locks", async () => {
+      mServer.findUnique.mockResolvedValue(serverFixture());
+      vi.mocked(executeSshCommand).mockImplementation(async (opts) => {
+        if (opts.command.includes("grep -qE")) return { exitCode: 1, finished: true };
+        opts.onStdout?.("relay Pulling");
+        throw limitError();
+      });
+      expectFailed(await runAndRead());
+      expect(dockerCall()).toBeDefined();
+    });
+
+    it("the preflight inspect call hitting the cap fails before the docker step", async () => {
+      mServer.findUnique.mockResolvedValue(serverFixture());
+      vi.mocked(executeSshCommand).mockRejectedValue(limitError());
+      expectFailed(await runAndRead());
+      expect(dockerCall()).toBeUndefined();
+    });
   });
 
   it("does not touch relayMode / relayToken / relayUrl on success (non-install semantics)", async () => {

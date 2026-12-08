@@ -41,7 +41,8 @@ vi.mock("../src/config/index.js", () => ({
 import { prisma } from "../src/lib/prisma.js";
 import { config } from "../src/config/index.js";
 import { serversRouter } from "../src/routes/servers.js";
-import { executeSshCommand } from "../src/services/ssh-executor.js";
+import { executeSshCommand, SshError } from "../src/services/ssh-executor.js";
+import { activeInstalls } from "../src/services/active-installs.js";
 import { isRelayTokenCiphertext, openRelayToken, sealRelayToken } from "../src/lib/relay-token.js";
 import { Hono } from "hono";
 
@@ -714,6 +715,31 @@ describe("POST /servers/:id/install-relay (re-install): exit code of the install
     const events = await run();
     expect(errorEvents(events).map((e) => e.data.kind)).toEqual(["url_not_found"]);
     expect(mServer.update).not.toHaveBeenCalled();
+  });
+
+  it("an over-limit run fails with output_limit_exceeded: no parse, nothing written to the row, locks released", async () => {
+    mServer.findUnique.mockResolvedValue({ ...ROW, hostKeySha256: null });
+    vi.mocked(executeSshCommand).mockImplementation(async (opts) => {
+      opts.onHostKey?.({ algo: "ssh-host-key", sha256: "AAAAB3NzaC1yc2EAAAADAQABAAABAQDxxxxxxxxxxxx=" });
+      for (const line of installOkOutput("cut-tok").split("\n")) opts.onStdout?.(line);
+      throw new SshError("SSH output exceeded the limit of 4194304 bytes", "output_limit_exceeded");
+    });
+    const events = await run({ rotateToken: true });
+    expect(errorEvents(events)).toEqual([
+      {
+        event: "error",
+        data: {
+          kind: "output_limit_exceeded",
+          message: "SSH output exceeded the limit of 4194304 bytes",
+        },
+      },
+    ]);
+    expect(events.some((e) => e.event === "done")).toBe(false);
+    // The fingerprint is persisted only after the SSH call resolves, like on
+    // every other rejection of that call.
+    expect(mServer.update).not.toHaveBeenCalled();
+    expect(auditActions()).toEqual([["server.reinstall-relay.failed", "output_limit_exceeded"]]);
+    expect(activeInstalls.size).toBe(0);
   });
 
   it("only the last non-empty stderr line reaches the message", async () => {

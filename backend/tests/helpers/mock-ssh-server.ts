@@ -21,6 +21,8 @@ export interface MockSshServerOpts {
     emitStderr: (s: string) => void;
     exit: (code: number) => void;
   }) => void;
+  /** Called with the name (e.g. `TERM`) of each signal the client sends. */
+  onSignal?: (name: string) => void;
 }
 
 export interface StartedMockServer {
@@ -47,6 +49,9 @@ export async function startMockSshServer(opts: MockSshServerOpts): Promise<Start
     client.on("ready", () => {
       client.on("session", (accept) => {
         const session = accept();
+        session.on("signal", (_accept, _reject, info) => {
+          opts.onSignal?.(info.name);
+        });
         session.on("exec", (acceptExec, _reject, info) => {
           const stream = acceptExec();
           opts.onExec({

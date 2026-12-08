@@ -21,6 +21,13 @@ export type SshAuth =
   | { kind: "password"; password: string }
   | { kind: "privateKey"; privateKey: string; passphrase?: string };
 
+/**
+ * Default cap on the output of one `executeSshCommand` call (stdout plus
+ * stderr, raw bytes). An install.sh run prints kilobytes; the cap exists so a
+ * host the panel does not control cannot grow the panel's heap without bound.
+ */
+export const SSH_OUTPUT_MAX_BYTES = 4 * 1024 * 1024;
+
 export interface ExecuteSshCommandOptions {
   host: string;
   port?: number;
@@ -37,6 +44,15 @@ export interface ExecuteSshCommandOptions {
    * install.sh can take a few minutes on a cold VPS.
    */
   timeoutMs?: number;
+  /**
+   * Hard cap on the raw bytes read from the remote, stdout and stderr
+   * together, counted per chunk before line splitting (so an output without
+   * newlines is bounded too). The chunk that takes the total past the cap is
+   * not forwarded; the remote is signalled like on a timeout and the call
+   * rejects with `SshError` kind `output_limit_exceeded`. Output of exactly
+   * this many bytes still resolves. Default `SSH_OUTPUT_MAX_BYTES`.
+   */
+  maxOutputBytes?: number;
   /**
    * When true, accept any host key presented by the server. ONLY for
    * TOFU first-contact scenarios (the relay-install flow hits a brand-
@@ -89,7 +105,8 @@ export class SshError extends Error {
       | "auth_failed"
       | "exec_failed"
       | "timeout"
-      | "host_key_rejected",
+      | "host_key_rejected"
+      | "output_limit_exceeded",
   ) {
     super(message);
     this.name = "SshError";
@@ -298,6 +315,7 @@ export async function executeSshCommand(
   opts: ExecuteSshCommandOptions,
 ): Promise<ExecuteSshCommandResult> {
   const timeoutMs = opts.timeoutMs ?? 10 * 60 * 1000;
+  const maxOutputBytes = opts.maxOutputBytes ?? SSH_OUTPUT_MAX_BYTES;
   const { config, credBuffers } = buildConnectConfig(opts);
 
   return new Promise<ExecuteSshCommandResult>((resolvePromise, rejectPromise) => {
@@ -305,6 +323,7 @@ export async function executeSshCommand(
     const stdoutLine = makeLineStream(opts.onStdout);
     const stderrLine = makeLineStream(opts.onStderr);
     let settled = false;
+    let outputBytes = 0;
     let stream: { signal: (s: string) => void } | null = null;
     // Only set for a guarded target: the socket whose lookup checks the address.
     let guardSocket: Socket | undefined;
@@ -332,24 +351,49 @@ export async function executeSshCommand(
       else rejectPromise(valueOrErr as Error);
     };
 
-    // Timeout watchdog: try graceful SIGTERM first, escalate to SIGKILL
-    // then force-close the connection. The rejection fires regardless
-    // of whether the remote actually responded to the signal.
-    const timeoutHandle = setTimeout(() => {
-      if (stream) {
+    // Graceful SIGTERM first, escalate to SIGKILL 5s later. Shared by the
+    // timeout watchdog and the output limit.
+    const signalRemote = () => {
+      if (!stream) return;
+      try {
+        stream.signal("TERM");
+      } catch {
+        // remote may have already died
+      }
+      setTimeout(() => {
         try {
-          stream.signal("TERM");
+          stream?.signal("KILL");
         } catch {
           // remote may have already died
         }
-        setTimeout(() => {
-          try {
-            stream?.signal("KILL");
-          } catch {
-            // remote may have already died
-          }
-        }, 5_000).unref();
+      }, 5_000).unref();
+    };
+
+    // Feed one raw chunk through the byte cap, then the line splitter. The
+    // chunk that crosses the cap is dropped whole. The count never goes back
+    // down, so every later chunk is dropped too and no hook runs after the
+    // rejection.
+    const onChunk = (lineStream: (chunk: Buffer) => void) => (chunk: Buffer) => {
+      outputBytes += chunk.length;
+      if (outputBytes > maxOutputBytes) {
+        signalRemote();
+        settle(
+          "reject",
+          new SshError(
+            `SSH output exceeded the limit of ${maxOutputBytes} bytes`,
+            "output_limit_exceeded",
+          ),
+        );
+        return;
       }
+      lineStream(chunk);
+    };
+
+    // Timeout watchdog: signal the remote, then force-close the connection.
+    // The rejection fires regardless of whether the remote actually
+    // responded to the signal.
+    const timeoutHandle = setTimeout(() => {
+      signalRemote();
       settle("reject", new SshTimeoutError(timeoutMs));
     }, timeoutMs);
     timeoutHandle.unref();
@@ -361,8 +405,8 @@ export async function executeSshCommand(
           return;
         }
         stream = s;
-        s.on("data", stdoutLine);
-        s.stderr.on("data", stderrLine);
+        s.on("data", onChunk(stdoutLine));
+        s.stderr.on("data", onChunk(stderrLine));
         s.on("close", (code: number | null) => {
           // A null code after a successful session typically means the
           // remote closed cleanly without an explicit exit — treat as 0

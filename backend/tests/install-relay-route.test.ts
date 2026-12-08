@@ -43,7 +43,8 @@ vi.mock("../src/config/index.js", () => ({
 
 import { prisma } from "../src/lib/prisma.js";
 import { serversRouter } from "../src/routes/servers.js";
-import { executeSshCommand } from "../src/services/ssh-executor.js";
+import { executeSshCommand, SshError } from "../src/services/ssh-executor.js";
+import { activeInstalls } from "../src/services/active-installs.js";
 import { openRelayToken } from "../src/lib/relay-token.js";
 import { Hono } from "hono";
 
@@ -315,6 +316,29 @@ describe("POST /servers/install-relay (stream): exit code of the install command
     expect(errorEvents(events).map((e) => e.data.kind)).toEqual(["timeout"]);
     expect(mServer.create).not.toHaveBeenCalled();
     expect(auditActions()).toEqual([["server.install-relay.failed", "timeout"]]);
+  });
+
+  it("an over-limit run fails with output_limit_exceeded: no parse, no row, lock released", async () => {
+    vi.mocked(executeSshCommand).mockImplementation(async (opts) => {
+      // A complete URL/Token block was already streamed when the cap hit; it
+      // must not be taken as an install result.
+      for (const line of installOkOutput("cut-tok").split("\n")) opts.onStdout?.(line);
+      throw new SshError("SSH output exceeded the limit of 4194304 bytes", "output_limit_exceeded");
+    });
+    const events = await run();
+    expect(errorEvents(events)).toEqual([
+      {
+        event: "error",
+        data: {
+          kind: "output_limit_exceeded",
+          message: "SSH output exceeded the limit of 4194304 bytes",
+        },
+      },
+    ]);
+    expect(events.some((e) => e.event === "done")).toBe(false);
+    expect(mServer.create).not.toHaveBeenCalled();
+    expect(auditActions()).toEqual([["server.install-relay.failed", "output_limit_exceeded"]]);
+    expect(activeInstalls.size).toBe(0);
   });
 
   it("only the last non-empty stderr line reaches the message", async () => {

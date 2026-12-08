@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { parseProbeOutput } from "../src/services/probe-vps.js";
+import { afterEach, describe, expect, it } from "vitest";
+import { parseProbeOutput, PROBE_OUTPUT_MAX_BYTES, probeVps } from "../src/services/probe-vps.js";
+import { startMockSshServer, type StartedMockServer } from "./helpers/mock-ssh-server.js";
 
 // Fixed token for fixture clarity — production code uses a per-call
 // random token. The parser requires the token on input; mismatched
@@ -212,5 +213,44 @@ describe("parseProbeOutput", () => {
     const r = parseProbeOutput(stdout, TOK);
     expect(r.suggestedMode).toBe("greenfield");
     expect(r.port80).toEqual({ kind: "free" });
+  });
+});
+
+describe("probeVps output cap", () => {
+  let mock: StartedMockServer | undefined;
+  afterEach(async () => {
+    await mock?.close();
+    mock = undefined;
+  });
+
+  const probeAgainst = async (bytes: number) => {
+    mock = await startMockSshServer({
+      acceptAuth: () => true,
+      onExec: ({ emitStdout, exit }) => {
+        emitStdout("p".repeat(bytes));
+        exit(0);
+      },
+    });
+    return probeVps({
+      host: "127.0.0.1",
+      port: mock.port,
+      user: "tester",
+      auth: { kind: "password", password: "anything" },
+    });
+  };
+
+  it("pins the probe cap at 256 KiB", () => {
+    expect(PROBE_OUTPUT_MAX_BYTES).toBe(256 * 1024);
+  });
+
+  it("output of exactly 256 KiB is parsed as before", async () => {
+    const out = await probeAgainst(256 * 1024);
+    expect(out.probe.suggestedMode).toBeDefined();
+  });
+
+  it("one byte more than 256 KiB fails with output_limit_exceeded", async () => {
+    await expect(probeAgainst(256 * 1024 + 1)).rejects.toMatchObject({
+      kind: "output_limit_exceeded",
+    });
   });
 });
