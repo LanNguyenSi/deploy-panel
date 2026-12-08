@@ -149,10 +149,10 @@ export default function DeploysPage() {
                           {d.commitAfter ? d.commitAfter.slice(0, 7) : "—"}
                         </code>
                       </td>
-                      <td className="col-hide-mobile" style={{ color: "var(--muted)" }}>
+                      <td className="col-hide-mobile" style={{ color: expandedId === d.id ? "var(--text-secondary)" : "var(--muted)" }}>
                         {d.duration ? `${(d.duration / 1000).toFixed(1)}s` : "—"}
                       </td>
-                      <td style={{ color: "var(--muted)" }}>{timeAgo(d.createdAt)}</td>
+                      <td style={{ color: expandedId === d.id ? "var(--text-secondary)" : "var(--muted)" }}>{timeAgo(d.createdAt)}</td>
                     </tr>
                     {expandedId === d.id && (
                       <tr key={`${d.id}-detail`}>
@@ -287,9 +287,9 @@ function DeployDetailPanel({ detail, loading }: { detail: DeployDetail | null; l
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "var(--space-6)" }}>
         {/* Left: Commit info */}
         <div>
-          <h4 style={{ fontSize: "var(--text-sm)", fontWeight: 600, marginBottom: "var(--space-3)", color: "var(--text-secondary)" }}>
+          <h3 style={{ fontSize: "var(--text-sm)", fontWeight: 600, marginBottom: "var(--space-3)", color: "var(--text-secondary)" }}>
             Commit Range
-          </h4>
+          </h3>
           {hasCommits ? (
             <div style={{ display: "grid", gap: "var(--space-2)" }}>
               <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)", fontSize: "var(--text-sm)" }}>
@@ -330,9 +330,9 @@ function DeployDetailPanel({ detail, loading }: { detail: DeployDetail | null; l
 
         {/* Right: Deploy steps */}
         <div>
-          <h4 style={{ fontSize: "var(--text-sm)", fontWeight: 600, marginBottom: "var(--space-3)", color: "var(--text-secondary)" }}>
+          <h3 style={{ fontSize: "var(--text-sm)", fontWeight: 600, marginBottom: "var(--space-3)", color: "var(--text-secondary)" }}>
             Deploy Steps
-          </h4>
+          </h3>
           {detailSteps.length > 0 ? (
             <div style={{ display: "grid", gap: "var(--space-3)" }}>
               <DeployOutcomeNote outcome={detail.outcome} steps={detailSteps} />

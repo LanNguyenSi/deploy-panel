@@ -87,4 +87,11 @@ describe("ScheduledPage - mobile column marking", () => {
     expect(cells[0]).toHaveClass("col-wrap-mobile");
     for (const i of [1, 2, 3, 4, 5]) expect(cells[i]).not.toHaveClass("col-wrap-mobile");
   });
+
+  it("gives the Force only filter checkbox a 24px target", async () => {
+    await renderPage();
+    const box = screen.getByRole("checkbox", { name: "Force only" });
+    expect(box).toHaveStyle({ width: "24px", height: "24px", margin: "0px", flexShrink: "0" });
+    expect(box.style.accentColor).toBe("var(--primary)");
+  });
 });

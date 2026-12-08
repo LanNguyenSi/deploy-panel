@@ -234,6 +234,7 @@ export default function ScheduledPage() {
               type="checkbox"
               checked={forceOnly}
               onChange={(e) => setForceOnly(e.target.checked)}
+              style={{ accentColor: "var(--primary)", width: 24, height: 24, margin: 0, flexShrink: 0 }}
             />
             Force only
           </label>
