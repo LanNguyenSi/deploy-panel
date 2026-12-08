@@ -226,6 +226,20 @@ describe("POST /servers/probe-vps", () => {
     expect(body.error).toBe("timeout");
   });
 
+  it("maps an over-limit probe to 502 with kind=output_limit_exceeded", async () => {
+    vi.mocked(probeVps).mockRejectedValue(
+      new SshError("SSH output exceeded the limit of 262144 bytes", "output_limit_exceeded"),
+    );
+    const res = await appFor({ userId: null, isAdmin: true }).request(
+      "/servers/probe-vps",
+      asJson(validBody),
+    );
+    expect(res.status).toBe(502);
+    const body = (await res.json()) as { error: string; message: string };
+    expect(body.error).toBe("output_limit_exceeded");
+    expect(body.message).toContain("262144");
+  });
+
   it("returns 200 with probe + hostKeySha256 on success", async () => {
     vi.mocked(probeVps).mockResolvedValue({
       probe: {

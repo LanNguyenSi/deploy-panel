@@ -3,6 +3,8 @@ import { Client, type ConnectConfig } from "ssh2";
 import {
   classifyConnectionError,
   executeSshCommand,
+  SSH_OUTPUT_MAX_BYTES,
+  SSH_OUTPUT_MAX_LINES,
   SshError,
   SshTimeoutError,
 } from "../src/services/ssh-executor.js";
@@ -106,10 +108,12 @@ describe("executeSshCommand — ssh2 mock server integration", () => {
   });
 
   it("rejects with timeout when the command never finishes", async () => {
+    const signals: string[] = [];
     mock = await startMockSshServer({
       acceptAuth: () => true,
       // onExec never calls exit() — command hangs on the server side.
       onExec: () => {},
+      onSignal: (name) => signals.push(name),
     });
     const start = Date.now();
     await expect(
@@ -127,6 +131,10 @@ describe("executeSshCommand — ssh2 mock server integration", () => {
     // The timeout fires at ~400ms; allow a generous upper bound for
     // the teardown + reject to propagate without being flaky.
     expect(elapsed).toBeLessThan(2000);
+    // The watchdog asks the remote command to stop before it closes the
+    // connection.
+    await new Promise((r) => setTimeout(r, 200));
+    expect(signals).toEqual(["TERM"]);
   });
 
   it("source never imports fs / path / os (no disk or env surface)", async () => {
@@ -264,6 +272,400 @@ describe("executeSshCommand — ssh2 mock server integration", () => {
       Buffer.isBuffer(arg.password),
       "password credential must be a Buffer, not a plain string",
     ).toBe(true);
+  });
+});
+
+describe("executeSshCommand — output limit", () => {
+  let mock: StartedMockServer;
+  const LIMIT = 1024;
+
+  afterEach(async () => {
+    await mock?.close();
+    vi.restoreAllMocks();
+  });
+
+  const run = (
+    onExec: Parameters<typeof startMockSshServer>[0]["onExec"],
+    extra: {
+      onStdout?: (l: string) => void;
+      onStderr?: (l: string) => void;
+      maxOutputBytes?: number;
+      maxOutputLines?: number;
+    } = {},
+  ) =>
+    startMockSshServer({ acceptAuth: () => true, onExec }).then((m) => {
+      mock = m;
+      return executeSshCommand({
+        host: "127.0.0.1",
+        port: mock.port,
+        user: "tester",
+        auth: { kind: "password", password: "anything" },
+        command: "script",
+        acceptAnyHostKey: true,
+        maxOutputBytes: LIMIT,
+        ...extra,
+      });
+    });
+
+  it("pins the default cap at 4 MiB", () => {
+    expect(SSH_OUTPUT_MAX_BYTES).toBe(4 * 1024 * 1024);
+  });
+
+  it("rejects when many short lines cross the limit, forwarding none of the crossing chunk", async () => {
+    const lines: string[] = [];
+    await expect(
+      run(
+        ({ emitStdout }) => {
+          emitStdout("ok\n");
+          emitStdout("x\n".repeat(LIMIT)); // 2048 bytes in one chunk
+        },
+        { onStdout: (l) => lines.push(l) },
+      ),
+    ).rejects.toMatchObject({ kind: "output_limit_exceeded" });
+    expect(lines).toEqual(["ok"]);
+  });
+
+  it("rejects on one line without a newline (the remainder buffer is bounded too)", async () => {
+    const lines: string[] = [];
+    await expect(
+      run(({ emitStdout }) => emitStdout("y".repeat(LIMIT + 1)), {
+        onStdout: (l) => lines.push(l),
+      }),
+    ).rejects.toMatchObject({ kind: "output_limit_exceeded" });
+    expect(lines).toEqual([]);
+  });
+
+  it("counts stdout and stderr together when each stream alone is under the limit", async () => {
+    const out: string[] = [];
+    const err: string[] = [];
+    await expect(
+      run(
+        ({ emitStdout, emitStderr }) => {
+          emitStdout("o".repeat(599) + "\n"); // 600 bytes
+          // 600 + 600 > 1024, each stream alone is under it
+          setTimeout(() => emitStderr("e".repeat(599) + "\n"), 50);
+        },
+        { onStdout: (l) => out.push(l), onStderr: (l) => err.push(l) },
+      ),
+    ).rejects.toMatchObject({ kind: "output_limit_exceeded" });
+    expect(out).toEqual(["o".repeat(599)]);
+    expect(err).toEqual([]);
+  });
+
+  it("calls no hook after the rejection", async () => {
+    const lines: string[] = [];
+    const stderrLines: string[] = [];
+    let emit: ((s: string) => void) | undefined;
+    let emitErr: ((s: string) => void) | undefined;
+    await expect(
+      run(
+        ({ emitStdout, emitStderr }) => {
+          emit = emitStdout;
+          emitErr = emitStderr;
+          emitStdout("a\n");
+          emitStdout("z".repeat(LIMIT));
+        },
+        { onStdout: (l) => lines.push(l), onStderr: (l) => stderrLines.push(l) },
+      ),
+    ).rejects.toMatchObject({ kind: "output_limit_exceeded" });
+    emit?.("late\n");
+    emitErr?.("late\n");
+    await new Promise((r) => setTimeout(r, 150));
+    expect(lines).toEqual(["a"]);
+    expect(stderrLines).toEqual([]);
+  });
+
+  it("signals the remote command with TERM when the limit is hit", async () => {
+    const signals: string[] = [];
+    mock = await startMockSshServer({
+      acceptAuth: () => true,
+      onExec: ({ emitStdout }) => emitStdout("s".repeat(LIMIT + 1)),
+      onSignal: (name) => signals.push(name),
+    });
+    await expect(
+      executeSshCommand({
+        host: "127.0.0.1",
+        port: mock.port,
+        user: "tester",
+        auth: { kind: "password", password: "anything" },
+        command: "script",
+        acceptAnyHostKey: true,
+        maxOutputBytes: LIMIT,
+      }),
+    ).rejects.toMatchObject({ kind: "output_limit_exceeded" });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(signals).toEqual(["TERM"]);
+  });
+
+  it("output of exactly the limit resolves; one byte more rejects", async () => {
+    const lines: string[] = [];
+    const result = await run(
+      ({ emitStdout, exit }) => {
+        emitStdout("a".repeat(511) + "\n");
+        emitStdout("b".repeat(511) + "\n");
+        exit(0);
+      },
+      { onStdout: (l) => lines.push(l) },
+    );
+    expect(result).toEqual({ exitCode: 0, finished: true });
+    expect(lines).toEqual(["a".repeat(511), "b".repeat(511)]);
+    await mock.close();
+
+    await expect(
+      run(({ emitStdout, exit }) => {
+        emitStdout("a".repeat(511) + "\n");
+        emitStdout("b".repeat(512) + "\n");
+        exit(0);
+      }),
+    ).rejects.toMatchObject({ kind: "output_limit_exceeded" });
+  });
+
+  it("counts bytes, not characters: 342 euro signs (1026 bytes) exceed 1024, 341 plus a newline (1024 bytes) fit", async () => {
+    await expect(
+      run(({ emitStdout }) => emitStdout("\u20ac".repeat(342))),
+    ).rejects.toMatchObject({ kind: "output_limit_exceeded" });
+    await mock.close();
+
+    const lines: string[] = [];
+    const result = await run(
+      ({ emitStdout, exit }) => {
+        emitStdout("\u20ac".repeat(341) + "\n");
+        exit(0);
+      },
+      { onStdout: (l) => lines.push(l) },
+    );
+    expect(result).toEqual({ exitCode: 0, finished: true });
+    expect(lines).toEqual(["\u20ac".repeat(341)]);
+  });
+
+  it("the error names the limit in bytes and is a plain SshError, not a timeout", async () => {
+    const err = await run(({ emitStdout }) => emitStdout("q".repeat(LIMIT + 1))).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(SshError);
+    expect(err).not.toBeInstanceOf(SshTimeoutError);
+    expect((err as SshError).message).toContain(String(LIMIT));
+  });
+
+  it("the default limit applies when maxOutputBytes is not passed", async () => {
+    // Just over 4 MiB in one write; the explicit option is left out.
+    const big = "w".repeat(SSH_OUTPUT_MAX_BYTES + 1);
+    mock = await startMockSshServer({
+      acceptAuth: () => true,
+      onExec: ({ emitStdout }) => emitStdout(big),
+    });
+    await expect(
+      executeSshCommand({
+        host: "127.0.0.1",
+        port: mock.port,
+        user: "tester",
+        auth: { kind: "password", password: "anything" },
+        command: "script",
+        acceptAnyHostKey: true,
+      }),
+    ).rejects.toMatchObject({ kind: "output_limit_exceeded" });
+  });
+
+  it("pins the default line cap at 20,000", () => {
+    expect(SSH_OUTPUT_MAX_LINES).toBe(20_000);
+  });
+
+  it("rejects newline-only output that is far below the byte cap but above the line cap", async () => {
+    const lines: string[] = [];
+    await expect(
+      run(
+        ({ emitStdout }) => {
+          emitStdout("\n\n\n\n\n\n"); // 6 bytes, 6 lines
+        },
+        { onStdout: (l) => lines.push(l), maxOutputLines: 5 },
+      ),
+    ).rejects.toMatchObject({ kind: "output_limit_exceeded" });
+    // The crossing line is not forwarded, the five before it are.
+    expect(lines).toHaveLength(5);
+  });
+
+  it("names the line limit in the error", async () => {
+    const err = await run(({ emitStdout }) => emitStdout("\n\n\n"), {
+      maxOutputLines: 2,
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SshError);
+    expect((err as SshError).message).toContain("2 lines");
+  });
+
+  it("output of exactly the line cap resolves; a trailing remainder without newline is not a line", async () => {
+    const lines: string[] = [];
+    const result = await run(
+      ({ emitStdout, exit }) => {
+        emitStdout("a\nb\nc\nd\ne\nrest-without-newline");
+        exit(0);
+      },
+      { onStdout: (l) => lines.push(l), maxOutputLines: 5 },
+    );
+    expect(result).toEqual({ exitCode: 0, finished: true });
+    expect(lines).toEqual(["a", "b", "c", "d", "e"]);
+  });
+
+  it("counts stdout and stderr lines together", async () => {
+    const out: string[] = [];
+    const err: string[] = [];
+    await expect(
+      run(
+        ({ emitStdout, emitStderr }) => {
+          emitStdout("o1\no2\no3\n"); // 3 lines, under the cap of 5
+          // 3 + 3 > 5, stderr alone is under it
+          setTimeout(() => emitStderr("e1\ne2\ne3\n"), 50);
+        },
+        {
+          onStdout: (l) => out.push(l),
+          onStderr: (l) => err.push(l),
+          maxOutputLines: 5,
+        },
+      ),
+    ).rejects.toMatchObject({ kind: "output_limit_exceeded" });
+    expect(out).toEqual(["o1", "o2", "o3"]);
+    expect(err).toEqual(["e1", "e2"]);
+  });
+
+  it("calls no hook after the line limit rejected the call", async () => {
+    const lines: string[] = [];
+    let emit: ((s: string) => void) | undefined;
+    await expect(
+      run(
+        ({ emitStdout }) => {
+          emit = emitStdout;
+          emitStdout("1\n2\n3\n4\n");
+        },
+        { onStdout: (l) => lines.push(l), maxOutputLines: 2 },
+      ),
+    ).rejects.toMatchObject({ kind: "output_limit_exceeded" });
+    emit?.("late\nlater\n");
+    await new Promise((r) => setTimeout(r, 150));
+    expect(lines).toEqual(["1", "2"]);
+  });
+
+  it("signals the remote command with TERM when the line limit is hit", async () => {
+    const signals: string[] = [];
+    mock = await startMockSshServer({
+      acceptAuth: () => true,
+      onExec: ({ emitStdout }) => emitStdout("\n\n\n"),
+      onSignal: (name) => signals.push(name),
+    });
+    await expect(
+      executeSshCommand({
+        host: "127.0.0.1",
+        port: mock.port,
+        user: "tester",
+        auth: { kind: "password", password: "anything" },
+        command: "script",
+        acceptAnyHostKey: true,
+        maxOutputLines: 2,
+      }),
+    ).rejects.toMatchObject({ kind: "output_limit_exceeded" });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(signals).toEqual(["TERM"]);
+  });
+
+  it("the default line limit applies when maxOutputLines is not passed", async () => {
+    // 20,001 newlines are 20 KB, far below the default byte cap.
+    mock = await startMockSshServer({
+      acceptAuth: () => true,
+      onExec: ({ emitStdout }) => emitStdout("\n".repeat(SSH_OUTPUT_MAX_LINES + 1)),
+    });
+    await expect(
+      executeSshCommand({
+        host: "127.0.0.1",
+        port: mock.port,
+        user: "tester",
+        auth: { kind: "password", password: "anything" },
+        command: "script",
+        acceptAnyHostKey: true,
+      }),
+    ).rejects.toMatchObject({ kind: "output_limit_exceeded" });
+    await mock.close();
+
+    // Exactly the default number of lines resolves.
+    mock = await startMockSshServer({
+      acceptAuth: () => true,
+      onExec: ({ emitStdout, exit }) => {
+        emitStdout("\n".repeat(SSH_OUTPUT_MAX_LINES));
+        exit(0);
+      },
+    });
+    await expect(
+      executeSshCommand({
+        host: "127.0.0.1",
+        port: mock.port,
+        user: "tester",
+        auth: { kind: "password", password: "anything" },
+        command: "script",
+        acceptAnyHostKey: true,
+      }),
+    ).resolves.toEqual({ exitCode: 0, finished: true });
+  });
+
+  it("zeroes the credential buffer and ends the client on the limit path", async () => {
+    const origConnect = Client.prototype.connect;
+    let sent: { password?: Buffer } | undefined;
+    vi.spyOn(Client.prototype, "connect").mockImplementationOnce(function (
+      this: Client,
+      config: ConnectConfig,
+    ) {
+      const handler = config.authHandler as unknown as (
+        m: null,
+        p: boolean,
+        cb: (a: { password?: Buffer }) => void,
+      ) => void;
+      config.authHandler = ((m: null, p: boolean, cb: (a: unknown) => void) =>
+        handler(m, p, (a) => {
+          sent = a;
+          cb(a);
+        })) as unknown as ConnectConfig["authHandler"];
+      return origConnect.call(this, config);
+    } as unknown as typeof Client.prototype.connect);
+    const endSpy = vi.spyOn(Client.prototype, "end");
+
+    await expect(
+      run(({ emitStdout }) => emitStdout("k".repeat(LIMIT + 1))),
+    ).rejects.toMatchObject({ kind: "output_limit_exceeded" });
+
+    expect(sent?.password).toBeInstanceOf(Buffer);
+    expect([...(sent?.password as Buffer)].every((b) => b === 0)).toBe(true);
+    expect(endSpy).toHaveBeenCalled();
+  });
+});
+
+describe("executeSshCommand output limit validation", () => {
+  // No server: the call must throw before it connects, so the unreachable
+  // port is never dialled.
+  const base = {
+    host: "127.0.0.1",
+    port: 1,
+    user: "tester",
+    auth: { kind: "password", password: "anything" } as const,
+    command: "script",
+    acceptAnyHostKey: true,
+  };
+  const rejected: Array<[string, number]> = [
+    ["NaN", Number.NaN],
+    ["Infinity", Number.POSITIVE_INFINITY],
+    ["zero", 0],
+    ["negative", -1],
+    ["fractional", 1.5],
+    ["beyond the safe integer range", 2 ** 60],
+  ];
+
+  describe.each([["maxOutputBytes"], ["maxOutputLines"]] as const)("%s", (option) => {
+    it.each(rejected)("rejects %s with a TypeError before connecting", async (_label, value) => {
+      const connect = vi.spyOn(Client.prototype, "connect");
+      try {
+        await expect(executeSshCommand({ ...base, [option]: value })).rejects.toBeInstanceOf(
+          TypeError,
+        );
+        expect(connect).not.toHaveBeenCalled();
+      } finally {
+        connect.mockRestore();
+      }
+    });
   });
 });
 

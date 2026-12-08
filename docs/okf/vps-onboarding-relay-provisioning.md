@@ -3,7 +3,7 @@ type: module
 title: VPS onboarding and relay provisioning — TOFU-then-pin, SSRF-guarded, concurrency-locked
 description: probeVps captures a SHA-256 host-key fingerprint on first contact and install/re-install pin against it (mismatch = host_key_rejected); non-admin probe requests get a 5-req/60s rate limit and both probe and install apply an SSRF guard, while admins may target arbitrary hosts; persisted install metadata on Server drives re-install/update-image so they don't clobber hand-customized setups, guarded by per-server/per-actor concurrency locks.
 tags: [ssh, onboarding, relay, security, module]
-timestamp: 2026-12-07T06:51:08Z
+timestamp: 2026-12-08T06:59:35Z
 sources:
   - backend/src/services/ssh-executor.ts
   - backend/src/services/install-relay.ts
@@ -18,9 +18,9 @@ sources:
 
 ## TOFU-then-pin host-key model
 
-Onboarding a new VPS is a two-step handshake, not a single connect: `POST /api/servers/probe-vps` runs a read-only diagnostic first, then `POST /api/servers/install-relay` runs the real install. Both go through `executeSshCommand` (`backend/src/services/ssh-executor.ts:297-404`) with `acceptAnyHostKey: true` — trust-on-first-use, since a containerized backend typically has an empty `known_hosts`.
+Onboarding a new VPS is a two-step handshake, not a single connect: `POST /api/servers/probe-vps` runs a read-only diagnostic first, then `POST /api/servers/install-relay` runs the real install. Both go through `executeSshCommand` (`backend/src/services/ssh-executor.ts:349-505`) with `acceptAnyHostKey: true` — trust-on-first-use, since a containerized backend typically has an empty `known_hosts`.
 
-`probeVps` (`backend/src/services/probe-vps.ts:251-285`) captures the SHA-256 fingerprint of whatever host key the probe connection presents, via the `onHostKey` callback wired into `hostVerifier` (ssh-executor.ts:233-258), and returns it as `hostKeySha256` on the outcome. The install route (`routes/servers.ts`) echoes this value back as `expectedHostKeySha256` in the install request and passes it through to `executeSshCommand` (routes/servers.ts:726-728), which then PINS: `buildConnectConfig`'s `hostVerifier` (ssh-executor.ts:233-258) rejects the handshake if the presented key's fingerprint doesn't match the pinned value, flagging `_hostKeyMismatch` on the config so `classifyConnectionError` (ssh-executor.ts:130-151) surfaces it as `SshError` with `kind: "host_key_rejected"` rather than a generic `connect_failed`. A MITM or DNS hijack that swaps hosts between the probe and the install call trips this — the install aborts before `install.sh` ever runs on the wrong box.
+`probeVps` (`backend/src/services/probe-vps.ts:263-299`) captures the SHA-256 fingerprint of whatever host key the probe connection presents, via the `onHostKey` callback wired into `hostVerifier` (ssh-executor.ts:270-295), and returns it as `hostKeySha256` on the outcome. The install route (`routes/servers.ts`) echoes this value back as `expectedHostKeySha256` in the install request and passes it through to `executeSshCommand` (routes/servers.ts:726-728), which then PINS: `buildConnectConfig`'s `hostVerifier` (ssh-executor.ts:270-295) rejects the handshake if the presented key's fingerprint doesn't match the pinned value, flagging `_hostKeyMismatch` on the config so `classifyConnectionError` (ssh-executor.ts:167-188) surfaces it as `SshError` with `kind: "host_key_rejected"` rather than a generic `connect_failed`. A MITM or DNS hijack that swaps hosts between the probe and the install call trips this — the install aborts before `install.sh` ever runs on the wrong box.
 
 Re-install (`POST /api/servers/:id/install-relay`) does the same pin, but sourced from the persisted `Server.hostKeySha256` rather than a fresh probe (routes/servers.ts:1032-1033); legacy rows created before this field existed carry `null` and fall back to TOFU, capturing the fingerprint on that re-install for next time (routes/servers.ts:1045-1048).
 

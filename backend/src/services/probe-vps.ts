@@ -237,6 +237,18 @@ export function parseProbeOutput(stdout: string, token: string): VpsProbeResult 
 
 import { randomBytes } from "node:crypto";
 
+/** Output cap of the probe's SSH call; its two local commands print a few KB. */
+export const PROBE_OUTPUT_MAX_BYTES = 256 * 1024;
+
+/**
+ * Line cap of the probe's SSH call. The script prints two lines per running
+ * container (one in the container list, one in the network list), one per
+ * docker network, a handful of listener lines and the markers, so 2,000 fits a
+ * host with several hundred containers while a newline flood from the host
+ * stops far below the byte cap.
+ */
+export const PROBE_OUTPUT_MAX_LINES = 2_000;
+
 export interface ProbeVpsOutcome {
   probe: VpsProbeResult;
   /**
@@ -277,6 +289,8 @@ export async function probeVps(opts: ProbeVpsOptions): Promise<ProbeVpsOutcome> 
     // Short: the probe is two local commands on the VPS. 30s is
     // generous even for a laggy SSH round-trip.
     timeoutMs: opts.timeoutMs ?? 30_000,
+    maxOutputBytes: PROBE_OUTPUT_MAX_BYTES,
+    maxOutputLines: PROBE_OUTPUT_MAX_LINES,
   });
   return {
     probe: parseProbeOutput(stdoutBuffer, token),

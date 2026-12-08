@@ -21,6 +21,24 @@ export type SshAuth =
   | { kind: "password"; password: string }
   | { kind: "privateKey"; privateKey: string; passphrase?: string };
 
+/**
+ * Default cap on the output of one `executeSshCommand` call (stdout plus
+ * stderr, raw bytes). An install.sh run prints kilobytes; the cap keeps a host
+ * the panel does not control from filling the line buffer and the hooks'
+ * queues with output. Pair it with `SSH_OUTPUT_MAX_LINES`.
+ */
+export const SSH_OUTPUT_MAX_BYTES = 4 * 1024 * 1024;
+
+/**
+ * Default cap on the lines forwarded to the output hooks of one
+ * `executeSshCommand` call (stdout plus stderr). The byte cap alone does not
+ * bound the heap: a hook that queues work per line (the install routes queue
+ * one SSE write per line) costs a few KB per line, so a 4 MiB output made of
+ * newlines would still be millions of queued writes. An install.sh run prints
+ * a few hundred lines.
+ */
+export const SSH_OUTPUT_MAX_LINES = 20_000;
+
 export interface ExecuteSshCommandOptions {
   host: string;
   port?: number;
@@ -37,6 +55,24 @@ export interface ExecuteSshCommandOptions {
    * install.sh can take a few minutes on a cold VPS.
    */
   timeoutMs?: number;
+  /**
+   * Hard cap on the raw bytes read from the remote, stdout and stderr
+   * together, counted per chunk before line splitting (so an output without
+   * newlines is bounded too). The chunk that takes the total past the cap is
+   * not forwarded; the remote is signalled like on a timeout and the call
+   * rejects with `SshError` kind `output_limit_exceeded`. Output of exactly
+   * this many bytes still resolves. Default `SSH_OUTPUT_MAX_BYTES`.
+   */
+  maxOutputBytes?: number;
+  /**
+   * Hard cap on the lines forwarded to `onStdout` and `onStderr`, counted
+   * together. The line that would be number `maxOutputLines + 1` is not
+   * forwarded; the call then ends like on `maxOutputBytes`, with the same
+   * `output_limit_exceeded` kind and a message naming the line limit. A
+   * trailing remainder without newline is not a line. Exactly this many lines
+   * still resolve. Default `SSH_OUTPUT_MAX_LINES`.
+   */
+  maxOutputLines?: number;
   /**
    * When true, accept any host key presented by the server. ONLY for
    * TOFU first-contact scenarios (the relay-install flow hits a brand-
@@ -89,7 +125,8 @@ export class SshError extends Error {
       | "auth_failed"
       | "exec_failed"
       | "timeout"
-      | "host_key_rejected",
+      | "host_key_rejected"
+      | "output_limit_exceeded",
   ) {
     super(message);
     this.name = "SshError";
@@ -268,7 +305,10 @@ function buildConnectConfig(opts: ExecuteSshCommandOptions): {
  * line to the caller's hook, keeping a rolling remainder for the next
  * chunk. Mirrors the pattern in agent-planforge's `attachLineReader`.
  */
-function makeLineStream(hook?: (line: string) => void): (chunk: Buffer) => void {
+function makeLineStream(
+  hook: ((line: string) => void) | undefined,
+  admitLine: () => boolean,
+): (chunk: Buffer) => void {
   let buffer = "";
   return (chunk: Buffer) => {
     buffer += chunk.toString("utf8");
@@ -276,9 +316,21 @@ function makeLineStream(hook?: (line: string) => void): (chunk: Buffer) => void 
     while ((nl = buffer.indexOf("\n")) >= 0) {
       const line = buffer.slice(0, nl);
       buffer = buffer.slice(nl + 1);
+      // The line cap was hit: this line is not forwarded and the rest of the
+      // chunk is dropped.
+      if (!admitLine()) {
+        buffer = "";
+        return;
+      }
       hook?.(line);
     }
   };
+}
+
+function assertLimit(name: string, value: number): void {
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new TypeError(`${name} must be a positive finite integer, got ${String(value)}`);
+  }
 }
 
 /**
@@ -298,13 +350,18 @@ export async function executeSshCommand(
   opts: ExecuteSshCommandOptions,
 ): Promise<ExecuteSshCommandResult> {
   const timeoutMs = opts.timeoutMs ?? 10 * 60 * 1000;
+  const maxOutputBytes = opts.maxOutputBytes ?? SSH_OUTPUT_MAX_BYTES;
+  const maxOutputLines = opts.maxOutputLines ?? SSH_OUTPUT_MAX_LINES;
+  // Before buildConnectConfig: nothing to zero yet, nothing connected.
+  assertLimit("maxOutputBytes", maxOutputBytes);
+  assertLimit("maxOutputLines", maxOutputLines);
   const { config, credBuffers } = buildConnectConfig(opts);
 
   return new Promise<ExecuteSshCommandResult>((resolvePromise, rejectPromise) => {
     const client = new Client();
-    const stdoutLine = makeLineStream(opts.onStdout);
-    const stderrLine = makeLineStream(opts.onStderr);
     let settled = false;
+    let outputBytes = 0;
+    let outputLines = 0;
     let stream: { signal: (s: string) => void } | null = null;
     // Only set for a guarded target: the socket whose lookup checks the address.
     let guardSocket: Socket | undefined;
@@ -332,24 +389,68 @@ export async function executeSshCommand(
       else rejectPromise(valueOrErr as Error);
     };
 
-    // Timeout watchdog: try graceful SIGTERM first, escalate to SIGKILL
-    // then force-close the connection. The rejection fires regardless
-    // of whether the remote actually responded to the signal.
-    const timeoutHandle = setTimeout(() => {
-      if (stream) {
+    // Graceful SIGTERM first, escalate to SIGKILL 5s later. Shared by the
+    // timeout watchdog and the output limit.
+    const signalRemote = () => {
+      if (!stream) return;
+      try {
+        stream.signal("TERM");
+      } catch {
+        // remote may have already died
+      }
+      setTimeout(() => {
         try {
-          stream.signal("TERM");
+          stream?.signal("KILL");
         } catch {
           // remote may have already died
         }
-        setTimeout(() => {
-          try {
-            stream?.signal("KILL");
-          } catch {
-            // remote may have already died
-          }
-        }, 5_000).unref();
+      }, 5_000).unref();
+    };
+
+    // One line about to be forwarded, stdout and stderr counted together. A
+    // line past the cap settles the call; the count stays past the cap, so
+    // every later line is refused as well.
+    const admitLine = (): boolean => {
+      outputLines += 1;
+      if (outputLines <= maxOutputLines) return true;
+      signalRemote();
+      settle(
+        "reject",
+        new SshError(
+          `SSH output exceeded the limit of ${maxOutputLines} lines`,
+          "output_limit_exceeded",
+        ),
+      );
+      return false;
+    };
+    const stdoutLine = makeLineStream(opts.onStdout, admitLine);
+    const stderrLine = makeLineStream(opts.onStderr, admitLine);
+
+    // Feed one raw chunk through the byte cap, then the line splitter. The
+    // chunk that crosses the cap is dropped whole. The count never goes back
+    // down, so every later chunk is dropped too and no hook runs after the
+    // rejection.
+    const onChunk = (lineStream: (chunk: Buffer) => void) => (chunk: Buffer) => {
+      outputBytes += chunk.length;
+      if (outputBytes > maxOutputBytes) {
+        signalRemote();
+        settle(
+          "reject",
+          new SshError(
+            `SSH output exceeded the limit of ${maxOutputBytes} bytes`,
+            "output_limit_exceeded",
+          ),
+        );
+        return;
       }
+      lineStream(chunk);
+    };
+
+    // Timeout watchdog: signal the remote, then force-close the connection.
+    // The rejection fires regardless of whether the remote actually
+    // responded to the signal.
+    const timeoutHandle = setTimeout(() => {
+      signalRemote();
       settle("reject", new SshTimeoutError(timeoutMs));
     }, timeoutMs);
     timeoutHandle.unref();
@@ -361,8 +462,8 @@ export async function executeSshCommand(
           return;
         }
         stream = s;
-        s.on("data", stdoutLine);
-        s.stderr.on("data", stderrLine);
+        s.on("data", onChunk(stdoutLine));
+        s.stderr.on("data", onChunk(stderrLine));
         s.on("close", (code: number | null) => {
           // A null code after a successful session typically means the
           // remote closed cleanly without an explicit exit — treat as 0
