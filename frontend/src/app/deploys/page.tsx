@@ -233,9 +233,20 @@ function DurationChart({ deploys }: { deploys: DeployWithRelations[] }) {
           <span>Max: <strong style={{ color: "var(--warning)" }}>{max.toFixed(1)}s</strong></span>
         </div>
       </div>
+      <div style={{ position: "relative" }}>
+      <span
+        style={{ position: "absolute", top: 0, left: 0, fontSize: "var(--text-xs)", color: "var(--muted)", lineHeight: 1 }}
+      >
+        max {max.toFixed(1)}s
+      </span>
+      <span
+        style={{ position: "absolute", bottom: 0, left: 0, fontSize: "var(--text-xs)", color: "var(--muted)", lineHeight: 1 }}
+      >
+        min {min.toFixed(1)}s
+      </span>
       <svg
         viewBox={`0 0 ${W} ${H}`}
-        style={{ width: "100%", height: 80 }}
+        style={{ width: "100%", height: 80, display: "block" }}
         role="img"
         aria-label={`Deploy duration trend, last ${durations.length} deploys, average ${avg.toFixed(1)}s, minimum ${min.toFixed(1)}s, maximum ${max.toFixed(1)}s`}
       >
@@ -258,6 +269,10 @@ function DurationChart({ deploys }: { deploys: DeployWithRelations[] }) {
           );
         })}
       </svg>
+      </div>
+      <p style={{ marginTop: "var(--space-2)", fontSize: "var(--text-xs)", color: "var(--muted)" }}>
+        Last {durations.length} deploys with a duration, oldest left, newest right ({timeAgo(withDuration[0].createdAt)} to {timeAgo(withDuration[withDuration.length - 1].createdAt)}). The scale runs from the minimum to the maximum duration.
+      </p>
     </div>
   );
 }

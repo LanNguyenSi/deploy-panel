@@ -47,6 +47,7 @@ async function renderPage() {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.clearAllMocks();
 });
 
@@ -93,5 +94,24 @@ describe("ScheduledPage - mobile column marking", () => {
     const box = screen.getByRole("checkbox", { name: "Force only" });
     expect(box).toHaveStyle({ width: "24px", height: "24px", margin: "0px", flexShrink: "0" });
     expect(box.style.accentColor).toBe("var(--primary)");
+  });
+
+  // A single mono string broke inside the date or time token at 390px, so
+  // the date and the time sit on their own lines and neither may wrap.
+  it.each([
+    ["de-DE", "29.11.2026", "14:04"],
+    ["en-US", "11/29/2026", "02:04 PM"],
+  ])("renders the When date and time as two separate nowrap lines (%s)", async (_locale, d, t) => {
+    vi.spyOn(Date.prototype, "toLocaleDateString").mockReturnValue(d);
+    const timeSpy = vi.spyOn(Date.prototype, "toLocaleTimeString").mockReturnValue(t);
+    await renderPage();
+    const date = screen.getByTestId("when-date");
+    const time = screen.getByTestId("when-time");
+    expect(date).not.toBe(time);
+    expect(date.textContent).toBe(d);
+    expect(time.textContent).toBe(t);
+    expect(date).toHaveStyle({ whiteSpace: "nowrap" });
+    expect(time).toHaveStyle({ whiteSpace: "nowrap" });
+    expect(timeSpy).toHaveBeenCalledWith([], { hour: "2-digit", minute: "2-digit" });
   });
 });

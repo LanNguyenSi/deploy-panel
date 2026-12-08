@@ -287,7 +287,12 @@ export default function ScheduledPage() {
                 <tr key={item.id}>
                   <td className="col-wrap-mobile">
                     <div style={{ fontFamily: "var(--font-mono-stack, monospace)" }}>
-                      {new Date(item.scheduledFor).toLocaleString()}
+                      <div data-testid="when-date" style={{ whiteSpace: "nowrap" }}>
+                        {new Date(item.scheduledFor).toLocaleDateString()}
+                      </div>
+                      <div data-testid="when-time" style={{ whiteSpace: "nowrap" }}>
+                        {new Date(item.scheduledFor).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                      </div>
                     </div>
                     <div style={{ fontSize: "var(--text-xs)", color: "var(--muted)" }}>
                       {relativeLabel(item.scheduledFor)}

@@ -22,7 +22,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
   };
 });
 
-function row(id: string, duration: number | null) {
+function row(id: string, duration: number | null, createdAt = "2026-08-24T00:00:00.000Z") {
   return {
     id,
     serverId: "srv-a",
@@ -33,7 +33,7 @@ function row(id: string, duration: number | null) {
     duration,
     blocked: false,
     triggeredBy: "manual",
-    createdAt: "2026-08-24T00:00:00.000Z",
+    createdAt,
     app: { name: `app-${id}` },
     server: { name: "srv-a", host: "1.2.3.4" },
   };
@@ -83,5 +83,36 @@ describe("DeploysPage trend chart accessibility", () => {
     await screen.findByRole("img", {
       name: "Deploy duration trend, last 3 deploys, average 3.0s, minimum 1.0s, maximum 5.0s",
     });
+  });
+
+  it("prints the period caption and the min and max scale labels without hovering", async () => {
+    // The list is newest first, the chart reads oldest left: d3 is the
+    // oldest plotted deploy (5 days ago), d1 the newest (2 hours ago); d0
+    // has no duration and must not count.
+    const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+    mGetDeploys.mockResolvedValue({
+      deploys: [
+        row("d0", null, ago(60_000)),
+        row("d1", 1000, ago(2 * 3_600_000)),
+        row("d2", 4000, ago(2 * 86_400_000)),
+        row("d3", 2500, ago(5 * 86_400_000)),
+      ],
+      total: 4,
+    });
+    render(
+      <Providers>
+        <DeploysPage />
+      </Providers>,
+    );
+    const chart = await screen.findByRole("img", { name: /Deploy duration trend, last 3 deploys/ });
+    const card = chart.closest(".card")!;
+    expect(card.textContent).toContain(
+      "Last 3 deploys with a duration, oldest left, newest right (5d ago to 2h ago)",
+    );
+    // Same values the header Min and Max show.
+    expect(screen.getByText("max 4.0s")).toBeInTheDocument();
+    expect(screen.getByText("min 1.0s")).toBeInTheDocument();
+    expect(card.textContent).toContain("Max: 4.0s");
+    expect(card.textContent).toContain("Min: 1.0s");
   });
 });
