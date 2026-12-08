@@ -23,10 +23,21 @@ export type SshAuth =
 
 /**
  * Default cap on the output of one `executeSshCommand` call (stdout plus
- * stderr, raw bytes). An install.sh run prints kilobytes; the cap exists so a
- * host the panel does not control cannot grow the panel's heap without bound.
+ * stderr, raw bytes). An install.sh run prints kilobytes; the cap keeps a host
+ * the panel does not control from filling the line buffer and the hooks'
+ * queues with output. Pair it with `SSH_OUTPUT_MAX_LINES`.
  */
 export const SSH_OUTPUT_MAX_BYTES = 4 * 1024 * 1024;
+
+/**
+ * Default cap on the lines forwarded to the output hooks of one
+ * `executeSshCommand` call (stdout plus stderr). The byte cap alone does not
+ * bound the heap: a hook that queues work per line (the install routes queue
+ * one SSE write per line) costs a few KB per line, so a 4 MiB output made of
+ * newlines would still be millions of queued writes. An install.sh run prints
+ * a few hundred lines.
+ */
+export const SSH_OUTPUT_MAX_LINES = 20_000;
 
 export interface ExecuteSshCommandOptions {
   host: string;
@@ -53,6 +64,15 @@ export interface ExecuteSshCommandOptions {
    * this many bytes still resolves. Default `SSH_OUTPUT_MAX_BYTES`.
    */
   maxOutputBytes?: number;
+  /**
+   * Hard cap on the lines forwarded to `onStdout` and `onStderr`, counted
+   * together. The line that would be number `maxOutputLines + 1` is not
+   * forwarded; the call then ends like on `maxOutputBytes`, with the same
+   * `output_limit_exceeded` kind and a message naming the line limit. A
+   * trailing remainder without newline is not a line. Exactly this many lines
+   * still resolve. Default `SSH_OUTPUT_MAX_LINES`.
+   */
+  maxOutputLines?: number;
   /**
    * When true, accept any host key presented by the server. ONLY for
    * TOFU first-contact scenarios (the relay-install flow hits a brand-
@@ -285,7 +305,10 @@ function buildConnectConfig(opts: ExecuteSshCommandOptions): {
  * line to the caller's hook, keeping a rolling remainder for the next
  * chunk. Mirrors the pattern in agent-planforge's `attachLineReader`.
  */
-function makeLineStream(hook?: (line: string) => void): (chunk: Buffer) => void {
+function makeLineStream(
+  hook: ((line: string) => void) | undefined,
+  admitLine: () => boolean,
+): (chunk: Buffer) => void {
   let buffer = "";
   return (chunk: Buffer) => {
     buffer += chunk.toString("utf8");
@@ -293,9 +316,21 @@ function makeLineStream(hook?: (line: string) => void): (chunk: Buffer) => void 
     while ((nl = buffer.indexOf("\n")) >= 0) {
       const line = buffer.slice(0, nl);
       buffer = buffer.slice(nl + 1);
+      // The line cap was hit: this line is not forwarded and the rest of the
+      // chunk is dropped.
+      if (!admitLine()) {
+        buffer = "";
+        return;
+      }
       hook?.(line);
     }
   };
+}
+
+function assertLimit(name: string, value: number): void {
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new TypeError(`${name} must be a positive finite integer, got ${String(value)}`);
+  }
 }
 
 /**
@@ -316,14 +351,17 @@ export async function executeSshCommand(
 ): Promise<ExecuteSshCommandResult> {
   const timeoutMs = opts.timeoutMs ?? 10 * 60 * 1000;
   const maxOutputBytes = opts.maxOutputBytes ?? SSH_OUTPUT_MAX_BYTES;
+  const maxOutputLines = opts.maxOutputLines ?? SSH_OUTPUT_MAX_LINES;
+  // Before buildConnectConfig: nothing to zero yet, nothing connected.
+  assertLimit("maxOutputBytes", maxOutputBytes);
+  assertLimit("maxOutputLines", maxOutputLines);
   const { config, credBuffers } = buildConnectConfig(opts);
 
   return new Promise<ExecuteSshCommandResult>((resolvePromise, rejectPromise) => {
     const client = new Client();
-    const stdoutLine = makeLineStream(opts.onStdout);
-    const stderrLine = makeLineStream(opts.onStderr);
     let settled = false;
     let outputBytes = 0;
+    let outputLines = 0;
     let stream: { signal: (s: string) => void } | null = null;
     // Only set for a guarded target: the socket whose lookup checks the address.
     let guardSocket: Socket | undefined;
@@ -368,6 +406,25 @@ export async function executeSshCommand(
         }
       }, 5_000).unref();
     };
+
+    // One line about to be forwarded, stdout and stderr counted together. A
+    // line past the cap settles the call; the count stays past the cap, so
+    // every later line is refused as well.
+    const admitLine = (): boolean => {
+      outputLines += 1;
+      if (outputLines <= maxOutputLines) return true;
+      signalRemote();
+      settle(
+        "reject",
+        new SshError(
+          `SSH output exceeded the limit of ${maxOutputLines} lines`,
+          "output_limit_exceeded",
+        ),
+      );
+      return false;
+    };
+    const stdoutLine = makeLineStream(opts.onStdout, admitLine);
+    const stderrLine = makeLineStream(opts.onStderr, admitLine);
 
     // Feed one raw chunk through the byte cap, then the line splitter. The
     // chunk that crosses the cap is dropped whole. The count never goes back

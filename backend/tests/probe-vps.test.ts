@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { parseProbeOutput, PROBE_OUTPUT_MAX_BYTES, probeVps } from "../src/services/probe-vps.js";
+import {
+  parseProbeOutput,
+  PROBE_OUTPUT_MAX_BYTES,
+  PROBE_OUTPUT_MAX_LINES,
+  probeVps,
+} from "../src/services/probe-vps.js";
 import { startMockSshServer, type StartedMockServer } from "./helpers/mock-ssh-server.js";
 
 // Fixed token for fixture clarity — production code uses a per-call
@@ -241,6 +246,28 @@ describe("probeVps output cap", () => {
 
   it("pins the probe cap at 256 KiB", () => {
     expect(PROBE_OUTPUT_MAX_BYTES).toBe(256 * 1024);
+  });
+
+  it("pins the probe line cap at 2,000", () => {
+    expect(PROBE_OUTPUT_MAX_LINES).toBe(2_000);
+  });
+
+  it("a newline flood just over the line cap fails with output_limit_exceeded", async () => {
+    mock = await startMockSshServer({
+      acceptAuth: () => true,
+      onExec: ({ emitStdout, exit }) => {
+        emitStdout("\n".repeat(PROBE_OUTPUT_MAX_LINES + 1));
+        exit(0);
+      },
+    });
+    await expect(
+      probeVps({
+        host: "127.0.0.1",
+        port: mock.port,
+        user: "tester",
+        auth: { kind: "password", password: "anything" },
+      }),
+    ).rejects.toMatchObject({ kind: "output_limit_exceeded" });
   });
 
   it("output of exactly 256 KiB is parsed as before", async () => {
