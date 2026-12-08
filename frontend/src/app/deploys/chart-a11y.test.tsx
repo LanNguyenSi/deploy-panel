@@ -115,4 +115,28 @@ describe("DeploysPage trend chart accessibility", () => {
     expect(card.textContent).toContain("Max: 4.0s");
     expect(card.textContent).toContain("Min: 1.0s");
   });
+
+  it("keeps the scale labels in their own column beside the svg, not over the plot", async () => {
+    mGetDeploys.mockResolvedValue({
+      deploys: [row("d1", 1000), row("d2", 2000), row("d3", 3000)],
+      total: 3,
+    });
+    render(
+      <Providers>
+        <DeploysPage />
+      </Providers>,
+    );
+    const chart = await screen.findByRole("img", { name: /Deploy duration trend/ });
+    const scale = screen.getByTestId("trend-scale");
+    const plot = screen.getByTestId("trend-plot");
+    // The labels and the svg are siblings in one flex row.
+    expect(scale.parentElement).toBe(plot);
+    expect(chart.parentElement).toBe(plot);
+    expect(plot.style.display).toBe("flex");
+    // Neither the column nor its labels are positioned over the plot.
+    for (const el of [scale, ...Array.from(scale.querySelectorAll("span"))]) {
+      expect((el as HTMLElement).style.position).not.toBe("absolute");
+    }
+    expect(scale.textContent).toBe("max 3.0smin 1.0s");
+  });
 });
