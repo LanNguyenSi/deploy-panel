@@ -394,7 +394,7 @@ export async function probeRoute(
     return { ok: true, status: res.status };
   } catch (err) {
     if (err instanceof Error && err.cause instanceof ConnectDeniedError) {
-      return { ok: true, refused: true, error: `route probe skipped: ${err.cause.message}` };
+      return { ok: true, refused: true, error: `route probe skipped: ${hostname}: ${err.cause.message}` };
     }
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
