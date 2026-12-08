@@ -25,7 +25,9 @@
  * admin-shared fleet and is never guarded; a listed row keeps the exemption
  * it has at the pre-check. The decision follows the row, not the caller, so
  * background callers without a request actor (scheduler, startup sweep,
- * post-deploy health checks) are covered the same way.
+ * post-deploy health checks) are covered the same way. The post-deploy gate's
+ * liveUrl probe (`probeRoute` in lib/post-deploy-gate.ts) always goes through
+ * `guardedFetch`, whoever owns the server.
  */
 import { lookup as dnsLookup, type LookupAddress } from "node:dns";
 import { isIP, type LookupFunction } from "node:net";

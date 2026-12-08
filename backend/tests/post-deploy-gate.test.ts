@@ -1,3 +1,4 @@
+import net from "node:net";
 import { createServer, type Server } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { _setConnectResolver } from "../src/lib/connect-guard.js";
@@ -211,6 +212,8 @@ describe("probeRoute", () => {
 
 describe("probeRoute default transport (connect-time guard)", () => {
   let server: Server | undefined;
+  let netServer: net.Server | undefined;
+  const netSockets = new Set<net.Socket>();
   afterEach(async () => {
     _setConnectResolver(null);
     vi.restoreAllMocks();
@@ -218,6 +221,14 @@ describe("probeRoute default transport (connect-time guard)", () => {
       server.closeAllConnections();
       await new Promise<void>((r) => server!.close(() => r()));
       server = undefined;
+    }
+    if (netServer) {
+      // net.Server has no closeAllConnections: destroy the tracked raw
+      // sockets first so close() cannot hang on a live one.
+      for (const sock of netSockets) sock.destroy();
+      netSockets.clear();
+      await new Promise<void>((r) => netServer!.close(() => r()));
+      netServer = undefined;
     }
   });
 
@@ -231,6 +242,7 @@ describe("probeRoute default transport (connect-time guard)", () => {
     const v = await probeRoute(`http://rebind.example.com:${port}/`, { lookupImpl: publicLookup });
     expect(v).toMatchObject({ ok: true, refused: true });
     expect(v.error).toContain("route probe skipped");
+    expect(v.error).toContain("rebind.example.com");
     expect(connections).toBe(0);
   });
 
@@ -239,6 +251,7 @@ describe("probeRoute default transport (connect-time guard)", () => {
     const v = await probeRoute("https://rebind.example.com/", { lookupImpl: publicLookup });
     expect(v).toMatchObject({ ok: true, refused: true });
     expect(v.error).toContain("route probe skipped");
+    expect(v.error).toContain("rebind.example.com");
   });
 
   it("treats a connect-time lookup failure as a refusal too", async () => {
@@ -262,6 +275,66 @@ describe("probeRoute default transport (connect-time guard)", () => {
     expect(v.ok).toBe(false);
     expect(v.refused).toBeUndefined();
     expect(v.error).toContain("fetch failed");
+  });
+
+  it("reports a route that accepts but never answers as a route failure (ok: false) once the timeout fires", async () => {
+    // A server that accepts the connection and stays silent: the probe's
+    // AbortSignal.timeout must end the request, and a timeout is the route
+    // being bad, never a guard refusal.
+    server = createServer(() => {
+      // Accepted; deliberately never answered.
+    });
+    await new Promise<void>((r) => server!.listen(0, "127.0.0.1", r));
+    const port = (server.address() as { port: number }).port;
+    // Public answer at connect (so the guard does not deny), dial redirected
+    // to the test server as in the 302 case: no real network.
+    _setConnectResolver((_host, cb) => cb(null, [{ address: "93.184.216.34", family: 4 }]));
+    const http = await import("node:http");
+    const real = http.default.request.bind(http.default);
+    vi.spyOn(http.default, "request").mockImplementation(((url: URL, opts: object, cb: never) =>
+      real(`http://127.0.0.1:${port}/`, { ...(opts as object), lookup: undefined } as never, cb)) as unknown as typeof http.request);
+    const v = await probeRoute(`http://slow.example.com:${port}/`, { lookupImpl: publicLookup, timeoutMs: 200 });
+    expect(v.ok).toBe(false);
+    expect(v.refused).toBeUndefined();
+    expect(v.error).toMatch(/timeout|abort/i);
+  });
+
+  it("opens the TLS connection with the URL host as the servername (SNI) through the default transport", async () => {
+    // A raw TCP server that reads the ClientHello (SNI is plaintext) and
+    // destroys the socket: the handshake never completes, so the probe must
+    // fail the route, not report a guard refusal.
+    let clientHello = "";
+    netServer = net.createServer((sock) => {
+      netSockets.add(sock);
+      sock.once("close", () => netSockets.delete(sock));
+      sock.once("data", (chunk) => {
+        clientHello = chunk.toString("latin1");
+        sock.destroy();
+      });
+    });
+    await new Promise<void>((r) => netServer!.listen(0, "127.0.0.1", r));
+    const port = (netServer.address() as { port: number }).port;
+    _setConnectResolver((_host, cb) => cb(null, [{ address: "93.184.216.34", family: 4 }]));
+    const https = await import("node:https");
+    const real = https.default.request.bind(https.default);
+    // Keep the URL's host (so Node derives SNI from it) and resolve only the
+    // dial to the test server: no real network.
+    const dialLoopback = (_host: string, optsOrCb: unknown, maybeCb?: unknown) => {
+      const cb = (typeof optsOrCb === "function" ? optsOrCb : maybeCb) as (
+        err: Error | null,
+        address: string | Array<{ address: string; family: number }>,
+        family?: number,
+      ) => void;
+      const all = typeof optsOrCb === "object" && optsOrCb !== null && (optsOrCb as { all?: boolean }).all === true;
+      if (all) cb(null, [{ address: "127.0.0.1", family: 4 }]);
+      else cb(null, "127.0.0.1", 4);
+    };
+    vi.spyOn(https.default, "request").mockImplementation(((url: URL, opts: object, cb: never) =>
+      real(url, { ...(opts as object), lookup: dialLoopback } as never, cb)) as unknown as typeof https.request);
+    const v = await probeRoute(`https://sni.example.com:${port}/`, { lookupImpl: publicLookup, timeoutMs: 3000 });
+    expect(v.ok).toBe(false);
+    expect(v.refused).toBeUndefined();
+    expect(clientHello).toContain("sni.example.com");
   });
 
   it("counts a 3xx answer as reachable (not followed)", async () => {
