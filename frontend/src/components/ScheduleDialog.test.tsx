@@ -86,6 +86,16 @@ describe("ScheduleDialog / ScheduleDialogProvider", () => {
     expect(screen.getByRole("dialog")).toHaveAccessibleName("Schedule deploy");
   });
 
+  it("gives the force checkbox a 24px target", async () => {
+    const user = userEvent.setup();
+    render(<Shell />);
+    await openDialog(user);
+
+    const box = screen.getByRole("checkbox");
+    expect(box).toHaveStyle({ width: "24px", height: "24px", margin: "0px", flexShrink: "0" });
+    expect(box.style.accentColor).toBe("var(--primary)");
+  });
+
   it("announces submit errors via role=alert", async () => {
     const user = userEvent.setup();
     render(<Shell />);

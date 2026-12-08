@@ -439,6 +439,7 @@ export function ScheduleDialogProvider({ children }: { children: ReactNode }) {
                 type="checkbox"
                 checked={force}
                 onChange={(e) => setForce(e.target.checked)}
+                style={{ accentColor: "var(--primary)", width: 24, height: 24, margin: 0, flexShrink: 0 }}
               />
               <span>Force deploy (bypass preflight + diff checks)</span>
             </label>

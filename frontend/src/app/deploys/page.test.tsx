@@ -177,6 +177,27 @@ describe("DeploysPage - keyboard access", () => {
     await waitFor(() => expect(toggle).toHaveAttribute("aria-expanded", "false"));
   });
 
+  it("renders the panel headings as h3 and the row's muted cells in secondary text only while expanded", async () => {
+    const user = await renderPage();
+    mGetDeployDetail.mockResolvedValue(detail);
+    const row = screen.getByRole("button", { name: "my-app" }).closest("tr")!;
+    const duration = row.children[4] as HTMLElement;
+    const when = row.children[5] as HTMLElement;
+    expect(duration.style.color).toBe("var(--muted)");
+    expect(when.style.color).toBe("var(--muted)");
+
+    await user.click(screen.getByRole("button", { name: "my-app" }));
+    expect(await screen.findByRole("heading", { level: 3, name: "Commit Range" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 3, name: "Deploy Steps" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { level: 4 })).not.toBeInTheDocument();
+    expect(duration.style.color).toBe("var(--text-secondary)");
+    expect(when.style.color).toBe("var(--text-secondary)");
+
+    await user.click(screen.getByRole("button", { name: "my-app" }));
+    await waitFor(() => expect(duration.style.color).toBe("var(--muted)"));
+    expect(when.style.color).toBe("var(--muted)");
+  });
+
   it("uses h2 for the trend section so heading levels do not skip", async () => {
     mGetDeploys.mockResolvedValue({
       deploys: [
