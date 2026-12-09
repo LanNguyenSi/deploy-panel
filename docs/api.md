@@ -61,8 +61,20 @@ All app endpoints are nested under a server: `/api/servers/:serverId/apps`.
 
 | Method | Path           | Description                                                        |
 |--------|----------------|--------------------------------------------------------------------|
-| GET    | `/api/deploys` | List deploys with optional filters: `serverId`, `appId`, `status`, `limit`, `offset`. Response includes `total` for pagination. Rows carry no raw `log`; a derived boolean `blocked` is `true` for a deploy blocked at preflight (refused by the relay or by the panel's env preflight), so clients can tell it from a real failure; a relay 409 conflict stays `false` (status `failed`). Rows and the detail of `GET /api/deploys/:id` also carry `outcome` (see [Deploy outcome](#deploy-outcome)). |
-| GET    | `/api/deploys/:id` | Get one deploy with its app and server summary. Non-admins only see deploys on servers they own (404 otherwise). The detail carries `outcome` (see [Deploy outcome](#deploy-outcome)). |
+| GET    | `/api/deploys` | List deploys with optional filters: `serverId`, `appId`, `status`, `limit`, `offset`. Response includes `total` for pagination. Rows carry no raw `log`; a derived boolean `blocked` is `true` for a deploy blocked at preflight (refused by the relay or by the panel's env preflight), so clients can tell it from a real failure; a relay 409 conflict stays `false` (status `failed`). Rows and the detail of `GET /api/deploys/:id` also carry `outcome` (see [Deploy outcome](#deploy-outcome)) and the stored `kind` (see [Deploy kind](#deploy-kind)). |
+| GET    | `/api/deploys/:id` | Get one deploy with its app and server summary. Non-admins only see deploys on servers they own (404 otherwise). The detail carries `outcome` (see [Deploy outcome](#deploy-outcome)) and the stored `kind` (see [Deploy kind](#deploy-kind)). |
+
+### Deploy kind
+
+Every deploy row stores a `kind` (`kind String @default("deploy")` in `backend/prisma/schema.prisma`): what the row records, independent of how it ended.
+
+| `kind` | Written by | Notes |
+|--------|-----------|-------|
+| `deploy` | The column default: every row not written as `rollback` or `refused`, including a deploy the env preflight blocked before dispatch and every row written before the column existed | |
+| `rollback` | Both rollback routes: `POST /api/servers/:serverId/apps/:name/rollback` and `POST /api/v1/rollback` | |
+| `refused` | The scheduler only, for a scheduled deploy it refused before dispatch (`backend/src/lib/scheduler.ts`) | The row ends `status: "failed"` naming the reason, was never sent to the relay, and the app status is untouched |
+
+`kind` is visible on the UI routes `GET /api/deploys` and `GET /api/deploys/:id`, which return the row without its raw `log`; the `/api/v1` deploy responses (`GET /api/v1/deploy/:id`, `GET /api/v1/deploys` and the `202` answers of `POST /api/v1/deploy` and `POST /api/v1/rollback`) build their own objects and carry no `kind`. Connection-lost recovery reads it to decide whether a newer row of the app owns the App row's status (`newerRowsKeepCard`, `backend/src/lib/deploy-recovery.ts`).
 
 ## Audit
 
