@@ -222,7 +222,7 @@ describe.skipIf(!hasJq)("action preflight step (retry policy)", () => {
     expect(r.stdout).toContain("refused");
   });
 
-  it.each(["408", "429", "500", "502", "503", "504"])("a %s is retried once and then 200 succeeds", (code) => {
+  it.each(["408", "429", "500", "502", "503", "504", "520", "524"])("a %s is retried once and then 200 succeeds", (code) => {
     const r = runStep(dir, "preflight", preflightScript, [`${code} nope`, PREFLIGHT_OK]);
     expect(r.status).toBe(0);
     expect(r.calls).toBe(2);
