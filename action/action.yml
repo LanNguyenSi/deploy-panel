@@ -67,11 +67,14 @@ runs:
         echo "::group::Preflight checks"
         BODY=$(jq -n --arg server "$SERVER" --arg app "$APP" '{server:$server, app:$app}')
 
-        # Preflight only reads, so a transient failure (connection failure or
-        # client timeout, 408, 429, 5xx) is retried with the poll step's
-        # backoff; any other non-2xx answer is fatal at once. The response
-        # body is printed when the step gives up; it carries no secret, and
-        # every line gets a prefix so it cannot pass for a workflow command.
+        # Preflight only reads, so a transient failure is retried with the
+        # poll step's backoff: curl exit 6, 7, 18, 28, 52 or 56 (resolve,
+        # connect, partial transfer, timeout, empty reply, reset), HTTP 408,
+        # 429 and 5xx. Any other curl failure (a TLS, certificate or URL
+        # error) and any other non-2xx answer is fatal at once. The response
+        # body is printed when the step gives up; it carries no secret. Each
+        # carriage return becomes a line break and every line gets a prefix,
+        # so no line of the body starts a workflow command.
         ATTEMPT=0
         while :; do
           ATTEMPT=$((ATTEMPT + 1))
@@ -94,7 +97,12 @@ runs:
           RETRY=0
           case "$CODE" in
             2??) break ;;
-            000|408|429|5??) RETRY=1 ;;
+            000)
+              case "$RC" in
+                0|6|7|18|28|52|56) RETRY=1 ;;
+              esac
+              ;;
+            408|429|5??) RETRY=1 ;;
           esac
 
           if [ "$RETRY" = "1" ] && [ "$ATTEMPT" -lt "$MAX_ATTEMPTS" ]; then
@@ -106,10 +114,13 @@ runs:
 
           if [ "$RETRY" = "1" ]; then
             echo "::error::Preflight request failed after $ATTEMPT attempts (last: HTTP $CODE, curl exit $RC)"
+          elif [ "$RC" != "0" ]; then
+            echo "::error::Preflight request failed with curl exit $RC"
           else
             echo "::error::Preflight request failed with HTTP $CODE"
           fi
           if [ -n "$RESULT" ]; then
+            RESULT="${RESULT//$'\r'/$'\n'}"
             RESULT="${RESULT:0:2000}"
             echo "response body:"
             printf '%s\n' "| ${RESULT//$'\n'/$'\n'| }"
@@ -153,12 +164,13 @@ runs:
         # So only a failure that cannot have created a deploy is retried: a
         # connection that could not be made (curl exit 6 or 7), 429 and 503
         # (the panel's rate and busy refusals, or a proxy with no healthy
-        # backend). 502, 504, a client timeout and any other curl failure
-        # (a reset after the request was sent) are fatal and say the deploy
-        # may have started; any other non-2xx answer is fatal at once. The
-        # response body is printed when the step gives up; it carries no
-        # secret, and every line gets a prefix so it cannot pass for a
-        # workflow command.
+        # backend). Every other 5xx (500, 501, 502, 504, 52x, ...), a client
+        # timeout and any other curl failure (a reset after the request was
+        # sent) are fatal and say the deploy may have started; any other
+        # non-2xx answer is fatal at once. The response body is printed when
+        # the step gives up; it carries no secret. Each carriage return
+        # becomes a line break and every line gets a prefix, so no line of
+        # the body starts a workflow command.
         ATTEMPT=0
         while :; do
           ATTEMPT=$((ATTEMPT + 1))
@@ -187,7 +199,7 @@ runs:
             case "$CODE" in
               2??) break ;;
               429|503) RETRY=1 ;;
-              000|502|504) RETRY=2 ;;
+              000|5??) RETRY=2 ;;
             esac
           fi
 
@@ -206,6 +218,7 @@ runs:
             echo "::error::Deploy request failed with HTTP $CODE"
           fi
           if [ -n "$RESULT" ]; then
+            RESULT="${RESULT//$'\r'/$'\n'}"
             RESULT="${RESULT:0:2000}"
             echo "response body:"
             printf '%s\n' "| ${RESULT//$'\n'/$'\n'| }"

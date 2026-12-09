@@ -15,18 +15,21 @@ import yaml from "js-yaml";
  * `curl` (a scripted sequence of answers) and a stub `sleep` (records its
  * argument, does not sleep).
  *
- * Preflight only reads, so a refused connection, a client timeout, 408, 429
- * and 5xx are retried (4 attempts, backoff base, 2 x base, 3 x base) and any
- * other non-2xx code is fatal at once. `POST /api/v1/deploy` is not
- * idempotent: only a connection that could not be made (curl exit 6 or 7),
- * 429 and 503 are retried; 502, 504, a client timeout or reset (any other
- * curl failure) fail after one call with a "may have started" message, and any
- * other non-2xx code fails after one call with the body printed. Every case
+ * Preflight only reads, so curl exits 6, 7, 18, 28, 52 and 56, 408, 429 and
+ * 5xx are retried (4 attempts, backoff base, 2 x base, 3 x base); any other
+ * curl failure (35, 60) and any other non-2xx code is fatal at once.
+ * `POST /api/v1/deploy` is not idempotent: only a connection that could not
+ * be made (curl exit 6 or 7), 429 and 503 are retried; every other 5xx, a
+ * client timeout or a reset (any other curl failure) fail after one call with
+ * a "may have started" message, and any other non-2xx code fails after one
+ * call with the body printed. Every case
  * asserts the call count: one successful POST per run, never a second one
  * after an answer that may already have created a deploy.
  *
- * Each scripted line is `<http code> <body>` or `exit<N>` (curl exits N and,
- * like curl, still prints the `-w` format with code 000). The last line
+ * Each scripted line is `<http code> <body>`, `exit<N>` (curl exits N and,
+ * like curl, still prints the `-w` format with code 000) or
+ * `exit<N> <http code> <body>` (curl fails after a reply, e.g. a truncated
+ * body: the body and that code are printed, then curl exits N). The last line
  * repeats when the sequence runs out, so a regressed attempt bound loops
  * until spawnSync's hard timeout kills the script, which fails the one case
  * instead of hanging vitest. DEPLOY_PANEL_ACTION_TEST_POLL_BASE is the steps'
@@ -67,8 +70,17 @@ while [ $# -gt 0 ]; do
 done
 case "$line" in
   exit*)
-    rc="\${line#exit}"
-    if [ -n "$fmt" ]; then printf '%b' "\${fmt//%\\{http_code\\}/000}"; fi
+    first=$(echo "$line" | cut -d ' ' -f 1)
+    rc="\${first#exit}"
+    rest=$(echo "$line" | cut -s -d ' ' -f 2-)
+    code=000
+    body=""
+    if [ -n "$rest" ]; then
+      code=$(echo "$rest" | cut -d ' ' -f 1)
+      body=$(echo "$rest" | cut -s -d ' ' -f 2-)
+    fi
+    printf '%b' "$body"
+    if [ -n "$fmt" ]; then printf '%b' "\${fmt//%\\{http_code\\}/$code}"; fi
     exit "$rc"
     ;;
 esac
@@ -226,6 +238,38 @@ describe.skipIf(!hasJq)("action preflight step (retry policy)", () => {
     expect(r.calls).toBe(2);
   });
 
+  it.each([
+    ["exit18 200 {\"passed\": tr", "a truncated 200 (curl exit 18)"],
+    ["exit56 200 {\"passed\": tr", "a reset after a 200 (curl exit 56)"],
+    ["exit52", "an empty reply (curl exit 52)"],
+    ["exit6", "a resolve failure (curl exit 6)"],
+  ])("%s then 200 is retried (the partial body is never used)", (line) => {
+    const r = runStep(dir, "preflight", preflightScript, [line, PREFLIGHT_OK]);
+    expect(r.status).toBe(0);
+    expect(r.calls).toBe(2);
+    expect(r.sleeps).toEqual(["5"]);
+    expect(r.stdout).toContain("disk: ok");
+  });
+
+  it.each([
+    ["exit35", "35"],
+    ["exit60", "60"],
+    ["exit3 200 ok", "3"],
+  ])("%s (not a transient curl failure) fails after one attempt naming the curl exit", (line, rc) => {
+    const r = runStep(dir, "preflight", preflightScript, [line, PREFLIGHT_OK]);
+    expect(r.status).toBe(1);
+    expect(r.calls).toBe(1);
+    expect(r.sleeps).toEqual([]);
+    expect(r.stdout).toContain(`curl exit ${rc}`);
+    expect(r.stdout).not.toContain("after 4 attempts");
+  });
+
+  it("the backoff base falls back to 10 for a non-number: 10, 20, 30", () => {
+    const r = runStep(dir, "preflight", preflightScript, ["503 a", "503 b", "503 c", PREFLIGHT_OK], { base: "abc" });
+    expect(r.status).toBe(0);
+    expect(r.sleeps).toEqual(["10", "20", "30"]);
+  });
+
   it("four transient failures in a row fail with the last code named, 4 calls, 3 sleeps", () => {
     const r = runStep(dir, "preflight", preflightScript, ["503 a", "429 b", "502 c", '503 {"error":"still busy"}']);
     expect(r.status).toBe(1);
@@ -253,6 +297,15 @@ describe.skipIf(!hasJq)("action preflight step (retry policy)", () => {
     const forced = runStep(dir, "preflight", preflightScript, [failed], { force: "true" });
     expect(forced.status).toBe(0);
     expect(forced.calls).toBe(1);
+  });
+
+  it("a carriage return in the body cannot start a workflow command", () => {
+    const r = runStep(dir, "preflight", preflightScript, ["422 bad\\r::warning::INJECTED\\r\\n::add-mask::x\\r::stop-commands::y"]);
+    expect(r.status).toBe(1);
+    const segments = r.stdout.split(/\r\n|\r|\n/);
+    const own = segments.filter((l) => l.startsWith("::"));
+    expect(own).toEqual(["::group::Preflight checks", "::error::Preflight request failed with HTTP 422", "::endgroup::"]);
+    expect(r.stdout).toContain("INJECTED");
   });
 
   it("response body lines never start a workflow command and a long body is cut", () => {
@@ -306,7 +359,7 @@ describe.skipIf(!hasJq)("action trigger step (retry policy for a non-idempotent 
     expect(r.argv).toContain(`Authorization: Bearer ${API_KEY}`);
   });
 
-  it.each(["502", "504"])("a %s fails after one call and says the deploy may have started", (code) => {
+  it.each(["500", "501", "502", "504", "505", "520", "524"])("a %s fails after one call and says the deploy may have started", (code) => {
     const r = runStep(dir, "deploy", deployScript, [`${code} {"error":"gateway"}`, DEPLOY_OK]);
     expect(r.status).toBe(1);
     expect(r.calls).toBe(1);
@@ -329,7 +382,7 @@ describe.skipIf(!hasJq)("action trigger step (retry policy for a non-idempotent 
     expect(r.output.deploy_id).toBeUndefined();
   });
 
-  it.each(["400", "401", "403", "404", "409", "422", "500"])("a %s fails after one call with the body printed", (code) => {
+  it.each(["400", "401", "403", "404", "409", "422"])("a %s fails after one call with the body printed", (code) => {
     const r = runStep(dir, "deploy", deployScript, [`${code} {"error":"refused by panel"}`, DEPLOY_OK]);
     expect(r.status).toBe(1);
     expect(r.calls).toBe(1);
@@ -337,6 +390,15 @@ describe.skipIf(!hasJq)("action trigger step (retry policy for a non-idempotent 
     expect(r.stdout).toContain(`HTTP ${code}`);
     expect(r.stdout).toContain("refused by panel");
     expect(r.stdout).not.toContain("may have started");
+    expect(r.output.deploy_id).toBeUndefined();
+  });
+
+  it("a curl failure after a 202 (exit 56) fails after exactly one POST and says the deploy may have started", () => {
+    const r = runStep(dir, "deploy", deployScript, ['exit56 202 {"deploy": {"id": "d9"}}', DEPLOY_OK]);
+    expect(r.status).toBe(1);
+    expect(r.calls).toBe(1);
+    expect(r.sleeps).toEqual([]);
+    expect(r.stdout).toContain("may have started");
     expect(r.output.deploy_id).toBeUndefined();
   });
 
@@ -377,6 +439,14 @@ describe.skipIf(!hasJq)("action trigger step (retry policy for a non-idempotent 
     const r = runStep(dir, "deploy", deployScript, ["503 a", "503 b", "503 c", DEPLOY_OK], { base: "abc" });
     expect(r.status).toBe(0);
     expect(r.sleeps).toEqual(["10", "20", "30"]);
+  });
+
+  it("a carriage return in the body cannot start a workflow command", () => {
+    const r = runStep(dir, "deploy", deployScript, ["422 bad\\r::warning::INJECTED\\r\\n::add-mask::x\\r::stop-commands::y"]);
+    expect(r.status).toBe(1);
+    const segments = r.stdout.split(/\r\n|\r|\n/);
+    expect(segments.filter((l) => l.startsWith("::"))).toEqual(["::error::Deploy request failed with HTTP 422"]);
+    expect(r.stdout).toContain("INJECTED");
   });
 
   it("response body lines never start a workflow command and a long body is cut", () => {
