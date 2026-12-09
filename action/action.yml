@@ -57,12 +57,77 @@ runs:
         FORCE: ${{ inputs.force }}
       run: |
         while [ "${PANEL_URL%/}" != "$PANEL_URL" ]; do PANEL_URL="${PANEL_URL%/}"; done
+
+        # test harness knob: shrinks the backoff base so tests run instantly
+        BASE="${DEPLOY_PANEL_ACTION_TEST_POLL_BASE:-10}"
+        if ! [[ "$BASE" =~ ^[0-9]+$ ]]; then BASE=10; fi
+        BASE=$((10#$BASE))
+        MAX_ATTEMPTS=4
+
         echo "::group::Preflight checks"
         BODY=$(jq -n --arg server "$SERVER" --arg app "$APP" '{server:$server, app:$app}')
-        RESULT=$(curl -sf -X POST "$PANEL_URL/api/v1/preflight" \
-          -H "Authorization: Bearer $API_KEY" \
-          -H "Content-Type: application/json" \
-          -d "$BODY")
+
+        # Preflight only reads, so a transient failure is retried with the
+        # poll step's backoff: curl exit 6, 7, 18, 28, 52 or 56 (resolve,
+        # connect, partial transfer, timeout, empty reply, reset), HTTP 408,
+        # 429 and 5xx. Any other curl failure (a TLS, certificate or URL
+        # error) and any other non-2xx answer is fatal at once. The response
+        # body is printed when the step gives up; it carries no secret. Each
+        # carriage return becomes a line break and every line gets a prefix,
+        # so no line of the body starts a workflow command.
+        ATTEMPT=0
+        while :; do
+          ATTEMPT=$((ATTEMPT + 1))
+          RC=0
+          OUT=$(curl -s --max-time 20 -w '\n%{http_code}' -X POST "$PANEL_URL/api/v1/preflight" \
+            -H "Authorization: Bearer $API_KEY" \
+            -H "Content-Type: application/json" \
+            -d "$BODY") || RC=$?
+          CODE="${OUT##*$'\n'}"
+          RESULT="${OUT%$'\n'*}"
+          case "$CODE" in
+            [0-9][0-9][0-9]) ;;
+            *) CODE=000 ;;
+          esac
+          if [ "$RC" != "0" ] || [ "$CODE" = "000" ]; then
+            CODE=000
+            RESULT=""
+          fi
+
+          RETRY=0
+          case "$CODE" in
+            2??) break ;;
+            000)
+              case "$RC" in
+                0|6|7|18|28|52|56) RETRY=1 ;;
+              esac
+              ;;
+            408|429|5??) RETRY=1 ;;
+          esac
+
+          if [ "$RETRY" = "1" ] && [ "$ATTEMPT" -lt "$MAX_ATTEMPTS" ]; then
+            DELAY=$((ATTEMPT * BASE))
+            echo "preflight request failed (http $CODE, curl exit $RC), retrying in ${DELAY}s"
+            sleep "$DELAY"
+            continue
+          fi
+
+          if [ "$RETRY" = "1" ]; then
+            echo "::error::Preflight request failed after $ATTEMPT attempts (last: HTTP $CODE, curl exit $RC)"
+          elif [ "$RC" != "0" ]; then
+            echo "::error::Preflight request failed with curl exit $RC"
+          else
+            echo "::error::Preflight request failed with HTTP $CODE"
+          fi
+          if [ -n "$RESULT" ]; then
+            RESULT="${RESULT//$'\r'/$'\n'}"
+            RESULT="${RESULT:0:2000}"
+            echo "response body:"
+            printf '%s\n' "| ${RESULT//$'\n'/$'\n'| }"
+          fi
+          echo "::endgroup::"
+          exit 1
+        done
 
         echo "$RESULT" | jq -r '.checks[]? | "\(if .passed then "✅" else "❌" end) \(.name): \(.message)"' 2>/dev/null || echo "$RESULT"
 
@@ -87,10 +152,79 @@ runs:
         BODY=$(jq -n --arg server "$SERVER" --arg app "$APP" \
           --argjson force "$( [ "$FORCE" = "true" ] && echo true || echo false )" \
           '{server:$server, app:$app, force:$force}')
-        RESULT=$(curl -sf -X POST "$PANEL_URL/api/v1/deploy" \
-          -H "Authorization: Bearer $API_KEY" \
-          -H "Content-Type: application/json" \
-          -d "$BODY")
+
+        # test harness knob: shrinks the backoff base so tests run instantly
+        BASE="${DEPLOY_PANEL_ACTION_TEST_POLL_BASE:-10}"
+        if ! [[ "$BASE" =~ ^[0-9]+$ ]]; then BASE=10; fi
+        BASE=$((10#$BASE))
+        MAX_ATTEMPTS=4
+
+        # POST /api/v1/deploy is not idempotent: once the panel handled the
+        # request a deploy exists, and a second request would start another.
+        # So only a failure that cannot have created a deploy is retried: a
+        # connection that could not be made (curl exit 6 or 7), 429 and 503
+        # (the panel's rate and busy refusals, or a proxy with no healthy
+        # backend). Every other 5xx (500, 501, 502, 504, 52x, ...), a client
+        # timeout and any other curl failure (a reset after the request was
+        # sent) are fatal and say the deploy may have started; any other
+        # non-2xx answer is fatal at once. The response body is printed when
+        # the step gives up; it carries no secret. Each carriage return
+        # becomes a line break and every line gets a prefix, so no line of
+        # the body starts a workflow command.
+        ATTEMPT=0
+        while :; do
+          ATTEMPT=$((ATTEMPT + 1))
+          RC=0
+          OUT=$(curl -s --max-time 20 -w '\n%{http_code}' -X POST "$PANEL_URL/api/v1/deploy" \
+            -H "Authorization: Bearer $API_KEY" \
+            -H "Content-Type: application/json" \
+            -d "$BODY") || RC=$?
+          CODE="${OUT##*$'\n'}"
+          RESULT="${OUT%$'\n'*}"
+          case "$CODE" in
+            [0-9][0-9][0-9]) ;;
+            *) CODE=000 ;;
+          esac
+
+          # RETRY=1 retry, RETRY=2 fatal and the deploy may have started,
+          # RETRY=0 fatal with a clear refusal (or success on a 2xx)
+          RETRY=0
+          if [ "$RC" != "0" ]; then
+            RESULT=""
+            case "$RC" in
+              6|7) RETRY=1 ;;
+              *) RETRY=2 ;;
+            esac
+          else
+            case "$CODE" in
+              2??) break ;;
+              429|503) RETRY=1 ;;
+              000|5??) RETRY=2 ;;
+            esac
+          fi
+
+          if [ "$RETRY" = "1" ] && [ "$ATTEMPT" -lt "$MAX_ATTEMPTS" ]; then
+            DELAY=$((ATTEMPT * BASE))
+            echo "deploy request refused (http $CODE, curl exit $RC), retrying in ${DELAY}s"
+            sleep "$DELAY"
+            continue
+          fi
+
+          if [ "$RETRY" = "1" ]; then
+            echo "::error::Deploy request failed after $ATTEMPT attempts (last: HTTP $CODE, curl exit $RC)"
+          elif [ "$RETRY" = "2" ]; then
+            echo "::error::Deploy request failed (HTTP $CODE, curl exit $RC); the deploy may have started. Check the panel before re-running."
+          else
+            echo "::error::Deploy request failed with HTTP $CODE"
+          fi
+          if [ -n "$RESULT" ]; then
+            RESULT="${RESULT//$'\r'/$'\n'}"
+            RESULT="${RESULT:0:2000}"
+            echo "response body:"
+            printf '%s\n' "| ${RESULT//$'\n'/$'\n'| }"
+          fi
+          exit 1
+        done
 
         DEPLOY_ID=$(echo "$RESULT" | jq -r '.deploy.id')
         echo "Deploy started: $DEPLOY_ID"

@@ -104,7 +104,7 @@ That plain file is meant for trying the panel out: it sets no `logging:` and no 
 Container behaviour:
 
 - `db`: PostgreSQL 16 Alpine, persistent volume `pgdata`, healthcheck via `pg_isready`, published on 127.0.0.1:5433 (loopback only) for host-run dev tooling.
-- `backend`: multi-stage build, applies the committed Prisma migrations (`prisma migrate deploy`) on startup before the server binds its port, exposes `:3001` internally. Healthcheck hits `/api/health`. Not published to the host by default. Reachable only from the compose network; route `/api` to it from your proxy.
+- `backend`: multi-stage build, applies the committed Prisma migrations (`prisma migrate deploy`) on startup before the server binds its port, exposes `:3001` internally. Healthcheck hits `/api/health` (liveness only; an external monitor should use the database-aware `/api/health/ready`). Not published to the host by default. Reachable only from the compose network; route `/api` to it from your proxy.
 - `frontend`: multi-stage build with Next.js standalone output, published on `${FRONTEND_PORT:-3000}`.
 
 Both compose files (`docker-compose.yml` and `docker-compose.prod.yml`) wait for the health checks: the backend waits for the db health check before starting, and the frontend waits for the backend health check (`depends_on: backend: condition: service_healthy`), and both declare the same backend `healthcheck` block (`/api/health`, 5s interval, 3s timeout, 15s start period, 4 retries: the same timing as the image's `HEALTHCHECK`, guarded by `backend/tests/dockerfile-healthcheck.test.ts`).
@@ -297,7 +297,7 @@ Non-admin actors (GitHub sessions and user-bound API keys) see only the servers 
 
 ### Public endpoints
 
-`/api/health` and everything under `/api/auth` answer without authentication. That includes the identity-broker endpoint `POST /api/auth/register-from-project-pilot`, which accepts any caller holding a valid GitHub token. With `ALLOWED_GITHUB_LOGINS` empty (the backend default in development and test), any GitHub account can create a non-admin user through the OAuth login or the broker endpoint, so set it on any panel reachable from the internet; `NODE_ENV=production` now refuses to start the backend at all while the list is empty (unset, empty, or only spaces and commas), and `docker-compose.prod.yml` refuses to start the stack with the variable unset or empty. Because `docker-compose.yml` defaults `NODE_ENV` to `production` and `ALLOWED_GITHUB_LOGINS` to empty, a plain `docker-compose.yml` run in production mode needs the variable in `.env` too.
+`/api/health`, `/api/health/ready` and everything under `/api/auth` answer without authentication. That includes the identity-broker endpoint `POST /api/auth/register-from-project-pilot`, which accepts any caller holding a valid GitHub token. With `ALLOWED_GITHUB_LOGINS` empty (the backend default in development and test), any GitHub account can create a non-admin user through the OAuth login or the broker endpoint, so set it on any panel reachable from the internet; `NODE_ENV=production` now refuses to start the backend at all while the list is empty (unset, empty, or only spaces and commas), and `docker-compose.prod.yml` refuses to start the stack with the variable unset or empty. Because `docker-compose.yml` defaults `NODE_ENV` to `production` and `ALLOWED_GITHUB_LOGINS` to empty, a plain `docker-compose.yml` run in production mode needs the variable in `.env` too.
 
 ### Data at rest
 
