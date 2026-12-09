@@ -70,11 +70,11 @@ Every deploy row stores a `kind` (`kind String @default("deploy")` in `backend/p
 
 | `kind` | Written by | Notes |
 |--------|-----------|-------|
-| `deploy` | The column default, so every dispatched deploy and every row written before the column existed | |
+| `deploy` | The column default: every row not written as `rollback` or `refused`, including a deploy the env preflight blocked before dispatch and every row written before the column existed | |
 | `rollback` | Both rollback routes: `POST /api/servers/:serverId/apps/:name/rollback` and `POST /api/v1/rollback` | |
 | `refused` | The scheduler only, for a scheduled deploy it refused before dispatch (`backend/src/lib/scheduler.ts`) | The row ends `status: "failed"` naming the reason, was never sent to the relay, and the app status is untouched |
 
-`kind` is visible on the UI routes `GET /api/deploys` and `GET /api/deploys/:id`, which return the whole row; the `/api/v1` deploy responses (`GET /api/v1/deploy/:id`, `GET /api/v1/deploys` and the `202` answers of `POST /api/v1/deploy` and `POST /api/v1/rollback`) build their own objects and carry no `kind`. Connection-lost recovery reads it to decide whether a newer row of the app owns the App row's status (`newerRowsKeepCard`, `backend/src/lib/deploy-recovery.ts`).
+`kind` is visible on the UI routes `GET /api/deploys` and `GET /api/deploys/:id`, which return the row without its raw `log`; the `/api/v1` deploy responses (`GET /api/v1/deploy/:id`, `GET /api/v1/deploys` and the `202` answers of `POST /api/v1/deploy` and `POST /api/v1/rollback`) build their own objects and carry no `kind`. Connection-lost recovery reads it to decide whether a newer row of the app owns the App row's status (`newerRowsKeepCard`, `backend/src/lib/deploy-recovery.ts`).
 
 ## Audit
 
