@@ -40,13 +40,20 @@ const hasJq = spawnSync("jq", ["--version"], { encoding: "utf8" }).status === 0;
 
 // Records the `-d` argument verbatim, counts calls, answers with a body that
 // satisfies both steps (`passed: true` so preflight exits 0, a deploy id so
-// the deploy step writes its output).
+// the deploy step writes its output) and, like curl, appends the `-w` format
+// with `%{http_code}` expanded (202, a 2xx both steps accept).
 const STUB_CURL = `#!/usr/bin/env bash
 echo x >> "$STUB_CALLS"
+fmt=""
 while [ $# -gt 0 ]; do
-  if [ "$1" = "-d" ]; then printf '%s\\n' "$2" > "$STUB_BODY"; shift 2; else shift; fi
+  if [ "$1" = "-d" ]; then printf '%s\\n' "$2" > "$STUB_BODY"; shift 2
+  elif [ "$1" = "-w" ]; then fmt="$2"; shift 2
+  else shift; fi
 done
 printf '%s\\n' '{"passed": true, "checks": [], "deploy": {"id": "d1"}}'
+if [ -n "$fmt" ]; then
+  printf '%b' "\${fmt//%\\{http_code\\}/202}"
+fi
 `;
 
 interface RunOpts {
