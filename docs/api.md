@@ -4,11 +4,12 @@ All endpoints are served by the Hono backend on `PORT` (default `3001`) and pref
 
 ## Health
 
-| Method | Path          | Description              |
-|--------|---------------|--------------------------|
-| GET    | `/api/health` | Health check, returns OK |
+| Method | Path                | Description                                                                 |
+|--------|---------------------|-----------------------------------------------------------------------------|
+| GET    | `/api/health`       | Liveness check, returns `{ status: "ok", version }`                         |
+| GET    | `/api/health/ready` | Readiness check: `200` `{ status: "ready" }`, or `503` `{ status: "not_ready" }` |
 
-`/api/health` only proves the Hono process is up. For end-to-end verification (auth + Prisma queries + fleet reachability), run `scripts/smoke-check.sh`.
+`/api/health` only proves the Hono process is up and never touches the database; the Docker and compose healthchecks, the relay and CI use it, so a slow database cannot make a container unhealthy or trigger a rollback. `/api/health/ready` runs one trivial query (`SELECT 1`) and answers `200` when it completes within 2 s, `503` when it fails or does not finish in time. Both are public and the `503` body carries no error text. Concurrent readiness requests share one in-flight query, and while a query has been running longer than 2 s later requests answer `503` at once without starting another. Point an external monitor or alert at `/api/health/ready`. For end-to-end verification (auth + Prisma queries + fleet reachability), run `scripts/smoke-check.sh`.
 
 ## Servers
 
