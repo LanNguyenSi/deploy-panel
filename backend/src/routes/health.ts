@@ -15,6 +15,7 @@ export const READY_TIMEOUT_MS = 2000;
 type ReadyOutcome = "ready" | "error" | "timeout";
 
 interface InFlightQuery {
+  /** performance.now() at query start: monotonic, immune to wall-clock steps. */
   startedAt: number;
   outcome: Promise<"ready" | "error">;
 }
@@ -47,7 +48,7 @@ export function createHealthRouter(options: HealthRouterOptions = {}): Hono {
 
   function startQuery(): InFlightQuery {
     const entry: InFlightQuery = {
-      startedAt: Date.now(),
+      startedAt: performance.now(),
       outcome: Promise.resolve(prisma.$queryRaw`SELECT 1`).then(
         () => "ready" as const,
         (err: unknown) => {
@@ -79,7 +80,7 @@ export function createHealthRouter(options: HealthRouterOptions = {}): Hono {
   async function probe(): Promise<ReadyOutcome> {
     // A request that joins a running query waits only for what is left of the
     // timeout, so every answer arrives within `timeoutMs` of the query start.
-    const remainingMs = inFlight ? timeoutMs - (Date.now() - inFlight.startedAt) : timeoutMs;
+    const remainingMs = inFlight ? timeoutMs - (performance.now() - inFlight.startedAt) : timeoutMs;
     if (remainingMs <= 0) return "timeout";
     inFlight ??= startQuery();
     const current = inFlight;

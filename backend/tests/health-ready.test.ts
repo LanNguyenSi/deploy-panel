@@ -124,6 +124,8 @@ describe("GET /api/health/ready", () => {
     q.resolve([]);
     const res = await pending;
     expect(res.status).toBe(200);
+    // The request's own timeout timer is cleared once the query wins.
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 
@@ -165,6 +167,24 @@ describe("readiness single-flight", () => {
     ]);
     expect(later.map((r) => r.status)).toEqual([503, 503]);
     expect(queryRaw).toHaveBeenCalledTimes(1);
+    // The immediate 503 arms no timer.
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("logs a timeout once, at the first 503, not for later immediate 503s", async () => {
+    vi.useFakeTimers();
+    queryRaw.mockReturnValue(new Promise(() => {}));
+    const app = routerApp(100);
+
+    const first = app.request("/api/health/ready");
+    await vi.advanceTimersByTimeAsync(100);
+    expect((await first).status).toBe(503);
+    expect(console.error).toHaveBeenCalledTimes(1);
+    expect(String(vi.mocked(console.error).mock.calls[0]?.[0])).toContain("readiness failed: timeout");
+
+    await app.request("/api/health/ready");
+    await app.request("/api/health/ready");
+    expect(console.error).toHaveBeenCalledTimes(1);
   });
 
   it("a query that settles late is not credited to a later request", async () => {
@@ -205,6 +225,31 @@ describe("readiness single-flight", () => {
     expect((await joined).status).toBe(503);
     expect((await first).status).toBe(503);
     expect(queryRaw).toHaveBeenCalledTimes(1);
+    // Both the first request's and the joined request's timers are cleared.
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("a wall-clock step does not change when a joined request answers", async () => {
+    vi.useFakeTimers();
+    queryRaw.mockReturnValue(new Promise(() => {}));
+    const app = routerApp(100);
+
+    const first = app.request("/api/health/ready");
+    await vi.advanceTimersByTimeAsync(60);
+    // The wall clock jumps back an hour while the query is running: a join
+    // that measured age with Date.now() would wait the full timeout again.
+    vi.setSystemTime(new Date(Date.now() - 3_600_000));
+    let joinedSettled = false;
+    const joined = Promise.resolve(app.request("/api/health/ready")).then((r) => {
+      joinedSettled = true;
+      return r;
+    });
+    await vi.advanceTimersByTimeAsync(39);
+    expect(joinedSettled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(joinedSettled).toBe(true);
+    expect((await joined).status).toBe(503);
+    expect((await first).status).toBe(503);
   });
 });
 
