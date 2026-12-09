@@ -22,6 +22,13 @@ services:
     # exist in this repo to size from); a hard cap so a runaway query or
     # connection storm cannot exhaust the host.
     mem_limit: 1g
+    # One core per service: Docker refuses to start a container whose cpus is
+    # above the host's core count and this repo records no host size, so 1.0
+    # boots on any host with at least one core. pids_limit 256 leaves headroom
+    # for Postgres' per-connection forks plus its background workers while
+    # bounding a fork bomb.
+    cpus: 1.0
+    pids_limit: 256
     environment:
       POSTGRES_USER: deploy_panel
       # Fail closed: no fallback password (an old `:-` default shipped a
@@ -49,6 +56,11 @@ services:
         condition: service_healthy
     logging: *default-logging
     mem_limit: 512m
+    # One core (a cpus above the host's core count fails the container at
+    # start, so this stays at 1.0; see the db service). pids_limit 256 covers
+    # Node's threads with headroom against a fork bomb.
+    cpus: 1.0
+    pids_limit: 256
     # PANEL_PUBLIC_ORIGIN is the panel's single public origin: it fills
     # BACKEND_URL, CORS_ORIGINS and FRONTEND_URL below plus the
     # NEXT_PUBLIC_API_URL build arg of the frontend. One variable on purpose:
@@ -135,6 +147,11 @@ services:
     restart: unless-stopped
     logging: *default-logging
     mem_limit: 512m
+    # One core (a cpus above the host's core count fails the container at
+    # start, so this stays at 1.0; see the db service). pids_limit 128 is
+    # generous for the Next standalone server's threads against a fork bomb.
+    cpus: 1.0
+    pids_limit: 128
     depends_on:
       backend:
         condition: service_healthy

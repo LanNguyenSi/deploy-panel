@@ -2,6 +2,7 @@
 
 <!-- Add new entries at the top, newest first. -->
 
+- 2026-12-09T07:29:16Z, re-stamp of `app-secrets-config-footgun.md` and `auth-and-ownership-model.md` after `docs/configuration.md` named the new prod `cpus` and `pids_limit` caps (Prod-file hardening paragraph and the two dev-file sentences): neither doc makes a claim about compose resource limits; no claim or citation changed.
 - 2026-12-09T06:57:23Z, re-stamp of `app-secrets-config-footgun.md` and `auth-and-ownership-model.md` after the readiness probe `GET /api/health/ready` (`docs/api.md` Health section, `docs/configuration.md` monitor clause and public-routes sentence): neither doc makes a claim about the health routes or the list of unauthenticated routes, `backend/src/app.ts` is unchanged so the `app.ts` mount citation is untouched; no claim or citation changed.
 - 2026-12-08T13:48:35Z, re-verified deploy-outcome-trust-chain.md (post-deploy-gate.ts:12-24 citation intact, probe claims unchanged) and vps-onboarding-relay-provisioning.md (connect-guard header-only edit, fail-closed probe claim unchanged) after the probe-refusal host name and the timeout/SNI pins
 - 2026-12-08T08:34:17Z, re-stamp of `app-secrets-config-footgun.md` and `auth-and-ownership-model.md` after `docs/configuration.md` (Relay install paragraph) gained one sentence naming the `output_limit_exceeded` install error kind: neither doc makes a claim about the install error kinds or cites the edited paragraph; no claim or citation changed.
