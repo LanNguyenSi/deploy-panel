@@ -12,7 +12,7 @@ import yaml from "js-yaml";
  *      (empty = "any verified GitHub user", never a prod default). The
  *      dev file keeps its fallbacks so local dev keeps working.
  *   2. Every prod service rotates its logs (json-file 10m x 5) and has a
- *      mem_limit.
+ *      mem_limit, a cpus cap and a pids_limit.
  *   3. Only the dev file pins a top-level project `name:`; the prod file
  *      must not have one (its project name comes from the app directory on
  *      the server; a name there would orphan the live pgdata volume).
@@ -41,6 +41,8 @@ const devText = readFileSync(path.join(repoRoot, "docker-compose.yml"), "utf8");
 interface ComposeService {
   logging?: { driver?: string; options?: Record<string, string> };
   mem_limit?: string;
+  cpus?: number;
+  pids_limit?: number;
   [key: string]: unknown;
 }
 interface ComposeFile {
@@ -119,7 +121,7 @@ describe("TRUSTED_RELAY_SERVER_IDS reaches the backend container", () => {
   });
 });
 
-describe("docker-compose.prod.yml: logging and memory limits", () => {
+describe("docker-compose.prod.yml: logging and resource limits", () => {
   it("prod defines exactly the db, backend and frontend services", () => {
     expect(prodServices).toEqual(["backend", "db", "frontend"]);
   });
@@ -137,6 +139,26 @@ describe("docker-compose.prod.yml: logging and memory limits", () => {
     ["frontend", "512m"],
   ])("%s caps memory at %s", (name, limit) => {
     expect(prod.services[name].mem_limit).toBe(limit);
+  });
+
+  // cpus stays at 1.0: Docker refuses to start a container whose cpus is
+  // above the host's core count, and this repo records no host size, so a
+  // value above 1.0 could fail the panel's own self-deploy. Each value is
+  // asserted exactly so removing or raising any one fails here.
+  it.each([
+    ["db", 1.0],
+    ["backend", 1.0],
+    ["frontend", 1.0],
+  ])("%s caps CPU at %s", (name, cpus) => {
+    expect(prod.services[name].cpus).toBe(cpus);
+  });
+
+  it.each([
+    ["db", 256],
+    ["backend", 256],
+    ["frontend", 128],
+  ])("%s caps processes at %s", (name, pidsLimit) => {
+    expect(prod.services[name].pids_limit).toBe(pidsLimit);
   });
 });
 
