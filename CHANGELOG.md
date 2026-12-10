@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Docs
+
+- `docs/configuration.md` (Backup and restore) replaces the advice to check the age of the newest dump by hand with keepwatch's `file_age` check (catalog name `backups.freshness`) and its example configuration: the glob points at the dump directory the same section documents (`BACKUP_DIR`, default `$HOME/deploy-panel-backups`, file name `deploy-panel-*.dump`), and the text states the check's own boundaries, that it is skipped while no glob is configured, that a missing directory or a glob matching nothing is reported as an error and never as a pass, that the defaults warn at 26 h and fail at 50 h, and that a fail reaches an operator only through a configured `notify.ntfy` notifier.
+
 ## [0.10.0] - 2026-12-09
 
 ### Upgrade notes

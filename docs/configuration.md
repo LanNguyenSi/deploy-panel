@@ -256,7 +256,19 @@ A restored dump meets the schema migrations on the backend's next start (see "Da
 
 **Restore drill.** A backup that has never been restored is a hope. `scripts/restore-drill.sh [dump-file]` takes the newest `deploy-panel-*.dump` in `BACKUP_DIR` (or the file you give it), starts a throwaway `postgres:16-alpine` container with no published port and a random password, restores the dump into it with `pg_restore`, and compares the row count of every table of the panel (`servers`, `apps`, `app_secrets`, `env_var_changes`, `users`, `sessions`, `api_keys`, `deploys`, `audit_logs`, `scheduled_deploys`) with the number of rows the dump itself holds for it. The expected counts come from the dump, not from the live database, which keeps changing. It removes the container on every exit path, by the id docker reported for it and never by name (so a container that happened to have the same name is safe), and exits 0 only when every table matches (1 on a failed restore or any mismatch, 2 when nothing could be tried, for example no dump). It never touches the production stack. Run it after the first backup and then monthly, for example `23 4 1 * * cd /path/to/deploy-panel && scripts/restore-drill.sh >> "$HOME/deploy-panel-drill.log" 2>&1`. `DRILL_IMAGE` must match the Postgres major version of the compose file. The throwaway container holds a full copy of the data: if a drill is killed with SIGKILL, or `docker rm` fails, it stays behind. Find it with `docker ps -a --filter name=deploy-panel-drill`, check that the pid at the end of the name belongs to a drill that is gone, and remove it with `docker rm -f <container id>`.
 
-The drill proves that the newest dump restores and is complete; it does not prove that your cron job runs, that the off-host copy arrives, or that you hold `APP_SECRETS_KEY`. Check the age of the newest dump now and then.
+The drill proves that the newest dump restores and is complete; it does not prove that your cron job runs, that the off-host copy arrives, or that you hold `APP_SECRETS_KEY`. The age of the newest dump is a standing check, not an occasional manual look: [keepwatch](https://github.com/LanNguyenSi/keepwatch) has a `file_age` check (catalog name `backups.freshness`) that reports how old the newest regular file matching a glob is. Add it to `/etc/keepwatch/keepwatch.yaml` (`sudo keepwatch init` writes an example file, `sudo keepwatch config check` validates a change), pointed at the dump directory (`BACKUP_DIR` in the backup table of this section):
+
+```yaml
+checks:
+  backups.freshness:
+    params:
+      globs:
+        - "/home/<user>/deploy-panel-backups/deploy-panel-*.dump"
+      warn_hours: 26
+      fail_hours: 50
+```
+
+The glob must be absolute: it is `BACKUP_DIR` (default `$HOME/deploy-panel-backups`) plus the file name `backup.sh` writes, so adapt it when you pointed `BACKUP_DIR` somewhere else. The check is skipped while no glob is configured; once a glob is set, a missing directory or a glob that matches no file is reported as an error, never as a pass, so a cron entry that was never installed and a `BACKUP_DIR` that no longer matches the dumps surface by themselves. The defaults warn at 26 h and fail at 50 h, which on the nightly `17 3 * * *` entry above warns about two hours after one dump is missing and fails about two hours after a second one is missing. The check reports an age and nothing else; a fail reaches you only when a notifier is configured (`notify.ntfy`). Details: [keepwatch checks](https://github.com/LanNguyenSi/keepwatch/blob/main/docs/checks.md).
 
 **History retention.** Two tables only ever grow: `deploys` (its `log` column holds the full output of every deploy) and `audit_logs`. The panel deletes neither, so on a busy panel they slowly fill the `pgdata` volume. `scripts/prune-history.sh` is an opt-in way to bound that; nothing runs it unless you schedule it. It prunes only this:
 
