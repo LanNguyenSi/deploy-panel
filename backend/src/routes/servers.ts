@@ -14,7 +14,7 @@ import { executeSshCommand, SshError, SshTimeoutError } from "../services/ssh-ex
 import {
   buildInstallCommand,
   classifyInstallExit,
-  parseInstallOutput,
+  extractEmittedToken, parseInstallOutput,
 } from "../services/install-relay.js";
 import { probeVps } from "../services/probe-vps.js";
 import { activeInstalls, isServerMutating } from "../services/active-installs.js";
@@ -947,6 +947,61 @@ serversRouter.post("/:id/install-relay", async (c) => {
     // Last non-empty stderr line: when the installer download fails, this is
     // curl's own message and goes into the error event.
     let lastStderrLine = "";
+    // Set once a token write was tried, so no failure path writes it twice.
+    let tokenWriteTried = false;
+    // The stored token, opened for comparison. A stored value that does not
+    // open counts as changed: the freshly installed relay is the source of
+    // truth (see the verdict below).
+    const openStoredToken = (): string | null => {
+      try {
+        return openRelayToken(server.relayToken);
+      } catch (err) {
+        console.error(
+          `[reinstall-relay] Server ${server.id} stores a relay token that does not decrypt; treating it as changed:`,
+          err,
+        );
+        return null;
+      }
+    };
+    // Writes the token field alone, never status, URL, lastSeenAt or mode.
+    // A failing write is logged here, without the token, and rethrown: the
+    // caller decides which error the client sees, and the write is never
+    // retried (tokenWriteTried).
+    const writeTokenOnly = async (token: string): Promise<void> => {
+      tokenWriteTried = true;
+      try {
+        await prisma.server.update({
+          where: { id: server.id },
+          data: { relayToken: sealRelayToken(token) },
+        });
+      } catch (err) {
+        console.error(
+          `[reinstall-relay] Server ${server.id}: the new relay token could not be stored and is lost; the panel keeps its older one (${(err as Error).name})`,
+        );
+        throw err;
+      }
+    };
+    // A failed re-install with token rotation: the installer may already have
+    // written a new token, and the old one is deleted on the VPS, so the
+    // panel keeps the new one when its `Token:` line reached stdout complete.
+    // Without rotation the VPS keeps its old token and a failed install
+    // stores nothing. The caller's error stays the one that is reported: a
+    // failing write is logged by writeTokenOnly and swallowed here.
+    const keepRotatedTokenAfterFailure = async (): Promise<void> => {
+      if (!input.rotateToken || tokenWriteTried) return;
+      const emitted = extractEmittedToken(stdoutBuffer);
+      if (emitted === null || emitted === openStoredToken()) return;
+      try {
+        await writeTokenOnly(emitted);
+      } catch {
+        // Already logged by writeTokenOnly.
+      }
+    };
+    // Every forwarded line gets a line break here, so extractEmittedToken's
+    // line-break check cannot reject anything in this route. A token cut off
+    // mid-line is kept out by the SSH executor instead: it forwards complete
+    // lines only and drops an unterminated last line (ssh-executor.test.ts,
+    // "a trailing remainder without newline is not a line").
     const forwardProgress = async (streamKind: "stdout" | "stderr", line: string) => {
       if (streamKind === "stdout") stdoutBuffer += line + "\n";
       else if (line.trim() !== "") lastStderrLine = line;
@@ -1051,10 +1106,14 @@ serversRouter.post("/:id/install-relay", async (c) => {
 
       // The exit code decides before the output is read: a non-zero exit is
       // a failed re-install whatever the output looks like, and it writes
-      // nothing to the row (the fingerprint above is the one exception).
+      // nothing to the row. Two exceptions: the fingerprint above, and with
+      // rotateToken the rotated token (keepRotatedTokenAfterFailure).
       if (!sshResult.finished) throw new SshTimeoutError(INSTALL_TIMEOUT_MS);
       const exitError = classifyInstallExit(sshResult.exitCode, lastStderrLine);
       if (exitError) {
+        // 97: the download failed before the installer and before the .env
+        // removal, so the VPS still holds its token.
+        if (exitError.kind !== "installer_fetch_failed") await keepRotatedTokenAfterFailure();
         await audit(
           "server.reinstall-relay.failed",
           `${server.name} (${server.host})`,
@@ -1071,6 +1130,7 @@ serversRouter.post("/:id/install-relay", async (c) => {
 
       const parsedOutput = parseInstallOutput(stdoutBuffer);
       if (!parsedOutput.ok) {
+        await keepRotatedTokenAfterFailure();
         await audit(
           "server.reinstall-relay.failed",
           `${server.name} (${server.host})`,
@@ -1105,8 +1165,8 @@ serversRouter.post("/:id/install-relay", async (c) => {
       // This verdict is computed BEFORE the installer-URL check below on
       // purpose: install.sh has already rewritten the relay's .env by the
       // time its output is read, so a refused relay URL must not leave the
-      // row pointing at a token the relay no longer accepts. The refusal
-      // branch stores the emitted token when `tokenChanged`, nothing else.
+      // row pointing at a token the relay no longer accepts. A changed token
+      // is stored before that check.
       const emittedToken = parsedOutput.value.relayToken;
       // The stored token is sealed (lib/relay-token.ts) and install.sh emits
       // plaintext, so the comparison runs on the OPENED stored value: it
@@ -1115,46 +1175,33 @@ serversRouter.post("/:id/install-relay", async (c) => {
       // of truth, so it counts as changed and the sealed emitted token
       // replaces the unusable one (and a no-token row vs an emitted token
       // differs anyway).
-      let storedToken: string | null;
-      try {
-        storedToken = openRelayToken(server.relayToken);
-      } catch (err) {
-        console.error(
-          `[reinstall-relay] Server ${server.id} stores a relay token that does not decrypt; treating it as changed:`,
-          err,
-        );
-        storedToken = null;
-      }
+      const storedToken = openStoredToken();
       const tokenChanged = emittedToken !== storedToken;
       const tokenDiverged = tokenChanged && !input.rotateToken;
-      const shouldUpdateToken = input.rotateToken === true || tokenChanged;
       // `tokenRotated` (on the done event) reports the operator-visible
       // outcome: was the relay token actually replaced as a result of
       // this re-install? Only true when we both wiped the .env upstream
       // AND a different token came back.
       const tokenRotated = input.rotateToken === true && tokenChanged;
 
+      // The installer output is parsed completely, so a changed token is
+      // stored now, before the URL check and the closing update: the relay
+      // on the VPS already answers to the emitted token, and a failure
+      // below must not leave the panel holding an older one.
+      if (tokenChanged) await writeTokenOnly(emittedToken);
+
       // Same check as first install: the installer's relay URL is
-      // host-controlled output and must not reach the row unchecked. It
-      // runs AFTER the token verdict above, and a refusal still stores a
-      // changed token: the relay on the VPS already answers to the emitted
-      // token, so the panel must not be left holding an older one. The
-      // refused URL itself never reaches the row, and nothing else is
-      // written here: no `status`, no `lastSeenAt`, no `relayUrl`, no
-      // `relayMode` / `relayDir` / `relayComposeFile`, no success audit and
-      // no `done` event.
+      // host-controlled output and must not reach the row unchecked. A
+      // refusal keeps the token stored above; the refused URL itself never
+      // reaches the row, and nothing else is written here: no `status`, no
+      // `lastSeenAt`, no `relayUrl`, no `relayMode` / `relayDir` /
+      // `relayComposeFile`, no success audit and no `done` event.
       const relayCheck = await assertServerTargetsAllowed(actor, {
         relayUrl: parsedOutput.value.relayUrl,
       });
       if (!relayCheck.ok) {
         const unusable = relayCheck.reason === "unparsable";
         const kind = unusable ? "relay_url_invalid" : "private_host";
-        if (tokenChanged) {
-          await prisma.server.update({
-            where: { id: server.id },
-            data: { relayToken: sealRelayToken(emittedToken) },
-          });
-        }
         await audit(
           "server.reinstall-relay.failed",
           `${server.name} (${server.host})`,
@@ -1197,7 +1244,7 @@ serversRouter.post("/:id/install-relay", async (c) => {
           status: "online",
           lastSeenAt: new Date(),
           ...(persistableMode ? { relayMode: persistableMode } : {}),
-          ...(shouldUpdateToken ? { relayToken: sealRelayToken(emittedToken) } : {}),
+          // relayToken was already stored above when it changed.
           // Persist relayDir on backfill (legacy rows with a
           // non-default path — /root/git/agent-relay etc). Future
           // calls default to the stored value.
@@ -1253,6 +1300,7 @@ serversRouter.post("/:id/install-relay", async (c) => {
         }),
       });
     } catch (err) {
+      await keepRotatedTokenAfterFailure();
       let kind: string = "install_failed";
       let message = (err as Error).message ?? "install failed";
       if (err instanceof SshTimeoutError) {

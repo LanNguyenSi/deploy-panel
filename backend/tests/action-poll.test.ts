@@ -90,6 +90,8 @@ interface RunResult {
   sleeps: string[];
   argv: string[];
   output: Record<string, string>;
+  /** Raw lines of the GITHUB_OUTPUT file: an injected extra line shows up here. */
+  outputLines: string[];
 }
 
 function runAction(dir: string, opts: RunOpts): RunResult {
@@ -153,6 +155,7 @@ function runAction(dir: string, opts: RunOpts): RunResult {
     sleeps: sleepLines,
     argv: argvLines,
     output,
+    outputLines: readFileSync(ghOut, "utf8").split("\n").filter((l) => l.length > 0),
   };
 }
 
@@ -207,6 +210,48 @@ describe.skipIf(!hasJq)("action poll step (transient poll policy)", () => {
     const r = runAction(dir, { timeout: "100", base: "0", seq: ['200 {"deploy":{"status":"failed"}}'] });
     expect(r.status).toBe(1);
     expect(r.output.status).toBe("failed");
+  });
+
+  // The status comes from the panel: only a known value is used. Anything
+  // else (a line break, a second output, an unknown word) ends the run with
+  // status=error and a fixed message, and is never printed or written.
+  it.each([
+    { name: "a line break and a second output", status: "success\\nstatus=success" },
+    { name: "a workflow command line", status: "success\\n::error::INJECTED" },
+    { name: "an unknown word", status: "INJECTED" },
+    { name: "an upper-case known word", status: "SUCCESS" },
+  ])("p: status with $name -> exit 1, one status=error line, nothing echoed", ({ status }) => {
+    const r = runAction(dir, { timeout: "100", base: "0", seq: [`200 {"deploy":{"status":"${status}"}}`] });
+    expect(r.status).toBe(1);
+    expect(r.outputLines).toEqual(["status=error"]);
+    expect(r.stdout).not.toContain("INJECTED");
+    expect(r.stdout.split("\n").filter((l) => l.startsWith("::"))).toEqual([
+      "::error::The panel reported a deploy status this action does not know; check the deploy in the panel.",
+    ]);
+  });
+
+  it.each(["success", "failed", "rolled_back", "interrupted"])("q: the known status %s is written as the only output line", (status) => {
+    const r = runAction(dir, { timeout: "100", base: "0", seq: [`200 {"deploy":{"status":"${status}","steps":[]}}`] });
+    expect(r.status).toBe(status === "success" ? 0 : 1);
+    expect(r.outputLines).toEqual([`status=${status}`]);
+  });
+
+  it.each([
+    { name: "a line break", stepName: "build\\n::error::INJECTED" },
+    { name: "a carriage return", stepName: "build\\r::add-mask::INJECTED" },
+    { name: "an indented command after a break", stepName: "build\\n   ::error::INJECTED" },
+    { name: "a mid-line ##[ opener", stepName: "build ##[error]INJECTED" },
+    { name: "a ##[ opener split by a control character", stepName: "build #\\u0001#[add-mask]INJECTED" },
+    { name: "an overlong name", stepName: "A".repeat(3000) + "END" },
+  ])("r: a step name with $name cannot start a workflow command", ({ stepName }) => {
+    const steps = `[{"name":"${stepName}","status":"success","durationMs":1500}]`;
+    const r = runAction(dir, { timeout: "100", base: "0", seq: [`200 {"deploy":{"status":"success","steps":${steps}}}`] });
+    expect(r.status).toBe(0);
+    // The runner drops leading blanks and runs the older `##[` form anywhere in a line.
+    const commandLines = r.stdout.split(/\r\n|\r|\n/).filter((l) => l.trimStart().startsWith("::") || l.includes("##["));
+    expect(commandLines).toEqual(["::group::Deploy result", "::endgroup::"]);
+    expect(r.stdout).not.toContain("END");
+    expect(r.outputLines).toEqual(["status=success"]);
   });
 
   it("f: non-numeric TIMEOUT is a usage error -> exit 1, status=error, 0 polls", () => {

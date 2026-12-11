@@ -63,6 +63,8 @@ runs:
         if ! [[ "$BASE" =~ ^[0-9]+$ ]]; then BASE=10; fi
         BASE=$((10#$BASE))
         MAX_ATTEMPTS=4
+        # The older workflow command opener, broken wherever panel text is printed.
+        HASH_OPEN='##['
 
         echo "::group::Preflight checks"
         BODY=$(jq -n --arg server "$SERVER" --arg app "$APP" '{server:$server, app:$app}')
@@ -73,8 +75,9 @@ runs:
         # 429 and 5xx. Any other curl failure (a TLS, certificate or URL
         # error) and any other non-2xx answer is fatal at once. The response
         # body is printed when the step gives up; it carries no secret. Each
-        # carriage return becomes a line break and every line gets a prefix,
-        # so no line of the body starts a workflow command.
+        # carriage return becomes a line break, other control characters
+        # become spaces, the older `##[` opener is broken and every line gets
+        # a prefix, so the body cannot start a workflow command.
         ATTEMPT=0
         while :; do
           ATTEMPT=$((ATTEMPT + 1))
@@ -120,8 +123,14 @@ runs:
             echo "::error::Preflight request failed with HTTP $CODE"
           fi
           if [ -n "$RESULT" ]; then
-            RESULT="${RESULT//$'\r'/$'\n'}"
+            # Control characters first (a carriage return becomes a line
+            # break, any other control character a space), then the cut, and
+            # the older `##[` opener last, so nothing after it can build a
+            # new one. tr runs bytewise (LC_ALL=C): in a UTF-8 locale it fails on
+            # invalid bytes, and valid multi-byte characters pass unchanged.
+            RESULT=$(printf '%s' "$RESULT" | LC_ALL=C tr '\r' '\n' | LC_ALL=C tr '\000-\011\013-\037\177' ' ')
             RESULT="${RESULT:0:2000}"
+            RESULT="${RESULT//$HASH_OPEN/## [}"
             echo "response body:"
             printf '%s\n' "| ${RESULT//$'\n'/$'\n'| }"
           fi
@@ -129,9 +138,20 @@ runs:
           exit 1
         done
 
-        echo "$RESULT" | jq -r '.checks[]? | "\(if .passed then "✅" else "❌" end) \(.name): \(.message)"' 2>/dev/null || echo "$RESULT"
+        # Panel text is data: control characters (line breaks included) become
+        # spaces, the older `##[` opener is broken and each field is cut, so
+        # every line starts with its own symbol and none can start a workflow
+        # command. An unreadable body gets a fixed line, never the body itself.
+        printf '%s\n' "$RESULT" | jq -r 'def clean: tostring | gsub("[[:cntrl:]]"; " ") | gsub("##\\["; "## [") | .[0:200]; .checks[]? | "\(if .passed then "✅" else "❌" end) \(.name | clean): \(.message | clean)"' 2>/dev/null || echo "preflight response could not be read"
 
-        PASSED=$(echo "$RESULT" | jq -r '.passed // false')
+        # Only exactly one JSON object is a readable answer; an empty body,
+        # null, an array, a scalar or several values end the step with a fixed
+        # message, also with force: true, and close the log group.
+        if ! PASSED=$(printf '%s\n' "$RESULT" | jq -rs 'if length == 1 and (.[0] | type == "object") then (.[0].passed // false) else error("unreadable") end' 2>/dev/null); then
+          echo "::error::The preflight response could not be read."
+          echo "::endgroup::"
+          exit 1
+        fi
         if [ "$PASSED" != "true" ] && [ "$FORCE" != "true" ]; then
           echo "::error::Preflight checks failed. Use force: true to deploy anyway."
           exit 1
@@ -158,6 +178,8 @@ runs:
         if ! [[ "$BASE" =~ ^[0-9]+$ ]]; then BASE=10; fi
         BASE=$((10#$BASE))
         MAX_ATTEMPTS=4
+        # The older workflow command opener, broken wherever panel text is printed.
+        HASH_OPEN='##['
 
         # POST /api/v1/deploy is not idempotent: once the panel handled the
         # request a deploy exists, and a second request would start another.
@@ -169,8 +191,9 @@ runs:
         # sent) are fatal and say the deploy may have started; any other
         # non-2xx answer is fatal at once. The response body is printed when
         # the step gives up; it carries no secret. Each carriage return
-        # becomes a line break and every line gets a prefix, so no line of
-        # the body starts a workflow command.
+        # becomes a line break, other control characters become spaces, the
+        # older `##[` opener is broken and every line gets a prefix, so the
+        # body cannot start a workflow command.
         ATTEMPT=0
         while :; do
           ATTEMPT=$((ATTEMPT + 1))
@@ -218,15 +241,29 @@ runs:
             echo "::error::Deploy request failed with HTTP $CODE"
           fi
           if [ -n "$RESULT" ]; then
-            RESULT="${RESULT//$'\r'/$'\n'}"
+            # Control characters first (a carriage return becomes a line
+            # break, any other control character a space), then the cut, and
+            # the older `##[` opener last, so nothing after it can build a
+            # new one. tr runs bytewise (LC_ALL=C): in a UTF-8 locale it fails on
+            # invalid bytes, and valid multi-byte characters pass unchanged.
+            RESULT=$(printf '%s' "$RESULT" | LC_ALL=C tr '\r' '\n' | LC_ALL=C tr '\000-\011\013-\037\177' ' ')
             RESULT="${RESULT:0:2000}"
+            RESULT="${RESULT//$HASH_OPEN/## [}"
             echo "response body:"
             printf '%s\n' "| ${RESULT//$'\n'/$'\n'| }"
           fi
           exit 1
         done
 
-        DEPLOY_ID=$(echo "$RESULT" | jq -r '.deploy.id')
+        # The panel answered 2xx, so a deploy exists. Its id goes into the
+        # step output and later into a URL path, so it must be a UUID (the
+        # panel's id format); anything else ends the step without printing
+        # the value and without a second start.
+        DEPLOY_ID=$(echo "$RESULT" | jq -r '.deploy.id' 2>/dev/null) || DEPLOY_ID=""
+        if ! [[ "$DEPLOY_ID" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+          echo "::error::The panel accepted the deploy request but returned no valid deploy id; the deploy may be running. Check the panel before re-running."
+          exit 1
+        fi
         echo "Deploy started: $DEPLOY_ID"
         echo "deploy_id=$DEPLOY_ID" >> "$GITHUB_OUTPUT"
 
@@ -276,6 +313,16 @@ runs:
               if ! STATUS=$(printf '%s' "$BODY" | jq -r '.deploy.status // empty' 2>/dev/null); then
                 STATUS=""
               fi
+              # Only the panel's known statuses are used, printed or written
+              # to the output; any other value ends the run as an error.
+              case "$STATUS" in
+                ""|running|success|failed|rolled_back|interrupted) ;;
+                *)
+                  echo "status=error" >> "$GITHUB_OUTPUT"
+                  echo "::error::The panel reported a deploy status this action does not know; check the deploy in the panel."
+                  exit 1
+                  ;;
+              esac
               ;;
           esac
 
@@ -310,7 +357,10 @@ runs:
           echo "status=$STATUS" >> "$GITHUB_OUTPUT"
 
           echo "::group::Deploy result"
-          printf '%s' "$BODY" | jq -r '.deploy.steps[]? | "\(if .status == "success" then "✅" else "❌" end) \(.name) (\(.durationMs / 1000)s)"' 2>/dev/null || true
+          # Step names are panel text: control characters become spaces, the
+          # older `##[` opener is broken and the name is cut, so no line can
+          # start a workflow command.
+          printf '%s' "$BODY" | jq -r 'def clean: tostring | gsub("[[:cntrl:]]"; " ") | gsub("##\\["; "## [") | .[0:200]; .deploy.steps[]? | "\(if .status == "success" then "✅" else "❌" end) \(.name | clean) (\(.durationMs / 1000 | tostring | clean)s)"' 2>/dev/null || true
           echo "::endgroup::"
 
           if [ "$STATUS" = "success" ]; then

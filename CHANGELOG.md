@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+
+- The action no longer prints or writes raw panel text. The "Trigger deploy" step accepts only a UUID as the deploy id: any other value (a line break, `null`, a path) ends the step with a fixed message that the deploy may be running, without the value and without a second start. The poll step writes and prints only a known status (`success`, `failed`, `rolled_back`, `interrupted`, `running`); another value ends the run with `status=error`. Preflight check names and messages and deploy step names have control characters replaced by spaces, the older `##[` command opener broken and the text cut to 200 characters; the response body printed when a step gives up gets the same treatment (cut to 2000 characters, every line prefixed). So no panel field can start a workflow command, in either the `::` or the `##[` form, or add an output line. A preflight body that is not exactly one JSON object (empty, `null`, an array, unparsable) ends the step with a fixed error and a closed log group, also with `force: true`. Tests: `backend/tests/action-trigger-retry.test.ts`, `backend/tests/action-poll.test.ts`.
+
+### Fixed
+
+- A re-install no longer loses the relay token when a step after the installer's output fails. A changed token is stored (sealed, token field only) as soon as the output is parsed, before the relay URL check and the closing update. With `rotateToken`, where the old token is already deleted on the VPS, the new token is also stored when the installer exits non-zero (not 97), the SSH session drops or times out, the output cap is hit, or the `URL:` line is missing, provided the `Token:` line arrived complete. Without `rotateToken`, and after exit 97, a failed re-install still stores nothing. The client still gets the error and no `done`; a failing token write is logged without the token and the original error stays. Tests: `backend/tests/reinstall-relay-route.test.ts`, `backend/tests/install-relay.test.ts`.
+
 ### Docs
 
 - `docs/configuration.md` (Backup and restore) replaces the advice to check the age of the newest dump by hand with keepwatch's `file_age` check (catalog name `backups.freshness`) and its example configuration: the glob points at the dump directory the same section documents (`BACKUP_DIR`, default `$HOME/deploy-panel-backups`, file name `deploy-panel-*.dump`), and the text states the check's own boundaries, that it is skipped while no glob is configured, that a missing directory or a glob matching nothing is reported as an error and never as a pass, that the defaults warn at 26 h and fail at 50 h, and that a fail reaches an operator only through a configured `notify.ntfy` notifier.

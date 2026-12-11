@@ -50,7 +50,7 @@ while [ $# -gt 0 ]; do
   elif [ "$1" = "-w" ]; then fmt="$2"; shift 2
   else shift; fi
 done
-printf '%s\\n' '{"passed": true, "checks": [], "deploy": {"id": "d1"}}'
+printf '%s\\n' '{"passed": true, "checks": [], "deploy": {"id": "0b6f1c2e-3d4a-4e5f-8a9b-0c1d2e3f4a5b"}}'
 if [ -n "$fmt" ]; then
   printf '%b' "\${fmt//%\\{http_code\\}/202}"
 fi
