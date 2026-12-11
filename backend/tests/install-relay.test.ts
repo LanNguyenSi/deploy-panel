@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildInstallCommand,
   classifyInstallExit,
+  extractEmittedToken,
   parseInstallOutput,
   INSTALL_SCRIPT_URL,
   INSTALLER_FETCH_FAILED_EXIT_CODE,
@@ -503,5 +504,30 @@ describe("classifyInstallExit", () => {
     // A line of exactly 200 characters is kept whole, 201 is cut.
     expect(classifyInstallExit(97, "y".repeat(200))?.message).toBe(`${prefix}${"y".repeat(200)}`);
     expect(classifyInstallExit(97, "z".repeat(201))?.message).toBe(`${prefix}${"z".repeat(200)}…`);
+  });
+});
+
+// A route test cannot hand the route an unterminated line (the SSH executor
+// only forwards complete lines), so the "cut-off token is never returned"
+// contract is pinned here, as one table.
+describe("extractEmittedToken", () => {
+  it.each([
+    { name: "complete block", out: "\n  Mode:  greenfield\n  URL:   https://r.example\n  Token: abc123\n", token: "abc123" },
+    { name: "token line only, no URL", out: "  Token: abc123\n", token: "abc123" },
+    { name: "ANSI around the token", out: "  Token: \x1b[33mabc123\x1b[0m\n", token: "abc123" },
+    { name: "CRLF line end", out: "  Token: abc123\r\n", token: "abc123" },
+    { name: "trailing blanks before the break", out: "  Token: abc123  \n", token: "abc123" },
+    { name: "token cut off at the end of the output", out: "  URL: https://r.example\n  Token: abc1", token: null },
+    { name: "label without a value", out: "  Token:\n", token: null },
+    { name: "restated block label is not matched", out: "  Relay Token: abc123\n", token: null },
+    { name: "empty output", out: "", token: null },
+  ])("$name", ({ out, token }) => {
+    expect(extractEmittedToken(out)).toBe(token);
+  });
+
+  it("agrees with parseInstallOutput on a complete block", () => {
+    const out = "  URL: https://r.example\n  Token: tok-1.2_3\n";
+    const parsed = parseInstallOutput(out);
+    expect(parsed.ok && parsed.value.relayToken).toBe(extractEmittedToken(out));
   });
 });

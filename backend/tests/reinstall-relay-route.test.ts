@@ -667,17 +667,17 @@ describe("POST /servers/:id/install-relay (re-install): exit code of the install
     expect(auditActions()).toEqual([["server.reinstall-relay.failed", "installer_failed"]]);
   });
 
-  it("complete URL/Token block + exit 1 is still an error and stores nothing", async () => {
+  it("complete URL/Token block + exit 1 without rotation is still an error and stores nothing", async () => {
     mockSshOk({ stdout: installOkOutput("late-fail-tok"), exitCode: 1 });
-    const events = await run({ rotateToken: true });
+    const events = await run();
     expect(errorEvents(events).map((e) => e.data.kind)).toEqual(["installer_failed"]);
     expect(events.some((e) => e.event === "done")).toBe(false);
     expect(mServer.update).not.toHaveBeenCalled();
   });
 
-  it("complete URL/Token block + exit 97 reports the fetch failure", async () => {
+  it("complete URL/Token block + exit 97 reports the fetch failure, even with rotation", async () => {
     mockSshOk({ stdout: installOkOutput("t"), exitCode: 97 });
-    const events = await run();
+    const events = await run({ rotateToken: true });
     expect(errorEvents(events).map((e) => e.data.kind)).toEqual(["installer_fetch_failed"]);
     expect(mServer.update).not.toHaveBeenCalled();
   });
@@ -702,11 +702,16 @@ describe("POST /servers/:id/install-relay (re-install): exit code of the install
     const events = await run({ rotateToken: true });
     expect(errorEvents(events)).toEqual([]);
     expect(events.some((e) => e.event === "done")).toBe(true);
-    const data = vi.mocked(prisma.server.update).mock.calls[0]?.[0].data as Record<string, unknown>;
-    // The emitted token is stored sealed (lib/relay-token.ts).
-    expect(data.relayToken).not.toBe("new-tok");
-    expect(openRelayToken(data.relayToken as string)).toBe("new-tok");
-    expect(data.status).toBe("online");
+    const [tokenWrite, closing] = vi
+      .mocked(prisma.server.update)
+      .mock.calls.map((c) => c[0].data as Record<string, unknown>);
+    // The emitted token is stored sealed (lib/relay-token.ts), alone and
+    // first; the closing update carries the status and no token.
+    expect(Object.keys(tokenWrite)).toEqual(["relayToken"]);
+    expect(tokenWrite.relayToken).not.toBe("new-tok");
+    expect(openRelayToken(tokenWrite.relayToken as string)).toBe("new-tok");
+    expect(closing.status).toBe("online");
+    expect(closing).not.toHaveProperty("relayToken");
     expect(auditActions()[0]?.[0]).toBe("server.reinstall-relay.success");
   });
 
@@ -717,14 +722,14 @@ describe("POST /servers/:id/install-relay (re-install): exit code of the install
     expect(mServer.update).not.toHaveBeenCalled();
   });
 
-  it("an over-limit run fails with output_limit_exceeded: no parse, nothing written to the row, locks released", async () => {
+  it("an over-limit run without rotation fails with output_limit_exceeded: no parse, nothing written to the row, locks released", async () => {
     mServer.findUnique.mockResolvedValue({ ...ROW, hostKeySha256: null });
     vi.mocked(executeSshCommand).mockImplementation(async (opts) => {
       opts.onHostKey?.({ algo: "ssh-host-key", sha256: "AAAAB3NzaC1yc2EAAAADAQABAAABAQDxxxxxxxxxxxx=" });
       for (const line of installOkOutput("cut-tok").split("\n")) opts.onStdout?.(line);
       throw new SshError("SSH output exceeded the limit of 4194304 bytes", "output_limit_exceeded");
     });
-    const events = await run({ rotateToken: true });
+    const events = await run();
     expect(errorEvents(events)).toEqual([
       {
         event: "error",
@@ -758,6 +763,184 @@ describe("POST /servers/:id/install-relay (re-install): exit code of the install
       },
     ]);
   });
+
+  // The installer writes the new token before it prints it, and rotation has
+  // already deleted the old token on the VPS: a failure after the printed
+  // token keeps the new one. Each row is one failure path; `stored` is the
+  // plaintext of the one token write (null: no write at all).
+  const BLOCK = installOkOutput("rotated-tok");
+  const NO_URL = "\n  Token: rotated-tok\n";
+  const sshThrowing = (stdout: string, err: Error) =>
+    vi.mocked(executeSshCommand).mockImplementation(async (opts) => {
+      for (const line of stdout.split("\n")) opts.onStdout?.(line);
+      throw err;
+    });
+  const failurePaths: Array<{
+    name: string;
+    rotate: boolean;
+    arrange: () => void;
+    kind: string;
+    stored: string | null;
+  }> = [
+    {
+      name: "exit 1 after the block, rotation",
+      rotate: true,
+      arrange: () => mockSshOk({ stdout: BLOCK, exitCode: 1 }),
+      kind: "installer_failed",
+      stored: "rotated-tok",
+    },
+    {
+      name: "exit 1 after the block, no rotation",
+      rotate: false,
+      arrange: () => mockSshOk({ stdout: BLOCK, exitCode: 1 }),
+      kind: "installer_failed",
+      stored: null,
+    },
+    {
+      name: "exit 97 with the block on stdout, rotation",
+      rotate: true,
+      arrange: () => mockSshOk({ stdout: BLOCK, exitCode: 97 }),
+      kind: "installer_fetch_failed",
+      stored: null,
+    },
+    {
+      name: "exit 1 before any token line, rotation",
+      rotate: true,
+      arrange: () => mockSshOk({ stdout: "installing...\n", exitCode: 1 }),
+      kind: "installer_failed",
+      stored: null,
+    },
+    {
+      name: "exit 1 with an empty Token label, rotation",
+      rotate: true,
+      arrange: () => mockSshOk({ stdout: "  URL: https://r.example\n  Token:\n", exitCode: 1 }),
+      kind: "installer_failed",
+      stored: null,
+    },
+    {
+      name: "exit 0 but the URL line is missing, rotation",
+      rotate: true,
+      arrange: () => mockSshOk({ stdout: NO_URL }),
+      kind: "url_not_found",
+      stored: "rotated-tok",
+    },
+    {
+      name: "exit 0 but the URL line is missing, no rotation",
+      rotate: false,
+      arrange: () => mockSshOk({ stdout: NO_URL }),
+      kind: "url_not_found",
+      stored: null,
+    },
+    {
+      name: "run that did not finish after the block, rotation",
+      rotate: true,
+      arrange: () =>
+        vi.mocked(executeSshCommand).mockImplementation(async (opts) => {
+          for (const line of BLOCK.split("\n")) opts.onStdout?.(line);
+          return { exitCode: -1, finished: false };
+        }),
+      kind: "timeout",
+      stored: "rotated-tok",
+    },
+    {
+      name: "SSH session lost after the block (exec_failed), rotation",
+      rotate: true,
+      arrange: () => sshThrowing(BLOCK, new SshError("channel closed", "exec_failed")),
+      kind: "exec_failed",
+      stored: "rotated-tok",
+    },
+    {
+      name: "output limit after the block, rotation",
+      rotate: true,
+      arrange: () => sshThrowing(BLOCK, new SshError("limit", "output_limit_exceeded")),
+      kind: "output_limit_exceeded",
+      stored: "rotated-tok",
+    },
+    {
+      name: "output limit after the block, no rotation",
+      rotate: false,
+      arrange: () => sshThrowing(BLOCK, new SshError("limit", "output_limit_exceeded")),
+      kind: "output_limit_exceeded",
+      stored: null,
+    },
+    {
+      name: "connect failure, nothing printed, rotation",
+      rotate: true,
+      arrange: () => sshThrowing("", new SshError("refused", "connect_failed")),
+      kind: "connect_failed",
+      stored: null,
+    },
+  ];
+  it.each(failurePaths)("failure path: $name", async ({ rotate, arrange, kind, stored }) => {
+    arrange();
+    const events = await run(rotate ? { rotateToken: true } : {});
+    expect(errorEvents(events).map((e) => e.data.kind)).toEqual([kind]);
+    expect(events.some((e) => e.event === "done")).toBe(false);
+    const writes = vi.mocked(prisma.server.update).mock.calls.map((c) => c[0].data as Record<string, unknown>);
+    if (stored === null) {
+      expect(writes).toEqual([]);
+    } else {
+      // The token field alone: no status, URL, lastSeenAt or mode.
+      expect(writes).toHaveLength(1);
+      expect(Object.keys(writes[0])).toEqual(["relayToken"]);
+      const sealed = writes[0].relayToken as string;
+      expect(isRelayTokenCiphertext(sealed)).toBe(true);
+      expect(openRelayToken(sealed)).toBe(stored);
+    }
+    expect(auditActions()).toEqual([["server.reinstall-relay.failed", kind]]);
+    expect(activeInstalls.size).toBe(0);
+  });
+
+  it("a rotated token equal to the stored one is not written again after a failure", async () => {
+    mServer.findUnique.mockResolvedValue({ ...ROW, relayToken: sealRelayToken("rotated-tok") });
+    mockSshOk({ stdout: BLOCK, exitCode: 1 });
+    await run({ rotateToken: true });
+    expect(mServer.update).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: "a non-zero exit", arrange: () => mockSshOk({ stdout: BLOCK, exitCode: 1 }), kind: "installer_failed" },
+    {
+      name: "an SSH error",
+      arrange: () => sshThrowing(BLOCK, new SshError("limit", "output_limit_exceeded")),
+      kind: "output_limit_exceeded",
+    },
+  ])("a token write that fails after $name keeps the original error and logs no token", async ({ arrange, kind }) => {
+    arrange();
+    mServer.update.mockRejectedValue(new Error("db down rotated-tok"));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const events = await run({ rotateToken: true });
+      expect(errorEvents(events).map((e) => e.data.kind)).toEqual([kind]);
+      expect(events.some((e) => e.event === "done")).toBe(false);
+      expect(logged).toHaveBeenCalled();
+      expect(JSON.stringify(logged.mock.calls)).not.toContain("rotated-tok");
+    } finally {
+      logged.mockRestore();
+      mServer.update.mockReset();
+    }
+  });
+
+  // The token is stored before the closing update, so a failure of that
+  // update (here: the database) leaves the new token in place.
+  it.each([{ rotate: true }, { rotate: false }])(
+    "a closing update that rejects keeps the stored new token (rotateToken=$rotate)",
+    async ({ rotate }) => {
+      mockSshOk({ stdout: installOkOutput("new-tok") });
+      mServer.update.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error("db down"));
+      try {
+        const events = await run(rotate ? { rotateToken: true } : {});
+        expect(errorEvents(events).map((e) => e.data.kind)).toEqual(["install_failed"]);
+        expect(events.some((e) => e.event === "done")).toBe(false);
+        const writes = vi.mocked(prisma.server.update).mock.calls.map((c) => c[0].data as Record<string, unknown>);
+        expect(writes).toHaveLength(2);
+        expect(Object.keys(writes[0])).toEqual(["relayToken"]);
+        expect(openRelayToken(writes[0].relayToken as string)).toBe("new-tok");
+      } finally {
+        mServer.update.mockReset();
+      }
+    },
+  );
 
   it("a legacy row still gets its observed fingerprint pinned on a failed install, and nothing else", async () => {
     mServer.findUnique.mockResolvedValue({ ...ROW, hostKeySha256: null });
@@ -1051,8 +1234,8 @@ describe("POST /servers/:id/install-relay with a refused installer relay URL", (
   });
 
   // Admins are never filtered by the URL guard, so the refusal branch (and
-  // with it the refusal write) is unreachable for them: one success-path
-  // update carrying URL, status and token, plus the done event.
+  // with it the refusal write) is unreachable for them: a token-only write,
+  // then the closing update (URL and status), plus the done event.
   it("an admin is never refused, so the refusal write never applies to an admin", async () => {
     mServer.findUnique.mockResolvedValue({ ...row(sealRelayToken("old-tok")), userId: null });
     mockSshOk({ stdout: output(PRIVATE_URL, "fresh-rotated-tok") });
@@ -1066,10 +1249,13 @@ describe("POST /servers/:id/install-relay with a refused installer relay URL", (
     const writes = vi.mocked(prisma.server.update).mock.calls.map(
       (c) => c[0].data as Record<string, unknown>,
     );
-    expect(writes).toHaveLength(1);
-    expect(writes[0].relayUrl).toBe(PRIVATE_URL);
-    expect(writes[0].status).toBe("online");
+    // Token alone first, then the closing update (URL and status, no token).
+    expect(writes).toHaveLength(2);
+    expect(Object.keys(writes[0])).toEqual(["relayToken"]);
     expect(openRelayToken(writes[0].relayToken as string)).toBe("fresh-rotated-tok");
+    expect(writes[1].relayUrl).toBe(PRIVATE_URL);
+    expect(writes[1].status).toBe("online");
+    expect(writes[1]).not.toHaveProperty("relayToken");
     expect(audits()[0]?.[0]).toBe("server.reinstall-relay.success");
   });
 });

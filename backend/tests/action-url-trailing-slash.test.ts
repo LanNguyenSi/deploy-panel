@@ -50,7 +50,7 @@ const STUB_CURL = `#!/usr/bin/env bash
 printf '%s\\n' "$@" > "$STUB_ARGV"
 echo x >> "$STUB_CALLS"
 code=200
-printf '%s\\n' '{"passed": true, "checks": [], "deploy": {"id": "d1", "status": "success", "steps": []}}'
+printf '%s\\n' '{"passed": true, "checks": [], "deploy": {"id": "0b6f1c2e-3d4a-4e5f-8a9b-0c1d2e3f4a5b", "status": "success", "steps": []}}'
 fmt=""
 while [ $# -gt 0 ]; do
   if [ "$1" = "-w" ]; then fmt="$2"; shift 2; else shift; fi

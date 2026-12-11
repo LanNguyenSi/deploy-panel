@@ -185,6 +185,24 @@ function stripAnsi(s: string): string {
   return s.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 }
 
+// The token line of the installer's connection-info block. One definition
+// for the parser and for extractEmittedToken.
+const TOKEN_LINE = /^[ \t]*Token:\s+(\S+)/m;
+// Same pattern, but the token must be followed by its line break.
+const TERMINATED_TOKEN_LINE = new RegExp(`${TOKEN_LINE.source}(?=[ \\t]*\\r?\\n)`, "m");
+
+/**
+ * The token of a `Token:` line in installer output that may be incomplete
+ * (the run failed, timed out or hit the output limit). Returns the token
+ * only when its line is terminated by a line break and matches the pattern
+ * parseInstallOutput uses, so a token cut off mid-line is never returned.
+ * Unlike parseInstallOutput it does not need the URL line.
+ */
+export function extractEmittedToken(stdout: string): string | null {
+  const match = stripAnsi(stdout).match(TERMINATED_TOKEN_LINE);
+  return match ? match[1] : null;
+}
+
 export interface InstallOutputParseResult {
   relayUrl: string;
   relayToken: string;
@@ -226,7 +244,7 @@ export function parseInstallOutput(
       },
     };
   }
-  const tokenMatch = clean.match(/^[ \t]*Token:\s+(\S+)/m);
+  const tokenMatch = clean.match(TOKEN_LINE);
   if (!tokenMatch) {
     return {
       ok: false,
