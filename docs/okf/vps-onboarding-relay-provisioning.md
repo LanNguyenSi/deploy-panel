@@ -3,7 +3,7 @@ type: module
 title: VPS onboarding and relay provisioning — TOFU-then-pin, SSRF-guarded, concurrency-locked
 description: probeVps captures a SHA-256 host-key fingerprint on first contact and install/re-install pin against it (mismatch = host_key_rejected); non-admin probe requests get a 5-req/60s rate limit and both probe and install apply an SSRF guard, while admins may target arbitrary hosts; persisted install metadata on Server drives re-install/update-image so they don't clobber hand-customized setups, guarded by per-server/per-actor concurrency locks.
 tags: [ssh, onboarding, relay, security, module]
-timestamp: 2026-12-08T13:48:35Z
+timestamp: 2026-12-11T15:28:13Z
 sources:
   - backend/src/services/ssh-executor.ts
   - backend/src/services/install-relay.ts
@@ -39,9 +39,11 @@ The restriction also covers registered servers and the later use of their stored
 
 `Server` persists four install-time facts (`backend/prisma/schema.prisma:14-47`): `hostKeySha256` (above), `relayMode` (the resolved `greenfield` / `existing-traefik` / `port-only` mode `install.sh` reports), `relayDir` (the VPS path holding the relay's compose file, defaulting to `/opt/agent-relay` when unset), and `relayComposeFile` (the compose filename, for operators who installed a customized prod override with `container_name: agent-relay` + Traefik labels rather than the installer default). Re-install and update-image read these back as defaults (`routes/servers.ts:1021-1046`) rather than assuming the installer default every time — an operator who manually customized `relayDir` or the compose filename would otherwise have that customization silently overwritten by a re-install or image-update call using the wrong path/file.
 
+The relay token follows its own rule. A failed re-install writes nothing to the row except the fingerprint, with one exception: with `rotateToken` the old token is already deleted on the VPS, so the new one is kept when its `Token:` line reached the output complete (`extractEmittedToken`, `backend/src/services/install-relay.ts`; `keepRotatedTokenAfterFailure` in `routes/servers.ts`). Only the token field is written, and the caller still gets the error. Exit 97 (the installer download failed, before the removal) keeps the old token. On success a changed token is stored before the relay URL check, so a refused URL or a failing last write cannot leave the panel with an outdated token.
+
 ## Per-server / per-actor concurrency locks
 
-`active-installs.ts`'s `activeInstalls` Set (a single in-memory registry, same single-instance caveat as the rate limiter) is keyed by operation-and-target strings: `reinstall:<serverId>`, `update-image:<serverId>`, `self-update:<serverId>`, plus per-actor keys. `isServerMutating` (active-installs.ts:24-30) checks only the per-server keys — re-install, update-image and relay self-update all mutate the same relay container, so an in-flight one blocks the others on the SAME server (routes/servers.ts:917-935, the "Two locks" comment), while re-installs of two DIFFERENT servers proceed in parallel. The per-actor keys additionally limit one actor to one in-flight first-install (bare actor key, routes/servers.ts:663-670) and, separately, one in-flight re-install (`reinstall-actor:<actor>` key, routes/servers.ts:928,913-918) regardless of target server — install and re-install do not share a lock.
+`active-installs.ts`'s `activeInstalls` Set (a single in-memory registry, same single-instance caveat as the rate limiter) is keyed by operation-and-target strings: `reinstall:<serverId>`, `update-image:<serverId>`, `self-update:<serverId>`, plus per-actor keys. `isServerMutating` (active-installs.ts:24-30) checks only the per-server keys — re-install, update-image and relay self-update all mutate the same relay container, so an in-flight one blocks the others on the SAME server (routes/servers.ts:917-935, the "Two locks" comment), while re-installs of two DIFFERENT servers proceed in parallel. The per-actor keys additionally limit one actor to one in-flight first-install (bare actor key, routes/servers.ts:663-670) and, separately, one in-flight re-install (`reinstall-actor:<actor>` key, routes/servers.ts:928#"reinstall-actor:", 935-940) regardless of target server — install and re-install do not share a lock.
 
 ## What breaks it
 
