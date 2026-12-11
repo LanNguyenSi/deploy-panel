@@ -437,10 +437,11 @@ describe("POST /servers/:id/install-relay (re-install)", () => {
       asJson(validBody),
     );
     await readSse(res);
-    // Find the post-install update call (the fingerprint-only update
-    // doesn't fire when hostKeySha256 was already set).
-    const updateCall = vi.mocked(prisma.server.update).mock.calls[0]?.[0];
-    expect(updateCall?.data.relayToken).toBeUndefined();
+    // The fingerprint-only update doesn't fire when hostKeySha256 was
+    // already set, so the closing update is the one call; none may carry a token.
+    const updates = vi.mocked(prisma.server.update).mock.calls;
+    expect(updates.length).toBeGreaterThan(0);
+    for (const [call] of updates) expect(call.data.relayToken).toBeUndefined();
   });
 
   it("surfaces tokenDiverged on the done event when emitted token differs without rotateToken", async () => {
@@ -498,8 +499,9 @@ describe("POST /servers/:id/install-relay (re-install)", () => {
     );
     const events = await readSse(res);
     expect(events.find((e) => e.event === "done")?.data.tokenDiverged).toBe(false);
-    const updateCall = vi.mocked(prisma.server.update).mock.calls[0]?.[0];
-    expect(updateCall?.data.relayToken).toBeUndefined();
+    const updates = vi.mocked(prisma.server.update).mock.calls;
+    expect(updates.length).toBeGreaterThan(0);
+    for (const [call] of updates) expect(call.data.relayToken).toBeUndefined();
   });
 
   it("a diverging emitted token vs a sealed stored row is written back sealed", async () => {
@@ -589,8 +591,11 @@ describe("POST /servers/:id/install-relay (re-install)", () => {
       asJson(validBody),
     );
     await readSse(res);
-    const updateCall = vi.mocked(prisma.server.update).mock.calls[0]?.[0];
-    expect(updateCall?.data.relayMode).toBeUndefined();
+    // The token write comes first and the closing update second: no call
+    // may carry the mode, and the closing update must exist.
+    const updates = vi.mocked(prisma.server.update).mock.calls;
+    expect(updates.some(([call]) => call.data.status === "online")).toBe(true);
+    for (const [call] of updates) expect(call.data).not.toHaveProperty("relayMode");
   });
 
   it("rejects expectedHostKeySha256 of wrong length on first-install schema (not this route, but adjacency)", () => {
@@ -920,6 +925,30 @@ describe("POST /servers/:id/install-relay (re-install): exit code of the install
       mServer.update.mockReset();
     }
   });
+
+  // A failing early token write on the success path is logged without the
+  // token, the client gets the database error and no `done`, and the write
+  // is not retried: one update call, no closing update.
+  it.each([{ rotate: true }, { rotate: false }])(
+    "an early token write that rejects is logged without the token and not retried (rotateToken=$rotate)",
+    async ({ rotate }) => {
+      mockSshOk({ stdout: installOkOutput("new-tok") });
+      mServer.update.mockRejectedValue(new Error("db down new-tok"));
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const events = await run(rotate ? { rotateToken: true } : {});
+        expect(errorEvents(events).map((e) => e.data.kind)).toEqual(["install_failed"]);
+        expect(events.some((e) => e.event === "done")).toBe(false);
+        expect(vi.mocked(prisma.server.update).mock.calls).toHaveLength(1);
+        const lines = logged.mock.calls.map((c) => String(c[0]));
+        expect(lines.some((l) => l.includes("could not be stored"))).toBe(true);
+        expect(JSON.stringify(logged.mock.calls)).not.toContain("new-tok");
+      } finally {
+        logged.mockRestore();
+        mServer.update.mockReset();
+      }
+    },
+  );
 
   // The token is stored before the closing update, so a failure of that
   // update (here: the database) leaves the new token in place.

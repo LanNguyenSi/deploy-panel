@@ -964,31 +964,44 @@ serversRouter.post("/:id/install-relay", async (c) => {
       }
     };
     // Writes the token field alone, never status, URL, lastSeenAt or mode.
+    // A failing write is logged here, without the token, and rethrown: the
+    // caller decides which error the client sees, and the write is never
+    // retried (tokenWriteTried).
     const writeTokenOnly = async (token: string): Promise<void> => {
       tokenWriteTried = true;
-      await prisma.server.update({
-        where: { id: server.id },
-        data: { relayToken: sealRelayToken(token) },
-      });
+      try {
+        await prisma.server.update({
+          where: { id: server.id },
+          data: { relayToken: sealRelayToken(token) },
+        });
+      } catch (err) {
+        console.error(
+          `[reinstall-relay] Server ${server.id}: the new relay token could not be stored and is lost; the panel keeps its older one (${(err as Error).name})`,
+        );
+        throw err;
+      }
     };
     // A failed re-install with token rotation: the installer may already have
     // written a new token, and the old one is deleted on the VPS, so the
     // panel keeps the new one when its `Token:` line reached stdout complete.
     // Without rotation the VPS keeps its old token and a failed install
     // stores nothing. The caller's error stays the one that is reported: a
-    // failing write is logged here (without the token) and swallowed.
+    // failing write is logged by writeTokenOnly and swallowed here.
     const keepRotatedTokenAfterFailure = async (): Promise<void> => {
       if (!input.rotateToken || tokenWriteTried) return;
       const emitted = extractEmittedToken(stdoutBuffer);
       if (emitted === null || emitted === openStoredToken()) return;
       try {
         await writeTokenOnly(emitted);
-      } catch (err) {
-        console.error(
-          `[reinstall-relay] Server ${server.id}: the rotated relay token could not be stored after a failed re-install and is lost (${(err as Error).name})`,
-        );
+      } catch {
+        // Already logged by writeTokenOnly.
       }
     };
+    // Every forwarded line gets a line break here, so extractEmittedToken's
+    // line-break check cannot reject anything in this route. A token cut off
+    // mid-line is kept out by the SSH executor instead: it forwards complete
+    // lines only and drops an unterminated last line (ssh-executor.test.ts,
+    // "a trailing remainder without newline is not a line").
     const forwardProgress = async (streamKind: "stdout" | "stderr", line: string) => {
       if (streamKind === "stdout") stdoutBuffer += line + "\n";
       else if (line.trim() !== "") lastStderrLine = line;
@@ -1093,7 +1106,8 @@ serversRouter.post("/:id/install-relay", async (c) => {
 
       // The exit code decides before the output is read: a non-zero exit is
       // a failed re-install whatever the output looks like, and it writes
-      // nothing to the row (the fingerprint above is the one exception).
+      // nothing to the row. Two exceptions: the fingerprint above, and with
+      // rotateToken the rotated token (keepRotatedTokenAfterFailure).
       if (!sshResult.finished) throw new SshTimeoutError(INSTALL_TIMEOUT_MS);
       const exitError = classifyInstallExit(sshResult.exitCode, lastStderrLine);
       if (exitError) {

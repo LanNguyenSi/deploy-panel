@@ -177,6 +177,15 @@ function runStep(dir: string, name: string, script: string, seq: string[], opts:
   return result;
 }
 
+// The runner splits output on any line break, drops leading blanks and still
+// runs the older `##[command]` form anywhere in a line. Returns every line
+// that would act as a workflow command under those rules.
+const commandLinesOf = (out: string): string[] =>
+  out.split(/\r\n|\r|\n/).filter((l) => l.trimStart().startsWith("::") || l.includes("##["));
+// The stub prints the answer through printf %b, so a backslash of the JSON
+// text is doubled to reach jq as written.
+const jsonBody = (v: unknown): string => JSON.stringify(v).replace(/\\/g, "\\\\");
+
 const PREFLIGHT_OK = '200 {"passed": true, "checks": [{"name": "disk", "passed": true, "message": "ok"}]}';
 // The deploy id is a UUID (the panel's id format); the step refuses any other shape.
 const DEPLOY_ID = "0b6f1c2e-3d4a-4e5f-8a9b-0c1d2e3f4a5b";
@@ -304,12 +313,16 @@ describe.skipIf(!hasJq)("action preflight step (retry policy)", () => {
     expect(forced.calls).toBe(1);
   });
 
-  it("a carriage return in the body cannot start a workflow command", () => {
-    const r = runStep(dir, "preflight", preflightScript, ["422 bad\\r::warning::INJECTED\\r\\n::add-mask::x\\r::stop-commands::y"]);
+  it.each([
+    { name: "carriage returns", body: "bad\\r::warning::INJECTED\\r\\n::add-mask::x\\r::stop-commands::y" },
+    { name: "a mid-line ##[ opener", body: "bad ##[error]INJECTED more" },
+    { name: "a ##[ opener split by a control character", body: "bad #\\x01#[add-mask]INJECTED" },
+    { name: "a tripled ##[ opener", body: "bad ###[error]INJECTED" },
+    { name: "an indented command line", body: "bad\\n   ::error::INJECTED" },
+  ])("a body with $name cannot start a workflow command", ({ body }) => {
+    const r = runStep(dir, "preflight", preflightScript, [`422 ${body}`]);
     expect(r.status).toBe(1);
-    const segments = r.stdout.split(/\r\n|\r|\n/);
-    const own = segments.filter((l) => l.startsWith("::"));
-    expect(own).toEqual(["::group::Preflight checks", "::error::Preflight request failed with HTTP 422", "::endgroup::"]);
+    expect(commandLinesOf(r.stdout)).toEqual(["::group::Preflight checks", "::error::Preflight request failed with HTTP 422", "::endgroup::"]);
     expect(r.stdout).toContain("INJECTED");
   });
 
@@ -321,20 +334,37 @@ describe.skipIf(!hasJq)("action preflight step (retry policy)", () => {
     { field: "message", checks: [{ name: "disk", passed: false, message: "full\r\n::add-mask::INJECTED\n::stop-commands::x" }] },
     { field: "message object", checks: [{ name: "disk", passed: true, message: { a: "x\n::error::INJECTED" } }] },
     { field: "long message", checks: [{ name: "disk", passed: true, message: "A".repeat(3000) + "END" }] },
-  ])("a check $field with line breaks cannot start a workflow command", ({ checks }) => {
-    const body = JSON.stringify({ passed: true, checks }).replace(/\\/g, "\\\\");
-    const r = runStep(dir, "preflight", preflightScript, [`200 ${body}`]);
+    { field: "name with a lone carriage return", checks: [{ name: "disk\r::error::INJECTED", passed: true, message: "ok" }] },
+    { field: "message with a lone carriage return", checks: [{ name: "disk", passed: true, message: "full\r::add-mask::INJECTED" }] },
+    { field: "name with an indented command after a break", checks: [{ name: "disk\n   ::error::INJECTED", passed: true, message: "ok" }] },
+    { field: "name with a mid-line ##[ opener", checks: [{ name: "disk ##[error]INJECTED", passed: true, message: "ok" }] },
+    { field: "message with a ##[ opener", checks: [{ name: "disk", passed: true, message: "full ###[add-mask]INJECTED" }] },
+    { field: "message with a ##[ opener split by a control character", checks: [{ name: "disk", passed: true, message: "full #\u0001#[add-mask]INJECTED" }] },
+  ])("a check $field cannot start a workflow command", ({ checks }) => {
+    const r = runStep(dir, "preflight", preflightScript, [`200 ${jsonBody({ passed: true, checks })}`]);
     expect(r.status).toBe(0);
-    const commandLines = r.stdout.split(/\r\n|\r|\n/).filter((l) => l.startsWith("::"));
-    expect(commandLines).toEqual(["::group::Preflight checks", "::endgroup::"]);
+    expect(commandLinesOf(r.stdout)).toEqual(["::group::Preflight checks", "::endgroup::"]);
     expect(r.stdout).not.toContain("END");
+  });
+
+  // A 2xx body that is no JSON object ends the step with a fixed message and
+  // a closed log group, also with force: true.
+  it.each([{ force: "false" }, { force: "true" }])("an unreadable 2xx body ends with an error and a closed group (force=$force)", ({ force }) => {
+    const r = runStep(dir, "preflight", preflightScript, ["200 not json\\n::error::INJECTED"], { force });
+    expect(r.status).toBe(1);
+    expect(r.calls).toBe(1);
+    expect(r.stdout).not.toContain("INJECTED");
+    expect(r.stdout.split(/\r\n|\r|\n/).filter((l) => l.startsWith("::"))).toEqual([
+      "::group::Preflight checks",
+      "::error::The preflight response could not be read.",
+      "::endgroup::",
+    ]);
   });
 
   it("an unreadable 2xx body is replaced by a fixed line, never echoed", () => {
     const r = runStep(dir, "preflight", preflightScript, ["200 not json\\n::error::INJECTED"]);
     expect(r.stdout).toContain("preflight response could not be read");
     expect(r.stdout).not.toContain("INJECTED");
-    expect(r.stdout.split(/\r\n|\r|\n/).filter((l) => l.startsWith("::"))).toEqual(["::group::Preflight checks"]);
   });
 
   it("response body lines never start a workflow command and a long body is cut", () => {
@@ -470,11 +500,16 @@ describe.skipIf(!hasJq)("action trigger step (retry policy for a non-idempotent 
     expect(r.sleeps).toEqual(["10", "20", "30"]);
   });
 
-  it("a carriage return in the body cannot start a workflow command", () => {
-    const r = runStep(dir, "deploy", deployScript, ["422 bad\\r::warning::INJECTED\\r\\n::add-mask::x\\r::stop-commands::y"]);
+  it.each([
+    { name: "carriage returns", body: "bad\\r::warning::INJECTED\\r\\n::add-mask::x\\r::stop-commands::y" },
+    { name: "a mid-line ##[ opener", body: "bad ##[error]INJECTED more" },
+    { name: "a ##[ opener split by a control character", body: "bad #\\x01#[add-mask]INJECTED" },
+    { name: "a tripled ##[ opener", body: "bad ###[error]INJECTED" },
+    { name: "an indented command line", body: "bad\\n   ::error::INJECTED" },
+  ])("a body with $name cannot start a workflow command", ({ body }) => {
+    const r = runStep(dir, "deploy", deployScript, [`422 ${body}`]);
     expect(r.status).toBe(1);
-    const segments = r.stdout.split(/\r\n|\r|\n/);
-    expect(segments.filter((l) => l.startsWith("::"))).toEqual(["::error::Deploy request failed with HTTP 422"]);
+    expect(commandLinesOf(r.stdout)).toEqual(["::error::Deploy request failed with HTTP 422"]);
     expect(r.stdout).toContain("INJECTED");
   });
 
@@ -483,16 +518,18 @@ describe.skipIf(!hasJq)("action trigger step (retry policy for a non-idempotent 
   // deploy may be running, without the value and without a second POST.
   const deployError = "::error::The panel accepted the deploy request but returned no valid deploy id; the deploy may be running. Check the panel before re-running.";
   it.each([
-    { name: "an id with a line break and a second output", id: `"${DEPLOY_ID}\\ndeploy_id=evil"` },
-    { name: "an id with a workflow command line", id: `"x\\n::error::INJECTED"` },
-    { name: "a path-like id", id: '"../../admin"' },
-    { name: "a non-UUID id", id: '"d9"' },
-    { name: "an id with trailing text", id: `"${DEPLOY_ID}-x"` },
-    { name: "a numeric id", id: "7" },
-    { name: "a null id", id: "null" },
-    { name: "an empty id", id: '""' },
+    { name: "an id with a line break and a second output", id: `${DEPLOY_ID}\ndeploy_id=evil` },
+    { name: "an id with text and a line break before a valid UUID", id: `evil\ndeploy_id=x\n${DEPLOY_ID}` },
+    { name: "an id with a valid UUID before text and a line break", id: `${DEPLOY_ID}\nevil` },
+    { name: "an id with a workflow command line", id: "x\n::error::INJECTED" },
+    { name: "a path-like id", id: "../../admin" },
+    { name: "a non-UUID id", id: "d9" },
+    { name: "an id with trailing text", id: `${DEPLOY_ID}-x` },
+    { name: "a numeric id", id: 7 },
+    { name: "a null id", id: null },
+    { name: "an empty id", id: "" },
   ])("$name ends the step with the fixed message and no output", ({ id }) => {
-    const r = runStep(dir, "deploy", deployScript, [`202 {"deploy": {"id": ${id}}}`, DEPLOY_OK]);
+    const r = runStep(dir, "deploy", deployScript, [`202 ${jsonBody({ deploy: { id } })}`, DEPLOY_OK]);
     expect(r.status).toBe(1);
     expect(r.calls).toBe(1);
     expect(r.outputLines).toEqual([]);

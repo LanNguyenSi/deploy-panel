@@ -185,11 +185,17 @@ function stripAnsi(s: string): string {
   return s.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 }
 
-// The token line of the installer's connection-info block. One definition
-// for the parser and for extractEmittedToken.
-const TOKEN_LINE = /^[ \t]*Token:\s+(\S+)/m;
-// Same pattern, but the token must be followed by its line break.
-const TERMINATED_TOKEN_LINE = new RegExp(`${TOKEN_LINE.source}(?=[ \\t]*\\r?\\n)`, "m");
+// The token line of the installer's connection-info block, one pattern for
+// the parser and for extractEmittedToken: the value follows the label on the
+// same line (a blank run never crosses a line break) and nothing but blanks
+// follows the token on its line, so a line like `Token: abc more` yields no
+// token in either.
+const TOKEN_LINE_START = "^[ \\t]*Token:[ \\t]+(\\S+)(?=[ \\t]*";
+// The parser also accepts a last line that ends the output without a break.
+const TOKEN_LINE = new RegExp(`${TOKEN_LINE_START}(?:\\r?\\n|(?![\\s\\S])))`, "m");
+// extractEmittedToken needs the line break, so a token cut off mid-line is
+// never returned.
+const TERMINATED_TOKEN_LINE = new RegExp(`${TOKEN_LINE_START}\\r?\\n)`, "m");
 
 /**
  * The token of a `Token:` line in installer output that may be incomplete

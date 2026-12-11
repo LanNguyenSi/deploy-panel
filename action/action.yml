@@ -63,6 +63,8 @@ runs:
         if ! [[ "$BASE" =~ ^[0-9]+$ ]]; then BASE=10; fi
         BASE=$((10#$BASE))
         MAX_ATTEMPTS=4
+        # The older workflow command opener, broken wherever panel text is printed.
+        HASH_OPEN='##['
 
         echo "::group::Preflight checks"
         BODY=$(jq -n --arg server "$SERVER" --arg app "$APP" '{server:$server, app:$app}')
@@ -73,8 +75,9 @@ runs:
         # 429 and 5xx. Any other curl failure (a TLS, certificate or URL
         # error) and any other non-2xx answer is fatal at once. The response
         # body is printed when the step gives up; it carries no secret. Each
-        # carriage return becomes a line break and every line gets a prefix,
-        # so no line of the body starts a workflow command.
+        # carriage return becomes a line break, other control characters
+        # become spaces, the older `##[` opener is broken and every line gets
+        # a prefix, so the body cannot start a workflow command.
         ATTEMPT=0
         while :; do
           ATTEMPT=$((ATTEMPT + 1))
@@ -120,8 +123,13 @@ runs:
             echo "::error::Preflight request failed with HTTP $CODE"
           fi
           if [ -n "$RESULT" ]; then
-            RESULT="${RESULT//$'\r'/$'\n'}"
+            # Control characters first (a carriage return becomes a line
+            # break, any other control character a space), then the cut, and
+            # the older `##[` opener last, so nothing after it can build a
+            # new one.
+            RESULT=$(printf '%s' "$RESULT" | tr '\r' '\n' | tr '\000-\011\013-\037\177' ' ')
             RESULT="${RESULT:0:2000}"
+            RESULT="${RESULT//$HASH_OPEN/## [}"
             echo "response body:"
             printf '%s\n' "| ${RESULT//$'\n'/$'\n'| }"
           fi
@@ -130,12 +138,18 @@ runs:
         done
 
         # Panel text is data: control characters (line breaks included) become
-        # spaces and each field is cut, so every line starts with its own
-        # symbol and none can start a workflow command. An unreadable body
-        # gets a fixed line, never the body itself.
-        echo "$RESULT" | jq -r 'def clean: tostring | gsub("[[:cntrl:]]"; " ") | .[0:200]; .checks[]? | "\(if .passed then "✅" else "❌" end) \(.name | clean): \(.message | clean)"' 2>/dev/null || echo "preflight response could not be read"
+        # spaces, the older `##[` opener is broken and each field is cut, so
+        # every line starts with its own symbol and none can start a workflow
+        # command. An unreadable body gets a fixed line, never the body itself.
+        printf '%s\n' "$RESULT" | jq -r 'def clean: tostring | gsub("[[:cntrl:]]"; " ") | gsub("##\\["; "## [") | .[0:200]; .checks[]? | "\(if .passed then "✅" else "❌" end) \(.name | clean): \(.message | clean)"' 2>/dev/null || echo "preflight response could not be read"
 
-        PASSED=$(echo "$RESULT" | jq -r '.passed // false')
+        # A 2xx body that is no JSON object ends the step with a fixed
+        # message, also with force: true, and closes the log group.
+        if ! PASSED=$(printf '%s\n' "$RESULT" | jq -r '.passed // false' 2>/dev/null); then
+          echo "::error::The preflight response could not be read."
+          echo "::endgroup::"
+          exit 1
+        fi
         if [ "$PASSED" != "true" ] && [ "$FORCE" != "true" ]; then
           echo "::error::Preflight checks failed. Use force: true to deploy anyway."
           exit 1
@@ -162,6 +176,8 @@ runs:
         if ! [[ "$BASE" =~ ^[0-9]+$ ]]; then BASE=10; fi
         BASE=$((10#$BASE))
         MAX_ATTEMPTS=4
+        # The older workflow command opener, broken wherever panel text is printed.
+        HASH_OPEN='##['
 
         # POST /api/v1/deploy is not idempotent: once the panel handled the
         # request a deploy exists, and a second request would start another.
@@ -173,8 +189,9 @@ runs:
         # sent) are fatal and say the deploy may have started; any other
         # non-2xx answer is fatal at once. The response body is printed when
         # the step gives up; it carries no secret. Each carriage return
-        # becomes a line break and every line gets a prefix, so no line of
-        # the body starts a workflow command.
+        # becomes a line break, other control characters become spaces, the
+        # older `##[` opener is broken and every line gets a prefix, so the
+        # body cannot start a workflow command.
         ATTEMPT=0
         while :; do
           ATTEMPT=$((ATTEMPT + 1))
@@ -222,8 +239,13 @@ runs:
             echo "::error::Deploy request failed with HTTP $CODE"
           fi
           if [ -n "$RESULT" ]; then
-            RESULT="${RESULT//$'\r'/$'\n'}"
+            # Control characters first (a carriage return becomes a line
+            # break, any other control character a space), then the cut, and
+            # the older `##[` opener last, so nothing after it can build a
+            # new one.
+            RESULT=$(printf '%s' "$RESULT" | tr '\r' '\n' | tr '\000-\011\013-\037\177' ' ')
             RESULT="${RESULT:0:2000}"
+            RESULT="${RESULT//$HASH_OPEN/## [}"
             echo "response body:"
             printf '%s\n' "| ${RESULT//$'\n'/$'\n'| }"
           fi
@@ -332,9 +354,10 @@ runs:
           echo "status=$STATUS" >> "$GITHUB_OUTPUT"
 
           echo "::group::Deploy result"
-          # Step names are panel text: control characters become spaces and
-          # the name is cut, so no line can start a workflow command.
-          printf '%s' "$BODY" | jq -r 'def clean: tostring | gsub("[[:cntrl:]]"; " ") | .[0:200]; .deploy.steps[]? | "\(if .status == "success" then "✅" else "❌" end) \(.name | clean) (\(.durationMs / 1000 | tostring | clean)s)"' 2>/dev/null || true
+          # Step names are panel text: control characters become spaces, the
+          # older `##[` opener is broken and the name is cut, so no line can
+          # start a workflow command.
+          printf '%s' "$BODY" | jq -r 'def clean: tostring | gsub("[[:cntrl:]]"; " ") | gsub("##\\["; "## [") | .[0:200]; .deploy.steps[]? | "\(if .status == "success" then "✅" else "❌" end) \(.name | clean) (\(.durationMs / 1000 | tostring | clean)s)"' 2>/dev/null || true
           echo "::endgroup::"
 
           if [ "$STATUS" = "success" ]; then

@@ -239,12 +239,17 @@ describe.skipIf(!hasJq)("action poll step (transient poll policy)", () => {
   it.each([
     { name: "a line break", stepName: "build\\n::error::INJECTED" },
     { name: "a carriage return", stepName: "build\\r::add-mask::INJECTED" },
+    { name: "an indented command after a break", stepName: "build\\n   ::error::INJECTED" },
+    { name: "a mid-line ##[ opener", stepName: "build ##[error]INJECTED" },
+    { name: "a ##[ opener split by a control character", stepName: "build #\\u0001#[add-mask]INJECTED" },
     { name: "an overlong name", stepName: "A".repeat(3000) + "END" },
   ])("r: a step name with $name cannot start a workflow command", ({ stepName }) => {
     const steps = `[{"name":"${stepName}","status":"success","durationMs":1500}]`;
     const r = runAction(dir, { timeout: "100", base: "0", seq: [`200 {"deploy":{"status":"success","steps":${steps}}}`] });
     expect(r.status).toBe(0);
-    expect(r.stdout.split(/\r\n|\r|\n/).filter((l) => l.startsWith("::"))).toEqual(["::group::Deploy result", "::endgroup::"]);
+    // The runner drops leading blanks and runs the older `##[` form anywhere in a line.
+    const commandLines = r.stdout.split(/\r\n|\r|\n/).filter((l) => l.trimStart().startsWith("::") || l.includes("##["));
+    expect(commandLines).toEqual(["::group::Deploy result", "::endgroup::"]);
     expect(r.stdout).not.toContain("END");
     expect(r.outputLines).toEqual(["status=success"]);
   });

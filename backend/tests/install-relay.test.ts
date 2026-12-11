@@ -521,13 +521,31 @@ describe("extractEmittedToken", () => {
     { name: "label without a value", out: "  Token:\n", token: null },
     { name: "restated block label is not matched", out: "  Relay Token: abc123\n", token: null },
     { name: "empty output", out: "", token: null },
+    { name: "empty label, a one-word line follows", out: "  Token:\nword\n", token: null },
+    { name: "blank-only label, a one-word line follows", out: "  Token: \n  word\n", token: null },
+    { name: "text after the token on its line", out: "  Token: abc more\n", token: null },
   ])("$name", ({ out, token }) => {
     expect(extractEmittedToken(out)).toBe(token);
   });
 
-  it("agrees with parseInstallOutput on a complete block", () => {
-    const out = "  URL: https://r.example\n  Token: tok-1.2_3\n";
-    const parsed = parseInstallOutput(out);
-    expect(parsed.ok && parsed.value.relayToken).toBe(extractEmittedToken(out));
+  // Both read one token line, so one output never yields two different
+  // tokens. `parsed` is null when parseInstallOutput reports an error; the
+  // parser alone accepts a last line that ends the output without a break.
+  const URL_LINE = "  URL: https://r.example\n";
+  it.each([
+    { name: "complete block", out: `${URL_LINE}  Token: tok-1.2_3\n`, parsed: "tok-1.2_3", emitted: "tok-1.2_3" },
+    { name: "text after the token", out: `${URL_LINE}  Token: abc more\n`, parsed: null, emitted: null },
+    {
+      name: "text after the token, a later line has the real one",
+      out: `${URL_LINE}  Token: (generating now)\n  Token: real\n`,
+      parsed: "real",
+      emitted: "real",
+    },
+    { name: "empty label, a one-word line follows", out: `${URL_LINE}  Token:\nword\n`, parsed: null, emitted: null },
+    { name: "last line without a line break", out: `${URL_LINE}  Token: abc1`, parsed: "abc1", emitted: null },
+  ])("agrees with parseInstallOutput: $name", ({ out, parsed, emitted }) => {
+    const result = parseInstallOutput(out);
+    expect(result.ok ? result.value.relayToken : null).toBe(parsed);
+    expect(extractEmittedToken(out)).toBe(emitted);
   });
 });
