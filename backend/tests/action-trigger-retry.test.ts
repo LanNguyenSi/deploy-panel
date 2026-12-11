@@ -135,6 +135,8 @@ function runStep(dir: string, name: string, script: string, seq: string[], opts:
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     PATH: `${stubDir}:${process.env.PATH}`,
+    // A UTF-8 locale: the steps must cope with it, as on a runner.
+    LC_ALL: "en_US.UTF-8",
     PANEL_URL: "http://127.0.0.1:1",
     API_KEY,
     SERVER: "srv",
@@ -319,11 +321,17 @@ describe.skipIf(!hasJq)("action preflight step (retry policy)", () => {
     { name: "a ##[ opener split by a control character", body: "bad #\\x01#[add-mask]INJECTED" },
     { name: "a tripled ##[ opener", body: "bad ###[error]INJECTED" },
     { name: "an indented command line", body: "bad\\n   ::error::INJECTED" },
-  ])("a body with $name cannot start a workflow command", ({ body }) => {
+    { name: "an escape sequence", body: "bad \\x1b[31mred\\x1b[0m INJECTED", shown: "| bad  [31mred [0m INJECTED" },
+    { name: "a valid multi-byte character", body: "bad \\xc3\\xa4 INJECTED", shown: "| bad \u00e4 INJECTED" },
+    { name: "invalid UTF-8 before a ##[ opener", body: "bad \\xff##[error]INJECTED" },
+  ] as Array<{ name: string; body: string; shown?: string }>)("a body with $name cannot start a workflow command", ({ body, shown }) => {
     const r = runStep(dir, "preflight", preflightScript, [`422 ${body}`]);
     expect(r.status).toBe(1);
     expect(commandLinesOf(r.stdout)).toEqual(["::group::Preflight checks", "::error::Preflight request failed with HTTP 422", "::endgroup::"]);
     expect(r.stdout).toContain("INJECTED");
+    // The printed body holds no control character but the line feed.
+    expect(r.stdout).not.toMatch(/[\x00-\x09\x0b-\x1f\x7f]/);
+    if (shown) expect(r.stdout).toContain(shown);
   });
 
   // A 2xx preflight reply is panel text too: a check name or message with a
@@ -349,8 +357,17 @@ describe.skipIf(!hasJq)("action preflight step (retry policy)", () => {
 
   // A 2xx body that is no JSON object ends the step with a fixed message and
   // a closed log group, also with force: true.
-  it.each([{ force: "false" }, { force: "true" }])("an unreadable 2xx body ends with an error and a closed group (force=$force)", ({ force }) => {
-    const r = runStep(dir, "preflight", preflightScript, ["200 not json\\n::error::INJECTED"], { force });
+  it.each([
+    { name: "text", reply: "200 not json\\n::error::INJECTED", force: "false" },
+    { name: "text", reply: "200 not json\\n::error::INJECTED", force: "true" },
+    { name: "an empty body", reply: "200", force: "false" },
+    { name: "an empty body", reply: "200", force: "true" },
+    { name: "null", reply: "200 null", force: "false" },
+    { name: "null", reply: "200 null", force: "true" },
+    { name: "an array", reply: "200 []", force: "true" },
+    { name: "two objects", reply: '200 {"passed": true} {"passed": true}', force: "true" },
+  ])("an unreadable 2xx body ($name) ends with an error and a closed group (force=$force)", ({ reply, force }) => {
+    const r = runStep(dir, "preflight", preflightScript, [reply], { force });
     expect(r.status).toBe(1);
     expect(r.calls).toBe(1);
     expect(r.stdout).not.toContain("INJECTED");
@@ -506,11 +523,17 @@ describe.skipIf(!hasJq)("action trigger step (retry policy for a non-idempotent 
     { name: "a ##[ opener split by a control character", body: "bad #\\x01#[add-mask]INJECTED" },
     { name: "a tripled ##[ opener", body: "bad ###[error]INJECTED" },
     { name: "an indented command line", body: "bad\\n   ::error::INJECTED" },
-  ])("a body with $name cannot start a workflow command", ({ body }) => {
+    { name: "an escape sequence", body: "bad \\x1b[31mred\\x1b[0m INJECTED", shown: "| bad  [31mred [0m INJECTED" },
+    { name: "a valid multi-byte character", body: "bad \\xc3\\xa4 INJECTED", shown: "| bad \u00e4 INJECTED" },
+    { name: "invalid UTF-8 before a ##[ opener", body: "bad \\xff##[error]INJECTED" },
+  ] as Array<{ name: string; body: string; shown?: string }>)("a body with $name cannot start a workflow command", ({ body, shown }) => {
     const r = runStep(dir, "deploy", deployScript, [`422 ${body}`]);
     expect(r.status).toBe(1);
     expect(commandLinesOf(r.stdout)).toEqual(["::error::Deploy request failed with HTTP 422"]);
     expect(r.stdout).toContain("INJECTED");
+    // The printed body holds no control character but the line feed.
+    expect(r.stdout).not.toMatch(/[\x00-\x09\x0b-\x1f\x7f]/);
+    if (shown) expect(r.stdout).toContain(shown);
   });
 
   // The 2xx answer can carry any id. Only a UUID reaches the output and the

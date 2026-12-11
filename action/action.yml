@@ -126,8 +126,9 @@ runs:
             # Control characters first (a carriage return becomes a line
             # break, any other control character a space), then the cut, and
             # the older `##[` opener last, so nothing after it can build a
-            # new one.
-            RESULT=$(printf '%s' "$RESULT" | tr '\r' '\n' | tr '\000-\011\013-\037\177' ' ')
+            # new one. tr runs bytewise (LC_ALL=C): in a UTF-8 locale it fails on
+            # invalid bytes, and valid multi-byte characters pass unchanged.
+            RESULT=$(printf '%s' "$RESULT" | LC_ALL=C tr '\r' '\n' | LC_ALL=C tr '\000-\011\013-\037\177' ' ')
             RESULT="${RESULT:0:2000}"
             RESULT="${RESULT//$HASH_OPEN/## [}"
             echo "response body:"
@@ -143,9 +144,10 @@ runs:
         # command. An unreadable body gets a fixed line, never the body itself.
         printf '%s\n' "$RESULT" | jq -r 'def clean: tostring | gsub("[[:cntrl:]]"; " ") | gsub("##\\["; "## [") | .[0:200]; .checks[]? | "\(if .passed then "✅" else "❌" end) \(.name | clean): \(.message | clean)"' 2>/dev/null || echo "preflight response could not be read"
 
-        # A 2xx body that is no JSON object ends the step with a fixed
-        # message, also with force: true, and closes the log group.
-        if ! PASSED=$(printf '%s\n' "$RESULT" | jq -r '.passed // false' 2>/dev/null); then
+        # Only exactly one JSON object is a readable answer; an empty body,
+        # null, an array, a scalar or several values end the step with a fixed
+        # message, also with force: true, and close the log group.
+        if ! PASSED=$(printf '%s\n' "$RESULT" | jq -rs 'if length == 1 and (.[0] | type == "object") then (.[0].passed // false) else error("unreadable") end' 2>/dev/null); then
           echo "::error::The preflight response could not be read."
           echo "::endgroup::"
           exit 1
@@ -242,8 +244,9 @@ runs:
             # Control characters first (a carriage return becomes a line
             # break, any other control character a space), then the cut, and
             # the older `##[` opener last, so nothing after it can build a
-            # new one.
-            RESULT=$(printf '%s' "$RESULT" | tr '\r' '\n' | tr '\000-\011\013-\037\177' ' ')
+            # new one. tr runs bytewise (LC_ALL=C): in a UTF-8 locale it fails on
+            # invalid bytes, and valid multi-byte characters pass unchanged.
+            RESULT=$(printf '%s' "$RESULT" | LC_ALL=C tr '\r' '\n' | LC_ALL=C tr '\000-\011\013-\037\177' ' ')
             RESULT="${RESULT:0:2000}"
             RESULT="${RESULT//$HASH_OPEN/## [}"
             echo "response body:"
