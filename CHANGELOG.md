@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The target check names a relay restart instead of reporting a missing or foreign entry. When agent-relay restarts during a deploy of the app, it records an `interrupted` entry triggered by `startup-reconcile` (no deploy id); the reason now says the relay restarted while a deploy of this app was running and recorded it as interrupted, in both the id match and the fallback correlation, only for an entry that began at or after the deploy's start. The verdict stays fail closed.
 - A re-install no longer loses the relay token when a step after the installer's output fails. A changed token is stored (sealed, token field only) as soon as the output is parsed, before the relay URL check and the closing update. With `rotateToken`, where the old token is already deleted on the VPS, the new token is also stored when the installer exits non-zero (not 97), the SSH session drops or times out, the output cap is hit, or the `URL:` line is missing, provided the `Token:` line arrived complete. Without `rotateToken`, and after exit 97, a failed re-install still stores nothing. The client still gets the error and no `done`; a failing token write is logged without the token and the original error stays. Tests: `backend/tests/reinstall-relay-route.test.ts`, `backend/tests/install-relay.test.ts`.
 
 ### Docs
