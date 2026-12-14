@@ -145,6 +145,33 @@ export const RELAY_CLOCK_TOLERANCE_MS = 10_000;
 const PANEL_RELAY_TRIGGER = "api";
 
 /**
+ * The trigger agent-relay records on the entry it writes at startup for a
+ * deploy its previous process left unfinished (status "interrupted", no
+ * deployId; history.ts recordInterrupted).
+ */
+const RELAY_STARTUP_RECONCILE_TRIGGER = "startup-reconcile";
+
+/**
+ * The relay's own note that it restarted while a deploy was running: an
+ * `interrupted` entry triggered by `startup-reconcile` whose start (createdAt
+ * minus durationMs, the marker's age) is not before this deploy's start (same
+ * clock tolerance as the deploy entry). It carries no deployId, so it cannot
+ * be tied to this deploy by id: it is only a better explanation for a missing
+ * or disqualified entry, never proof of an outcome. Undefined when none.
+ */
+function relayRestartReason(history: RelayDeployRecord[], startMs: number): string | undefined {
+  const found = history.find((record) => {
+    if (record?.status !== "interrupted" || record.triggeredBy !== RELAY_STARTUP_RECONCILE_TRIGGER) return false;
+    const duration = record.durationMs;
+    if (typeof duration !== "number" || !Number.isFinite(duration) || duration < 0) return false;
+    const entryStartMs = Date.parse(record.createdAt ?? "") - duration;
+    return Number.isFinite(entryStartMs) && entryStartMs >= startMs - RELAY_CLOCK_TOLERANCE_MS;
+  });
+  if (!found) return undefined;
+  return `the relay restarted while a deploy of this app was running and recorded it as interrupted at ${found.createdAt} (startup-reconcile), so the outcome of this deploy is unknown`;
+}
+
+/**
  * Short and full shas of the same commit match on their common prefix. A
  * minimum length keeps an empty or one-character value from matching
  * everything.
@@ -241,6 +268,8 @@ export function assessTargetReachedWithEntry(
   if (relayReportsIds && deploy.id) {
     const own = history.find((record) => record?.deployId === deploy.id);
     if (!own) {
+      const restart = relayRestartReason(history, deploy.createdAt.getTime());
+      if (restart) return { reached: false, reason: restart, noEntry: true };
       return {
         reached: false,
         reason: `the relay reports deploy ids but none of its recent entries carries this deploy's id (${deploy.id}), so this deploy left no entry`,
@@ -269,6 +298,8 @@ export function assessTargetReachedWithEntry(
   }
 
   const entry = sinceStart[0];
+  const restart = relayRestartReason([entry], startMs);
+  if (restart) return { reached: false, reason: restart };
   if (entry.triggeredBy !== PANEL_RELAY_TRIGGER) {
     return {
       reached: false,

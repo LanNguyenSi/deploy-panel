@@ -254,3 +254,52 @@ describe("the relay entry as evidence, and the noEntry flag", () => {
     expect(byTiming).not.toHaveProperty("idMatched");
   });
 });
+
+describe("an interrupted entry the relay wrote at startup (startup-reconcile)", () => {
+  const interrupted = (over: Record<string, unknown> = {}) => ({
+    status: "interrupted",
+    commitBefore: HEAD,
+    commitAfter: "",
+    createdAt: new Date(START.getTime() + 90_000).toISOString(),
+    durationMs: 80_000,
+    triggeredBy: "startup-reconcile",
+    ...over,
+  });
+  const beforeStart = { createdAt: new Date(START.getTime() - 60_000).toISOString(), durationMs: 30_000 };
+  const RESTART = /relay restarted while a deploy of this app was running and recorded it as interrupted/;
+
+  it.each([
+    ["id-capable relay, no entry with the id, interrupted entry after the start", { relayRecordsIds: true }, [interrupted()], true],
+    ["id-capable relay by history ids, interrupted entry after the start", {}, [entry({ deployId: OTHER_ID }), interrupted()], true],
+    ["fallback, single interrupted entry since the start", {}, [interrupted()], false],
+  ])("%s: names the relay restart, stays fail closed", (_name, options, history, noEntry) => {
+    const verdict = assessTargetReached(deploy, detail(history), options);
+    expect(verdict).toMatchObject({ reached: false });
+    if (!verdict.reached) expect(verdict.reason).toMatch(RESTART);
+    if (noEntry) expect(verdict).toMatchObject({ noEntry: true });
+    else expect(verdict).not.toHaveProperty("noEntry");
+    expect(verdict).not.toHaveProperty("entryFailed");
+  });
+
+  it.each([
+    ["id-capable relay, interrupted entry that began before the deploy", { relayRecordsIds: true }, [interrupted(beforeStart)], /left no entry/],
+    ["id-capable relay, interrupted entry of another trigger", { relayRecordsIds: true }, [interrupted({ triggeredBy: "api" })], /left no entry/],
+    ["id-capable relay, interrupted entry with a negative duration", { relayRecordsIds: true }, [interrupted({ durationMs: -5 })], /left no entry/],
+    ["id-capable relay, interrupted entry without a duration", { relayRecordsIds: true }, [interrupted({ durationMs: undefined })], /left no entry/],
+    ["fallback, interrupted entry of the panel's own trigger", {}, [interrupted({ triggeredBy: "api" })], /ended interrupted/],
+    ["fallback, startup-reconcile entry that is not interrupted", {}, [interrupted({ status: "success" })], /triggered by "startup-reconcile"/],
+  ])("%s: no restart reason, the existing reason stands", (_name, options, history, existing) => {
+    const verdict = assessTargetReached(deploy, detail(history), options);
+    expect(verdict.reached).toBe(false);
+    if (!verdict.reached) {
+      expect(verdict.reason).not.toMatch(RESTART);
+      expect(verdict.reason).toMatch(existing);
+    }
+  });
+
+  it("an interrupted entry that began before the deploy leaves the fallback's own reason", () => {
+    const verdict = assessTargetReached(deploy, detail([interrupted(beforeStart)]));
+    expect(verdict).toMatchObject({ reached: false, noEntry: true });
+    if (!verdict.reached) expect(verdict.reason).not.toMatch(RESTART);
+  });
+});
