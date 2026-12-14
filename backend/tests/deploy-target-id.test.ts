@@ -284,6 +284,8 @@ describe("an interrupted entry the relay wrote at startup (startup-reconcile)", 
   it.each([
     ["id-capable relay, interrupted entry that began before the deploy", { relayRecordsIds: true }, [interrupted(beforeStart)], /left no entry/],
     ["id-capable relay, interrupted entry of another trigger", { relayRecordsIds: true }, [interrupted({ triggeredBy: "api" })], /left no entry/],
+    ["id-capable relay, interrupted entry with a negative duration", { relayRecordsIds: true }, [interrupted({ durationMs: -5 })], /left no entry/],
+    ["id-capable relay, interrupted entry without a duration", { relayRecordsIds: true }, [interrupted({ durationMs: undefined })], /left no entry/],
     ["fallback, interrupted entry of the panel's own trigger", {}, [interrupted({ triggeredBy: "api" })], /ended interrupted/],
     ["fallback, startup-reconcile entry that is not interrupted", {}, [interrupted({ status: "success" })], /triggered by "startup-reconcile"/],
   ])("%s: no restart reason, the existing reason stands", (_name, options, history, existing) => {
