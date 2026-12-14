@@ -353,6 +353,42 @@ describe("PATCH /servers/:id", () => {
     );
     expect(rename.status).toBe(200);
   });
+
+  // relayToken must not be written while a mutation is in flight (it races
+  // the token write of the running operation); every other field stays
+  // patchable. Rows: each isServerMutating key x with/without relayToken,
+  // plus no mutation at all.
+  const tokenDuringMutationCases: Array<[string | null, boolean, number]> = [
+    ["reinstall:srv-a", true, 429],
+    ["reinstall:srv-a", false, 200],
+    ["update-image:srv-a", true, 429],
+    ["update-image:srv-a", false, 200],
+    ["self-update:srv-a", true, 429],
+    ["self-update:srv-a", false, 200],
+    [null, true, 200],
+    [null, false, 200],
+  ];
+
+  it.each(tokenDuringMutationCases)(
+    "mutation %s, relayToken in body: %s answers %i",
+    async (activeKey, withToken, expected) => {
+      if (activeKey) activeInstalls.add(activeKey);
+      mServer.update.mockResolvedValue(serverRow());
+      const res = await appFor(NON_ADMIN).request(
+        "/servers/srv-a",
+        send("PATCH", withToken ? { relayToken: "tok-new" } : { name: "renamed" }),
+      );
+      expect(res.status).toBe(expected);
+      if (expected === 429) {
+        const body = (await res.json()) as { error: string; message: string };
+        expect(body.error).toBe("rate_limited");
+        expect(body.message).toBe("an install or update is already in progress for this server");
+        expect(mServer.update).not.toHaveBeenCalled();
+      } else {
+        expect(mServer.update).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
 });
 
 describe("per-id SSH routes on a pre-existing row with an internal host", () => {

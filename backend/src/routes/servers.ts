@@ -182,6 +182,18 @@ serversRouter.patch("/:id", validatedJson(updateServerSchema), async (c) => {
   });
   if (denied) return denied;
 
+  // A relay token must not be written while a mutation is in flight: the
+  // re-install route stores the token the installer printed, so a token
+  // PATCHed from the panel meanwhile would race that write and the caller
+  // would store a token the relay never got. Same answer the three
+  // mutation routes give each other. Other fields stay patchable.
+  if (data.relayToken !== undefined && isServerMutating(owned.id)) {
+    return c.json(
+      { error: "rate_limited", message: "an install or update is already in progress for this server" },
+      429,
+    );
+  }
+
   // A submitted relayToken is plaintext and is stored sealed (empty stores
   // null: a sealed "" is a truthy ciphertext, so the panel would send an
   // empty bearer and report hasRelayToken true). Sealed OUTSIDE the try: a
