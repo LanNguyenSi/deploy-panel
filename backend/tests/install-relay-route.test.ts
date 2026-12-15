@@ -46,6 +46,7 @@ import { serversRouter } from "../src/routes/servers.js";
 import { executeSshCommand, SshError } from "../src/services/ssh-executor.js";
 import { activeInstalls } from "../src/services/active-installs.js";
 import { openRelayToken } from "../src/lib/relay-token.js";
+import { PROGRESS_UNSENT_MAX_BYTES } from "../src/lib/progress-relay.js";
 import { Hono } from "hono";
 
 const mServer = prisma.server as unknown as {
@@ -383,10 +384,11 @@ describe("POST /servers/install-relay (stream): exit code of the install command
 // The installer's output is forwarded to the browser as it arrives, but a
 // client that does not read must not make the panel hold every line.
 describe("POST /servers/install-relay (stream): progress and a client that falls behind", () => {
-  const PROGRESS_LIMIT_BYTES = 512 * 1024;
+  // Enough lines of this size to pass the unsent cap several times over.
+  const BIG = 1000;
   const NOTE = /^\.\.\. (\d+) output lines? left out/;
-  const buildLines = (n: number) =>
-    Array.from({ length: n }, (_, i) => `build step ${i}`.padEnd(100, "."));
+  const buildLines = (n: number, width = BIG) =>
+    Array.from({ length: n }, (_, i) => `build step ${i}`.padEnd(width, "."));
   const progressOf = (events: Array<{ event: string; data: any }>) =>
     events.filter((e) => e.event === "progress");
   const request = () =>
@@ -422,7 +424,7 @@ describe("POST /servers/install-relay (stream): progress and a client that falls
     expect(notes).toHaveLength(1);
     const sent = progress.filter((e) => !NOTE.test(e.data.line));
     expect(sent.length).toBeLessThan(lines.length / 2);
-    expect(raw.length).toBeLessThan(PROGRESS_LIMIT_BYTES);
+    expect(raw.length).toBeLessThan(PROGRESS_UNSENT_MAX_BYTES + 64 * 1024);
     // What was sent is in order from the start; sent plus left out is everything.
     expect(sent.map((e) => e.data.line)).toEqual(lines.slice(0, sent.length));
     expect(sent[0]?.data.stream).toBe("stdout");
@@ -433,7 +435,7 @@ describe("POST /servers/install-relay (stream): progress and a client that falls
   });
 
   it("a client that reads: every line arrives in order and there is no note", async () => {
-    const lines = buildLines(300);
+    const lines = buildLines(300, 100);
     vi.mocked(executeSshCommand).mockImplementation(async (opts) => {
       for (const [i, line] of [...lines, ...installOkOutput("t").split("\n")].entries()) {
         opts.onStdout?.(line);
@@ -448,6 +450,77 @@ describe("POST /servers/install-relay (stream): progress and a client that falls
     expect(events[events.length - 1]?.event).toBe("done");
   });
 
+  it("a client that reads gets every line of one big delivery, with no note", async () => {
+    // 16000 lines of 5 characters in one synchronous burst: far more events
+    // than the old 256 KiB cap held, well inside what one read can deliver.
+    const lines = Array.from({ length: 16000 }, (_, i) => String(10000 + i).slice(0, 5));
+    vi.mocked(executeSshCommand).mockImplementation(async (opts) => {
+      for (const line of [...lines, ...installOkOutput("t").split("\n")]) opts.onStdout?.(line);
+      return { exitCode: 0, finished: true };
+    });
+    const events = await readSse(await request());
+    const sent = progressOf(events).map((e) => e.data.line);
+    expect(sent.slice(0, lines.length)).toEqual(lines);
+    expect(sent.some((l) => NOTE.test(l))).toBe(false);
+    expect(events[events.length - 1]?.event).toBe("done");
+  });
+
+  it("one line larger than the cap reaches a client that reads", async () => {
+    const huge = "x".repeat(PROGRESS_UNSENT_MAX_BYTES + 1024 * 1024);
+    vi.mocked(executeSshCommand).mockImplementation(async (opts) => {
+      opts.onStdout?.(huge);
+      for (const line of installOkOutput("t").split("\n")) opts.onStdout?.(line);
+      return { exitCode: 0, finished: true };
+    });
+    const events = await readSse(await request());
+    expect(progressOf(events)[0]?.data.line).toBe(huge);
+    expect(events[events.length - 1]?.event).toBe("done");
+  });
+
+  it("a client that stalls, catches up and gets more: the note sits between the two groups with the right count", async () => {
+    const first = buildLines(5000);
+    const second = buildLines(10, 50).map((l) => `later ${l}`);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let firstGroupDone!: () => void;
+    const firstGroup = new Promise<void>((r) => (firstGroupDone = r));
+    vi.mocked(executeSshCommand).mockImplementation(async (opts) => {
+      for (const line of first) opts.onStdout?.(line);
+      firstGroupDone();
+      await gate;
+      for (const line of [...second, ...installOkOutput("t").split("\n")]) opts.onStdout?.(line);
+      return { exitCode: 0, finished: true };
+    });
+    const res = await request();
+    await firstGroup;
+    // Read until the note for the first group has arrived, then let the
+    // installer go on.
+    const reader = res.body!.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    while (!/left out[^]*\n\n/.test(text)) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      text += decoder.decode(value, { stream: true });
+    }
+    release();
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      text += decoder.decode(value, { stream: true });
+    }
+    const events = await readSse(new Response(text));
+    const lineOf = (e: { data: any }) => e.data.line as string;
+    const noteAt = events.findIndex((e) => e.event === "progress" && NOTE.test(lineOf(e)));
+    const before = events.slice(0, noteAt).map(lineOf);
+    expect(before).toEqual(first.slice(0, before.length));
+    expect(Number(NOTE.exec(lineOf(events[noteAt]!))![1])).toBe(first.length - before.length);
+    const after = events.slice(noteAt + 1).filter((e) => e.event === "progress").map(lineOf);
+    expect(after.slice(0, second.length)).toEqual(second);
+    expect(events[events.length - 1]?.event).toBe("done");
+    expect(events.filter((e) => NOTE.test(e.data.line ?? ""))).toHaveLength(1);
+  });
+
   it("a stalled client still gets the error event after the note when the install fails", async () => {
     vi.mocked(executeSshCommand).mockImplementation(async (opts) => {
       for (const line of buildLines(5000)) opts.onStderr?.(line);
@@ -459,7 +532,7 @@ describe("POST /servers/install-relay (stream): progress and a client that falls
     const last = events[events.length - 1]!;
     expect(last.event).toBe("error");
     expect(last.data.kind).toBe("installer_failed");
-    expect(last.data.message).toContain(buildLines(5000)[4999]);
+    expect(last.data.message).toContain("build step 4999");
     expect(progressOf(events).some((e) => NOTE.test(e.data.line))).toBe(true);
     expect(activeInstalls.size).toBe(0);
   });

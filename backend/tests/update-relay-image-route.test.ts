@@ -385,7 +385,7 @@ describe("POST /servers/:id/update-relay-image", () => {
     mServer.findUnique.mockResolvedValue(serverFixture());
     vi.mocked(executeSshCommand).mockImplementation(async (opts) => {
       if (opts.command.includes("grep -qE")) return { exitCode: 1, finished: true };
-      for (let i = 0; i < 5000; i++) opts.onStdout?.(`relay Pulling ${i}`.padEnd(100, "."));
+      for (let i = 0; i < 5000; i++) opts.onStdout?.(`relay Pulling ${i}`.padEnd(1000, "."));
       return { exitCode: 0, finished: true };
     });
     const res = await appFor({ userId: null, isAdmin: true }).request(

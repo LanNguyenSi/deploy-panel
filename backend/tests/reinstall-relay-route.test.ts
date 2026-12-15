@@ -1293,7 +1293,7 @@ describe("POST /servers/:id/install-relay with a refused installer relay URL", (
   it("a stalled client: the rotated token is stored while it has read nothing, the note and done follow", async () => {
     mServer.findUnique.mockResolvedValue({ ...row(sealRelayToken("old-tok")), userId: null });
     vi.mocked(executeSshCommand).mockImplementation(async (opts) => {
-      for (let i = 0; i < 5000; i++) opts.onStdout?.(`pull layer ${i}`.padEnd(100, "."));
+      for (let i = 0; i < 5000; i++) opts.onStdout?.(`pull layer ${i}`.padEnd(1000, "."));
       for (const line of output(PUBLIC_URL, "stalled-rotated-tok").split("\n")) opts.onStdout?.(line);
       return { exitCode: 0, finished: true };
     });

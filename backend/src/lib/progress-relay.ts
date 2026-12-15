@@ -15,8 +15,19 @@
  * progress event that was sent (writes on one stream keep their order).
  */
 
-/** Cap on the bytes of progress events that are written but not yet taken by the client. */
-export const PROGRESS_UNSENT_MAX_BYTES = 256 * 1024;
+/**
+ * Cap on the bytes of progress events that are written but not yet taken by
+ * the client. A client that reads must lose nothing, so the cap has to hold
+ * everything the SSH executor can hand over synchronously: one socket read is
+ * at most 64 KiB of output (stdout and stderr together, empty lines included),
+ * and the executor forwards at most 20000 lines per call. With n lines and c
+ * content bytes (n + c <= 64 KiB), the events take n * 61 bytes of JSON and
+ * framing plus up to 6 * c for worst-case `\u00XX` escaping: at most
+ * 55 * 20000 + 6 * 64 KiB, about 1.5 MB, so 2 MiB. A client that does not read
+ * holds up to this much per call, and a read that delivers more than the
+ * executor's limits allow would lose lines, not memory.
+ */
+export const PROGRESS_UNSENT_MAX_BYTES = 2 * 1024 * 1024;
 
 /** Framing the SSE encoding adds around one event's data, counted per event. */
 const EVENT_OVERHEAD_BYTES = 32;
@@ -66,8 +77,10 @@ export function createProgressRelay(sink: ProgressSink): ProgressRelay {
       const data = JSON.stringify({ stream: streamKind, line });
       const size = Buffer.byteLength(data) + EVENT_OVERHEAD_BYTES;
       // An empty queue always takes a line, so a single long line is not lost
-      // by a client that reads.
-      if (unsentBytes > 0 && unsentBytes + size > PROGRESS_UNSENT_MAX_BYTES) {
+      // by a client that reads. Once a line was left out, later lines are left
+      // out too until the client has caught up: what was sent stays a prefix,
+      // and the note then marks the gap.
+      if (leftOut > 0 || (unsentBytes > 0 && unsentBytes + size > PROGRESS_UNSENT_MAX_BYTES)) {
         leftOut++;
         return;
       }
