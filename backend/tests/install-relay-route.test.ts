@@ -29,6 +29,12 @@ vi.mock("../src/services/ssh-executor.js", async () => {
   return { ...actual, executeSshCommand: vi.fn() };
 });
 
+vi.mock("hono/streaming", async (importActual) =>
+  (await import("./helpers/sse-writes.js")).trackSseWrites(
+    await importActual<typeof import("hono/streaming")>(),
+  ),
+);
+
 vi.mock("../src/config/index.js", () => ({
   config: {
     NODE_ENV: "test",
@@ -46,6 +52,7 @@ import { serversRouter } from "../src/routes/servers.js";
 import { executeSshCommand, SshError } from "../src/services/ssh-executor.js";
 import { activeInstalls } from "../src/services/active-installs.js";
 import { openRelayToken } from "../src/lib/relay-token.js";
+import { sseWrites } from "./helpers/sse-writes.js";
 import { Hono } from "hono";
 
 const mServer = prisma.server as unknown as {
@@ -377,5 +384,110 @@ describe("POST /servers/install-relay (stream): exit code of the install command
     const events = await run();
     expect(errorEvents(events).map((e) => e.data.kind)).toEqual(["url_not_found"]);
     expect(mServer.create).not.toHaveBeenCalled();
+  });
+});
+
+// The installer's output is forwarded to the browser as it arrives, one write
+// at a time, so a client that does not read holds one pending write and the
+// queued raw lines, not one pending write per line.
+describe("POST /servers/install-relay (stream): progress and a client that does not read", () => {
+  const buildLines = (n: number, width: number) =>
+    Array.from({ length: n }, (_, i) => `build step ${i}`.padEnd(width, "."));
+  const progressLines = (events: Array<{ event: string; data: any }>) =>
+    events.filter((e) => e.event === "progress").map((e) => e.data.line as string);
+  const request = () =>
+    appFor({ userId: null, isAdmin: true }).request("/servers/install-relay", asJson(validBody));
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    sseWrites.reset();
+    mServer.findUnique.mockResolvedValue(null);
+    mServer.create.mockResolvedValue({
+      id: "srv-new",
+      name: "vps-1",
+      host: "1.2.3.4",
+      relayUrl: "https://relay.example.com",
+    });
+  });
+
+  it("a client that reads gets every line of a 2 MB delivery in one tick, in order, then done", async () => {
+    const lines = buildLines(20000, 100);
+    const tail = installOkOutput("t").split("\n");
+    vi.mocked(executeSshCommand).mockImplementation(async (opts) => {
+      for (const line of [...lines, ...tail]) opts.onStdout?.(line);
+      return { exitCode: 0, finished: true };
+    });
+    const events = await readSse(await request());
+    expect(progressLines(events)).toEqual([...lines, ...tail]);
+    expect(events[events.length - 1]?.event).toBe("done");
+  });
+
+  it("progress events keep the stream each line came from, interleaved in the order sent", async () => {
+    const tail = installOkOutput("t").split("\n");
+    const sent: Array<{ stream: "stdout" | "stderr"; line: string }> = [
+      { stream: "stdout", line: "out 1" },
+      { stream: "stderr", line: "err 1" },
+      { stream: "stderr", line: "err 2" },
+      { stream: "stdout", line: "out 2" },
+      ...tail.map((line) => ({ stream: "stdout" as const, line })),
+    ];
+    vi.mocked(executeSshCommand).mockImplementation(async (opts) => {
+      for (const { stream, line } of sent) (stream === "stdout" ? opts.onStdout : opts.onStderr)?.(line);
+      return { exitCode: 0, finished: true };
+    });
+    const events = await readSse(await request());
+    expect(events.filter((e) => e.event === "progress").map((e) => e.data)).toEqual(sent);
+  });
+
+  it("a stalled client: one pending write however many lines, the token is stored meanwhile, then every line and the final event", async () => {
+    const lines = buildLines(5000, 1000);
+    const tail = installOkOutput("stalled-tok").split("\n");
+    vi.mocked(executeSshCommand).mockImplementation(async (opts) => {
+      for (const line of [...lines, ...tail]) opts.onStdout?.(line);
+      return { exitCode: 0, finished: true };
+    });
+    const res = await request();
+    // The client has not read a byte; the route still finishes its own work.
+    await vi.waitFor(() => expect(mServer.create).toHaveBeenCalledTimes(1));
+    expect(openRelayToken(mServer.create.mock.calls[0]?.[0].data.relayToken)).toBe("stalled-tok");
+    expect(sseWrites.maxPending).toBe(1);
+    expect(sseWrites.pending).toBe(1);
+
+    const events = await readSse(res);
+    expect(progressLines(events)).toEqual([...lines, ...tail]);
+    expect(events[events.length - 1]?.event).toBe("done");
+    expect(sseWrites.maxPending).toBe(1);
+  });
+
+  it("a stalled client still gets the error event after all progress when the install fails", async () => {
+    const lines = buildLines(3000, 1000);
+    vi.mocked(executeSshCommand).mockImplementation(async (opts) => {
+      for (const line of lines) opts.onStderr?.(line);
+      return { exitCode: 1, finished: true };
+    });
+    const res = await request();
+    await vi.waitFor(() => expect(vi.mocked(prisma.auditLog.create)).toHaveBeenCalled());
+    const events = await readSse(res);
+    expect(progressLines(events)).toEqual(lines);
+    const last = events[events.length - 1]!;
+    expect(last.event).toBe("error");
+    expect(last.data.kind).toBe("installer_failed");
+    expect(last.data.message).toContain("build step 2999");
+    expect(activeInstalls.size).toBe(0);
+  });
+
+  it("a client that disconnects while stalled: the install ends, the lock is released and the queue is let go", async () => {
+    const lines = buildLines(5000, 1000);
+    vi.mocked(executeSshCommand).mockImplementation(async (opts) => {
+      for (const line of [...lines, ...installOkOutput("gone-tok").split("\n")]) opts.onStdout?.(line);
+      return { exitCode: 0, finished: true };
+    });
+    const res = await request();
+    await vi.waitFor(() => expect(mServer.create).toHaveBeenCalledTimes(1));
+    await res.body!.cancel();
+    await vi.waitFor(() => expect(activeInstalls.size).toBe(0));
+    // The row was stored, and the writer stopped instead of walking the queue.
+    expect(openRelayToken(mServer.create.mock.calls[0]?.[0].data.relayToken)).toBe("gone-tok");
+    expect(sseWrites.started).toBeLessThan(lines.length / 10);
   });
 });

@@ -12,6 +12,12 @@ vi.mock("../src/lib/prisma.js", () => ({
   },
 }));
 
+vi.mock("hono/streaming", async (importActual) =>
+  (await import("./helpers/sse-writes.js")).trackSseWrites(
+    await importActual<typeof import("hono/streaming")>(),
+  ),
+);
+
 vi.mock("../src/config/index.js", () => ({
   config: {
     NODE_ENV: "test",
@@ -38,6 +44,7 @@ import { prisma } from "../src/lib/prisma.js";
 import { serversRouter, buildComposeInspectCommand } from "../src/routes/servers.js";
 import { executeSshCommand, SshError } from "../src/services/ssh-executor.js";
 import { sealRelayToken } from "../src/lib/relay-token.js";
+import { sseWrites } from "./helpers/sse-writes.js";
 import { activeInstalls } from "../src/services/active-installs.js";
 import { Hono } from "hono";
 import { execSync } from "node:child_process";
@@ -379,6 +386,27 @@ describe("POST /servers/:id/update-relay-image", () => {
       expectFailed(await runAndRead());
       expect(dockerCall()).toBeUndefined();
     });
+  });
+
+  it("a stalled client: one pending write, then every line in order and the done event last", async () => {
+    sseWrites.reset();
+    mServer.findUnique.mockResolvedValue(serverFixture());
+    const lines = Array.from({ length: 3000 }, (_, i) => `relay Pulling ${i}`.padEnd(1000, "."));
+    vi.mocked(executeSshCommand).mockImplementation(async (opts) => {
+      if (opts.command.includes("grep -qE")) return { exitCode: 1, finished: true };
+      for (const line of lines) opts.onStdout?.(line);
+      return { exitCode: 0, finished: true };
+    });
+    const res = await appFor({ userId: null, isAdmin: true }).request(
+      "/servers/srv-a/update-relay-image",
+      asJson(validBody),
+    );
+    await vi.waitFor(() => expect(vi.mocked(prisma.auditLog.create)).toHaveBeenCalled());
+    expect(sseWrites.maxPending).toBe(1);
+    const events = await readSse(res);
+    expect(events.filter((e) => e.event === "progress").map((e) => e.data.line)).toEqual(lines);
+    expect(events[events.length - 1]?.event).toBe("done");
+    expect(sseWrites.maxPending).toBe(1);
   });
 
   it("does not touch relayMode / relayToken / relayUrl on success (non-install semantics)", async () => {

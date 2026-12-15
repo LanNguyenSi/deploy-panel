@@ -25,6 +25,12 @@ vi.mock("../src/services/ssh-executor.js", async () => {
   };
 });
 
+vi.mock("hono/streaming", async (importActual) =>
+  (await import("./helpers/sse-writes.js")).trackSseWrites(
+    await importActual<typeof import("hono/streaming")>(),
+  ),
+);
+
 vi.mock("../src/config/index.js", () => ({
   config: {
     NODE_ENV: "test",
@@ -44,6 +50,7 @@ import { serversRouter } from "../src/routes/servers.js";
 import { executeSshCommand, SshError } from "../src/services/ssh-executor.js";
 import { activeInstalls } from "../src/services/active-installs.js";
 import { isRelayTokenCiphertext, openRelayToken, sealRelayToken } from "../src/lib/relay-token.js";
+import { sseWrites } from "./helpers/sse-writes.js";
 import { Hono } from "hono";
 
 const installOkOutput = (token: string) =>
@@ -1286,5 +1293,33 @@ describe("POST /servers/:id/install-relay with a refused installer relay URL", (
     expect(writes[1].status).toBe("online");
     expect(writes[1]).not.toHaveProperty("relayToken");
     expect(audits()[0]?.[0]).toBe("server.reinstall-relay.success");
+  });
+
+  // The token is stored before the closing events, so a client that reads
+  // late cannot change what is stored or the order of the writes.
+  it("a stalled client: one pending write, the rotated token is stored while it has read nothing, then every line and done", async () => {
+    sseWrites.reset();
+    mServer.findUnique.mockResolvedValue({ ...row(sealRelayToken("old-tok")), userId: null });
+    const lines = Array.from({ length: 3000 }, (_, i) => `pull layer ${i}`.padEnd(1000, "."));
+    const tail = output(PUBLIC_URL, "stalled-rotated-tok").split("\n");
+    vi.mocked(executeSshCommand).mockImplementation(async (opts) => {
+      for (const line of [...lines, ...tail]) opts.onStdout?.(line);
+      return { exitCode: 0, finished: true };
+    });
+    const res = await appFor({ userId: null, isAdmin: true }).request(
+      "/servers/srv-a/install-relay",
+      asJson({ ...validBody, rotateToken: true }),
+    );
+    await vi.waitFor(() => expect(vi.mocked(prisma.server.update)).toHaveBeenCalled());
+    const first = vi.mocked(prisma.server.update).mock.calls[0]?.[0].data as Record<string, unknown>;
+    expect(Object.keys(first)).toEqual(["relayToken"]);
+    expect(openRelayToken(first.relayToken as string)).toBe("stalled-rotated-tok");
+    expect(sseWrites.maxPending).toBe(1);
+
+    const events = await readSse(res);
+    expect(events.filter((e) => e.event === "progress").map((e) => e.data.line)).toEqual([...lines, ...tail]);
+    expect(events[events.length - 1]?.event).toBe("done");
+    expect(events[events.length - 1]?.data.tokenRotated).toBe(true);
+    expect(sseWrites.maxPending).toBe(1);
   });
 });
