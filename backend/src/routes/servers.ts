@@ -36,6 +36,7 @@ import {
 import { denyPrivateServerTargets } from "../lib/target-guard.js";
 import { relayFetch } from "../lib/relay-fetch.js";
 import { readRelayJson } from "../lib/relay-body.js";
+import { createProgressRelay } from "../lib/progress-relay.js";
 import { connectGuardRequired, connectGuardRequiredForActor } from "../lib/connect-guard.js";
 import { openRelayToken, sealRelayToken } from "../lib/relay-token.js";
 import {
@@ -683,6 +684,7 @@ serversRouter.post("/install-relay", async (c) => {
 
   const startTime = Date.now();
   return streamSSE(c, async (stream) => {
+    const outputRelay = createProgressRelay(stream);
     // Collect the full stdout so we can parse URL + Token from it
     // after the command finishes. Stderr is streamed to the client
     // for diagnostics but not scanned for success markers.
@@ -690,13 +692,10 @@ serversRouter.post("/install-relay", async (c) => {
     // Last non-empty stderr line: when the installer download fails, this is
     // curl's own message and goes into the error event.
     let lastStderrLine = "";
-    const forwardProgress = async (streamKind: "stdout" | "stderr", line: string) => {
+    const forwardProgress = (streamKind: "stdout" | "stderr", line: string) => {
       if (streamKind === "stdout") stdoutBuffer += line + "\n";
       else if (line.trim() !== "") lastStderrLine = line;
-      await stream.writeSSE({
-        event: "progress",
-        data: JSON.stringify({ stream: streamKind, line }),
-      });
+      outputRelay.progress(streamKind, line);
     };
 
     try {
@@ -725,10 +724,10 @@ serversRouter.post("/install-relay", async (c) => {
             },
         command,
         onStdout: (line) => {
-          void forwardProgress("stdout", line);
+          forwardProgress("stdout", line);
         },
         onStderr: (line) => {
-          void forwardProgress("stderr", line);
+          forwardProgress("stderr", line);
         },
         acceptAnyHostKey: true,
         // Pin the host-key fingerprint the wizard captured during the
@@ -754,7 +753,7 @@ serversRouter.post("/install-relay", async (c) => {
           getActor(c),
           getActorUserId(c),
         );
-        await stream.writeSSE({
+        await outputRelay.writeFinal({
           event: "error",
           data: JSON.stringify({ kind: exitError.kind, message: exitError.message }),
         });
@@ -770,7 +769,7 @@ serversRouter.post("/install-relay", async (c) => {
           getActor(c),
           getActorUserId(c),
         );
-        await stream.writeSSE({
+        await outputRelay.writeFinal({
           event: "error",
           data: JSON.stringify({
             kind: parsedOutput.error.kind,
@@ -791,7 +790,7 @@ serversRouter.post("/install-relay", async (c) => {
         const unusable = relayCheck.reason === "unparsable";
         const kind = unusable ? "relay_url_invalid" : "private_host";
         await audit("server.install-relay.failed", input.host, kind, getActor(c), getActorUserId(c));
-        await stream.writeSSE({
+        await outputRelay.writeFinal({
           event: "error",
           data: JSON.stringify({ kind, message: installerRelayUrlMessage(unusable) }),
         });
@@ -829,7 +828,7 @@ serversRouter.post("/install-relay", async (c) => {
         getActor(c),
         getActorUserId(c),
       );
-      await stream.writeSSE({
+      await outputRelay.writeFinal({
         event: "done",
         data: JSON.stringify({
           serverId: server.id,
@@ -862,7 +861,7 @@ serversRouter.post("/install-relay", async (c) => {
         getActor(c),
         getActorUserId(c),
       );
-      await stream.writeSSE({
+      await outputRelay.writeFinal({
         event: "error",
         data: JSON.stringify({ kind, message }),
       });
@@ -955,6 +954,7 @@ serversRouter.post("/:id/install-relay", async (c) => {
 
   const startTime = Date.now();
   return streamSSE(c, async (stream) => {
+    const outputRelay = createProgressRelay(stream);
     let stdoutBuffer = "";
     // Last non-empty stderr line: when the installer download fails, this is
     // curl's own message and goes into the error event.
@@ -1014,13 +1014,10 @@ serversRouter.post("/:id/install-relay", async (c) => {
     // mid-line is kept out by the SSH executor instead: it forwards complete
     // lines only and drops an unterminated last line (ssh-executor.test.ts,
     // "a trailing remainder without newline is not a line").
-    const forwardProgress = async (streamKind: "stdout" | "stderr", line: string) => {
+    const forwardProgress = (streamKind: "stdout" | "stderr", line: string) => {
       if (streamKind === "stdout") stdoutBuffer += line + "\n";
       else if (line.trim() !== "") lastStderrLine = line;
-      await stream.writeSSE({
-        event: "progress",
-        data: JSON.stringify({ stream: streamKind, line }),
-      });
+      outputRelay.progress(streamKind, line);
     };
 
     try {
@@ -1082,10 +1079,10 @@ serversRouter.post("/:id/install-relay", async (c) => {
             },
         command,
         onStdout: (line) => {
-          void forwardProgress("stdout", line);
+          forwardProgress("stdout", line);
         },
         onStderr: (line) => {
-          void forwardProgress("stderr", line);
+          forwardProgress("stderr", line);
         },
         acceptAnyHostKey: true,
         onHostKey: (fp) => {
@@ -1133,7 +1130,7 @@ serversRouter.post("/:id/install-relay", async (c) => {
           getActor(c),
           getActorUserId(c),
         );
-        await stream.writeSSE({
+        await outputRelay.writeFinal({
           event: "error",
           data: JSON.stringify({ kind: exitError.kind, message: exitError.message }),
         });
@@ -1150,7 +1147,7 @@ serversRouter.post("/:id/install-relay", async (c) => {
           getActor(c),
           getActorUserId(c),
         );
-        await stream.writeSSE({
+        await outputRelay.writeFinal({
           event: "error",
           data: JSON.stringify({
             kind: parsedOutput.error.kind,
@@ -1221,7 +1218,7 @@ serversRouter.post("/:id/install-relay", async (c) => {
           getActor(c),
           getActorUserId(c),
         );
-        await stream.writeSSE({
+        await outputRelay.writeFinal({
           event: "error",
           data: JSON.stringify({ kind, message: installerRelayUrlMessage(unusable) }),
         });
@@ -1296,7 +1293,7 @@ serversRouter.post("/:id/install-relay", async (c) => {
         getActor(c),
         getActorUserId(c),
       );
-      await stream.writeSSE({
+      await outputRelay.writeFinal({
         event: "done",
         data: JSON.stringify({
           serverId: server.id,
@@ -1331,7 +1328,7 @@ serversRouter.post("/:id/install-relay", async (c) => {
         getActor(c),
         getActorUserId(c),
       );
-      await stream.writeSSE({
+      await outputRelay.writeFinal({
         event: "error",
         data: JSON.stringify({ kind, message }),
       });
@@ -1473,13 +1470,11 @@ serversRouter.post("/:id/update-relay-image", async (c) => {
 
   const startTime = Date.now();
   return streamSSE(c, async (stream) => {
+    const outputRelay = createProgressRelay(stream);
     let stdoutBuffer = "";
-    const forwardProgress = async (streamKind: "stdout" | "stderr", line: string) => {
+    const forwardProgress = (streamKind: "stdout" | "stderr", line: string) => {
       if (streamKind === "stdout") stdoutBuffer += line + "\n";
-      await stream.writeSSE({
-        event: "progress",
-        data: JSON.stringify({ stream: streamKind, line }),
-      });
+      outputRelay.progress(streamKind, line);
     };
 
     try {
@@ -1582,7 +1577,7 @@ serversRouter.post("/:id/update-relay-image", async (c) => {
           getActor(c),
           getActorUserId(c),
         );
-        await stream.writeSSE({
+        await outputRelay.writeFinal({
           event: "error",
           data: JSON.stringify({ kind, message }),
         });
@@ -1603,10 +1598,10 @@ serversRouter.post("/:id/update-relay-image", async (c) => {
             },
         command,
         onStdout: (line) => {
-          void forwardProgress("stdout", line);
+          forwardProgress("stdout", line);
         },
         onStderr: (line) => {
-          void forwardProgress("stderr", line);
+          forwardProgress("stderr", line);
         },
         acceptAnyHostKey: true,
         onHostKey: (fp) => {
@@ -1643,7 +1638,7 @@ serversRouter.post("/:id/update-relay-image", async (c) => {
           getActor(c),
           getActorUserId(c),
         );
-        await stream.writeSSE({
+        await outputRelay.writeFinal({
           event: "error",
           data: JSON.stringify({ kind, message }),
         });
@@ -1719,7 +1714,7 @@ serversRouter.post("/:id/update-relay-image", async (c) => {
         getActor(c),
         getActorUserId(c),
       );
-      await stream.writeSSE({
+      await outputRelay.writeFinal({
         event: "done",
         data: JSON.stringify({
           serverId: server.id,
@@ -1747,7 +1742,7 @@ serversRouter.post("/:id/update-relay-image", async (c) => {
         getActor(c),
         getActorUserId(c),
       );
-      await stream.writeSSE({
+      await outputRelay.writeFinal({
         event: "error",
         data: JSON.stringify({ kind, message }),
       });

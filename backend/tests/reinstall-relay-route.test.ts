@@ -1287,4 +1287,31 @@ describe("POST /servers/:id/install-relay with a refused installer relay URL", (
     expect(writes[1]).not.toHaveProperty("relayToken");
     expect(audits()[0]?.[0]).toBe("server.reinstall-relay.success");
   });
+
+  // The token is stored before the closing events, so a client that reads
+  // late cannot change what is stored or the order of the writes.
+  it("a stalled client: the rotated token is stored while it has read nothing, the note and done follow", async () => {
+    mServer.findUnique.mockResolvedValue({ ...row(sealRelayToken("old-tok")), userId: null });
+    vi.mocked(executeSshCommand).mockImplementation(async (opts) => {
+      for (let i = 0; i < 5000; i++) opts.onStdout?.(`pull layer ${i}`.padEnd(100, "."));
+      for (const line of output(PUBLIC_URL, "stalled-rotated-tok").split("\n")) opts.onStdout?.(line);
+      return { exitCode: 0, finished: true };
+    });
+    const res = await appFor({ userId: null, isAdmin: true }).request(
+      "/servers/srv-a/install-relay",
+      asJson({ ...validBody, rotateToken: true }),
+    );
+    await vi.waitFor(() => expect(vi.mocked(prisma.server.update)).toHaveBeenCalled());
+    const first = vi.mocked(prisma.server.update).mock.calls[0]?.[0].data as Record<string, unknown>;
+    expect(Object.keys(first)).toEqual(["relayToken"]);
+    expect(openRelayToken(first.relayToken as string)).toBe("stalled-rotated-tok");
+
+    const events = await readSse(res);
+    const progress = events.filter((e) => e.event === "progress");
+    const noteAt = events.findIndex((e) => /left out/.test(e.data.line ?? ""));
+    expect(noteAt).toBeGreaterThan(-1);
+    expect(progress.length).toBeLessThan(2500);
+    expect(events[events.length - 1]?.event).toBe("done");
+    expect(events[events.length - 1]?.data.tokenRotated).toBe(true);
+  });
 });

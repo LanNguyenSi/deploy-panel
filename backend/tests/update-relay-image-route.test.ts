@@ -381,6 +381,28 @@ describe("POST /servers/:id/update-relay-image", () => {
     });
   });
 
+  it("a stalled client: progress is bounded and the done event still follows the note", async () => {
+    mServer.findUnique.mockResolvedValue(serverFixture());
+    vi.mocked(executeSshCommand).mockImplementation(async (opts) => {
+      if (opts.command.includes("grep -qE")) return { exitCode: 1, finished: true };
+      for (let i = 0; i < 5000; i++) opts.onStdout?.(`relay Pulling ${i}`.padEnd(100, "."));
+      return { exitCode: 0, finished: true };
+    });
+    const res = await appFor({ userId: null, isAdmin: true }).request(
+      "/servers/srv-a/update-relay-image",
+      asJson(validBody),
+    );
+    await vi.waitFor(() => expect(vi.mocked(prisma.auditLog.create)).toHaveBeenCalled());
+    const events = await readSse(res);
+    const progress = events.filter((e) => e.event === "progress");
+    expect(progress.length).toBeLessThan(2500);
+    const note = progress[progress.length - 1]!;
+    expect(note.data.line).toMatch(/^\.\.\. \d+ output lines left out/);
+    const counted = Number(/^\.\.\. (\d+)/.exec(note.data.line)![1]);
+    expect(progress.length - 1 + counted).toBe(5000);
+    expect(events[events.length - 1]?.event).toBe("done");
+  });
+
   it("does not touch relayMode / relayToken / relayUrl on success (non-install semantics)", async () => {
     mServer.findUnique.mockResolvedValue(serverFixture());
     const res = await appFor({ userId: null, isAdmin: true }).request(
