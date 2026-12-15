@@ -6,6 +6,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // fetch signal aborts, even after the relay closed the stream. The idle timer
 // must therefore not run while the panel handles a `done` event (the post-deploy
 // health check can take far longer than the idle window).
+//
+// The network is real, the timers are not: setTimeout and clearTimeout are
+// faked, so the idle and first-byte windows only elapse when the test advances
+// the clock, never because the machine was slow. The test waits for the
+// finalizing step to start (the health check) and only then lets several idle
+// windows pass.
 
 vi.mock("../src/lib/prisma.js", () => ({
   prisma: {
@@ -41,11 +47,15 @@ const mVerify = verifyDeployHealth as unknown as ReturnType<typeof vi.fn>;
 const IDLE_MS = 150;
 const HEALTH_CHECK_MS = 600; // several idle windows
 
+// Captured before the clock is faked: waits on the real network and event loop.
+const realSetTimeout = globalThis.setTimeout;
+
 let server: Server;
 let relayUrl: string;
 let jsonMode = false;
 
 beforeEach(async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   jsonMode = false;
   vi.clearAllMocks();
   mAppFindUnique.mockResolvedValue({ requiredEnvKeys: [], liveUrl: null });
@@ -74,12 +84,28 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   await new Promise<void>((resolve) => server.close(() => resolve()));
 });
 
+/**
+ * Runs a deploy to the point where the relay's `done` answer has been read and
+ * the post-deploy health check is waiting on the (fake) clock, then lets the
+ * whole health check, several idle windows, pass at once.
+ */
+async function finalizeAfterHealthCheckStarts(run: Promise<unknown>): Promise<void> {
+  const deadline = Date.now() + 20_000;
+  while (mVerify.mock.calls.length === 0 && Date.now() < deadline) {
+    await new Promise<void>((resolve) => realSetTimeout(resolve, 5));
+  }
+  expect(mVerify, "the deploy did not reach the health check").toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(HEALTH_CHECK_MS);
+  await run;
+}
+
 describe("streamDeploy: finalizing after `done` is not relay silence", () => {
   it("a post-deploy health check longer than the idle window does not trigger recovery", async () => {
-    await streamDeploy({
+    const run = streamDeploy({
       serverId: "srv-a",
       deployId: "d1",
       appId: "app-1",
@@ -89,6 +115,7 @@ describe("streamDeploy: finalizing after `done` is not relay silence", () => {
       body: {},
       timeouts: { idleMs: IDLE_MS, firstByteMs: IDLE_MS },
     });
+    await finalizeAfterHealthCheckStarts(run);
 
     expect(mVerify).toHaveBeenCalledTimes(1);
     expect(mRecover).not.toHaveBeenCalled();
@@ -98,7 +125,7 @@ describe("streamDeploy: finalizing after `done` is not relay silence", () => {
 
   it("a JSON relay answer is finalized without the timer still running", async () => {
     jsonMode = true;
-    await streamDeploy({
+    const run = streamDeploy({
       serverId: "srv-a",
       deployId: "d1",
       appId: "app-1",
@@ -108,6 +135,7 @@ describe("streamDeploy: finalizing after `done` is not relay silence", () => {
       body: {},
       timeouts: { idleMs: IDLE_MS, firstByteMs: IDLE_MS },
     });
+    await finalizeAfterHealthCheckStarts(run);
 
     expect(mVerify).toHaveBeenCalledTimes(1);
     expect(mRecover).not.toHaveBeenCalled();
