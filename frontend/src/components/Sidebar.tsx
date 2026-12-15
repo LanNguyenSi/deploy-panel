@@ -38,7 +38,7 @@ export default function Sidebar() {
   // instead of keeping the server's attribute.
   const isMobile = useSyncExternalStore(subscribeMobile, getIsMobile, () => false);
 
-  const drawerRef = useRef<HTMLElement>(null);
+  const drawerRef = useRef<HTMLDivElement>(null);
   const menuBtnRef = useRef<HTMLButtonElement>(null);
   const barRef = useRef<HTMLElement>(null);
   const wasOpenRef = useRef(false);
@@ -167,12 +167,15 @@ export default function Sidebar() {
       {/* Overlay for mobile */}
       {drawerOpen && <div className="sidebar-overlay" role="presentation" onClick={closeMobile} />}
 
-      {/* Sidebar */}
-      <aside
+      {/* Sidebar. A div with an explicit role that is never absent: an aside
+          may not carry role=dialog (ARIA in HTML), and the element must stay
+          the same node when the drawer opens. Closed and on desktop it is the
+          complementary landmark an aside would be. */}
+      <div
         ref={drawerRef}
         className={`sidebar${drawerOpen ? " sidebar-open" : ""}`}
         inert={isMobile && !drawerOpen}
-        role={drawerOpen ? "dialog" : undefined}
+        role={drawerOpen ? "dialog" : "complementary"}
         aria-modal={drawerOpen ? true : undefined}
         aria-label={drawerOpen ? "Main menu" : undefined}
       >
@@ -272,7 +275,7 @@ export default function Sidebar() {
             Logout
           </button>
         </div>
-      </aside>
+      </div>
     </>
   );
 }
