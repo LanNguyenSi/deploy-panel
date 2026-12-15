@@ -37,7 +37,7 @@ import {
   scheduleDeploy,
   type ScheduledDeployInfo,
 } from "@/lib/api";
-import { acquireInert, releaseInert } from "@/lib/inert";
+import { acquireInert, releaseInert, shellRegions } from "@/lib/inert";
 
 interface ScheduleContextValue {
   scheduleDialog: (serverId: string, appName: string) => Promise<void>;
@@ -204,13 +204,10 @@ export function ScheduleDialogProvider({ children }: { children: ReactNode }) {
     // Remember the opener so focus can go back to it on close.
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
-    // Same shell-region selection and reference-counted ownership as
+    // Same shell regions (shellRegions) and reference-counted ownership as
     // ConfirmDialog: a region another feature already holds (e.g. the mobile
     // drawer on `.app-content`) stays inert after this dialog closes.
-    const shell = document.querySelector(".app-layout");
-    const regions = shell
-      ? Array.from(shell.querySelectorAll(":scope > .skip-link, :scope > .app-content, :scope > aside, :scope > header"))
-      : [];
+    const regions = shellRegions();
     regions.forEach((el) => acquireInert(el));
 
     const focusTimer = setTimeout(() => inputRef.current?.focus(), 0);

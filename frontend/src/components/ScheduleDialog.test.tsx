@@ -6,6 +6,7 @@ import { scheduleDeploy } from "@/lib/api";
 import type { ScheduledDeployInfo } from "@/lib/api";
 import { acquireInert, releaseInert } from "@/lib/inert";
 import { ScheduleDialogProvider, useScheduleDialog } from "./ScheduleDialog";
+import Sidebar from "./Sidebar";
 
 // The dialog schedules a deploy for a future local time. These tests cover
 // the a11y/keyboard contract (the findings these tests were written for):
@@ -18,6 +19,19 @@ vi.mock("@/lib/api", () => ({
   getScheduledDeploys: vi.fn(() => Promise.resolve({ scheduled: [] })),
   scheduleDeploy: vi.fn(() => Promise.resolve({ scheduled: {} as ScheduledDeployInfo })),
   cancelScheduledDeploy: vi.fn(() => Promise.resolve({ cancelled: true })),
+}));
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/servers",
+  useRouter: () => ({ push: vi.fn() }),
+}));
+
+vi.mock("next/link", () => ({
+  default: ({ href, className, children }: { href: string; className?: string; children?: React.ReactNode }) => (
+    <a href={href} className={className}>
+      {children}
+    </a>
+  ),
 }));
 
 function Opener({ onClose }: { onClose?: () => void }) {
@@ -166,6 +180,35 @@ describe("ScheduleDialog / ScheduleDialogProvider", () => {
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     els.forEach((el) => expect(el).not.toHaveAttribute("inert"));
+  });
+
+  it("inerts the real Sidebar (its .sidebar element and mobile bar) while open and releases it after close", async () => {
+    const user = userEvent.setup();
+    const { container } = render(
+      <ScheduleDialogProvider>
+        <div className="app-layout">
+          <a href="#" className="skip-link">
+            Skip to main content
+          </a>
+          <Sidebar />
+          <div className="app-content">
+            <Opener />
+          </div>
+        </div>
+      </ScheduleDialogProvider>,
+    );
+    const sidebar = container.querySelector(".sidebar") as HTMLElement;
+    const bar = container.querySelector(".mobile-bar") as HTMLElement;
+    expect(sidebar).not.toHaveAttribute("inert");
+
+    await user.click(screen.getByRole("button", { name: "open" }));
+    expect(sidebar).toHaveAttribute("inert");
+    expect(bar).toHaveAttribute("inert");
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(sidebar).not.toHaveAttribute("inert");
+    expect(bar).not.toHaveAttribute("inert");
   });
 
   it("keeps a region inert that another feature acquired before the dialog opened", async () => {

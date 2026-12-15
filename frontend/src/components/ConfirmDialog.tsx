@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useContext, useEffect, useRef, useState, useCallback, type ReactNode } from "react";
-import { acquireInert, releaseInert } from "@/lib/inert";
+import { acquireInert, releaseInert, shellRegions } from "@/lib/inert";
 import { wrapTabFocus } from "@/lib/focus-wrap";
 
 interface ConfirmOptions {
@@ -63,15 +63,12 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
 
     // Make the app shell behind the overlay inert (aria-modal alone is not
     // honoured everywhere). The selection is scoped to the shell container:
-    // its own regions (skip link, sidebar (an aside or the .sidebar element), mobile bar, page column) are its direct
+    // its own regions (skip link, sidebar, mobile bar, page column; see shellRegions) are its direct
     // children, so an aside or a header rendered inside page content is never
     // touched, and a page outside the shell inerts nothing. Ownership goes
     // through the shared counter so a concurrently held element (the drawer's
     // hold on `.app-content`) outlives this dialog.
-    const shell = document.querySelector(".app-layout");
-    const regions = shell
-      ? Array.from(shell.querySelectorAll(":scope > .skip-link, :scope > .app-content, :scope > aside, :scope > .sidebar, :scope > header"))
-      : [];
+    const regions = shellRegions();
     regions.forEach((el) => acquireInert(el));
 
     const focusTimer = setTimeout(() => cancelRef.current?.focus(), 0);

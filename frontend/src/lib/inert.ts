@@ -29,3 +29,21 @@ export function releaseInert(el: Element): void {
   holderCounts.delete(el);
   el.removeAttribute("inert");
 }
+
+// The regions of the app shell that a modal dialog makes inert: the skip link,
+// the page column, the sidebar (an `aside`, or the `.sidebar` element, which
+// is a div so it can carry role=dialog while the drawer is open) and the
+// mobile bar, all direct children of `.app-layout`. Scoped to the shell so an
+// aside or header rendered inside page content is never touched, and a page
+// outside the shell yields nothing. Every dialog that inerts the shell takes
+// its regions from here.
+export function shellRegions(): Element[] {
+  const shell = document.querySelector(".app-layout");
+  return shell
+    ? Array.from(
+        shell.querySelectorAll(
+          ":scope > .skip-link, :scope > .app-content, :scope > aside, :scope > .sidebar, :scope > header",
+        ),
+      )
+    : [];
+}
