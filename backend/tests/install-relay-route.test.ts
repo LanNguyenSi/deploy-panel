@@ -422,6 +422,23 @@ describe("POST /servers/install-relay (stream): progress and a client that does 
     expect(events[events.length - 1]?.event).toBe("done");
   });
 
+  it("progress events keep the stream each line came from, interleaved in the order sent", async () => {
+    const tail = installOkOutput("t").split("\n");
+    const sent: Array<{ stream: "stdout" | "stderr"; line: string }> = [
+      { stream: "stdout", line: "out 1" },
+      { stream: "stderr", line: "err 1" },
+      { stream: "stderr", line: "err 2" },
+      { stream: "stdout", line: "out 2" },
+      ...tail.map((line) => ({ stream: "stdout" as const, line })),
+    ];
+    vi.mocked(executeSshCommand).mockImplementation(async (opts) => {
+      for (const { stream, line } of sent) (stream === "stdout" ? opts.onStdout : opts.onStderr)?.(line);
+      return { exitCode: 0, finished: true };
+    });
+    const events = await readSse(await request());
+    expect(events.filter((e) => e.event === "progress").map((e) => e.data)).toEqual(sent);
+  });
+
   it("a stalled client: one pending write however many lines, the token is stored meanwhile, then every line and the final event", async () => {
     const lines = buildLines(5000, 1000);
     const tail = installOkOutput("stalled-tok").split("\n");
