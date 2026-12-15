@@ -11,7 +11,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // faked, so the idle and first-byte windows only elapse when the test advances
 // the clock, never because the machine was slow. The test waits for the
 // finalizing step to start (the health check) and only then lets several idle
-// windows pass.
+// windows pass. The SSE test is the one that fails when the idle timer keeps
+// running: a JSON body is read completely before the health check starts, so a
+// late abort has nothing left to interrupt there.
 
 vi.mock("../src/lib/prisma.js", () => ({
   prisma: {
@@ -94,7 +96,7 @@ afterEach(async () => {
  * whole health check, several idle windows, pass at once.
  */
 async function finalizeAfterHealthCheckStarts(run: Promise<unknown>): Promise<void> {
-  const deadline = Date.now() + 20_000;
+  const deadline = Date.now() + 4_000; // below the test timeout, so the message below shows
   while (mVerify.mock.calls.length === 0 && Date.now() < deadline) {
     await new Promise<void>((resolve) => realSetTimeout(resolve, 5));
   }
@@ -123,7 +125,7 @@ describe("streamDeploy: finalizing after `done` is not relay silence", () => {
     expect(statuses).toEqual(["success"]);
   });
 
-  it("a JSON relay answer is finalized without the timer still running", async () => {
+  it("a JSON relay answer is finalized after a health check longer than the idle window", async () => {
     jsonMode = true;
     const run = streamDeploy({
       serverId: "srv-a",
