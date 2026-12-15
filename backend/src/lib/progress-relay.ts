@@ -3,91 +3,86 @@
  * (install, re-install, relay image update).
  *
  * The SSH executor calls its output hooks synchronously and never waits, and
- * `stream.writeSSE` only settles once the client has taken the chunk. A client
- * that does not read therefore made every output line a pending write that
- * held its payload in memory. This relay counts the bytes of the progress
- * events that are still unsent and leaves a line out when sending it would
- * pass the cap. When the writes settle (the client caught up), or right before
- * the final event, one progress event reports how many lines were left out.
+ * `stream.writeSSE` only settles once the client has taken the chunk. Starting
+ * one write per line therefore left one pending write (event object, JSON,
+ * encoded bytes, promise) per line with a client that does not read. This
+ * relay keeps the raw lines (kind and string, nothing else) in a queue, and
+ * one writer takes them in order, builds the event and awaits `writeSSE`
+ * before it takes the next: at most one write is pending, and no line is left
+ * out. What a stalled client costs is the queue, which the executor bounds
+ * itself: it forwards at most `SSH_OUTPUT_MAX_LINES` lines and reads at most
+ * `SSH_OUTPUT_MAX_BYTES` bytes per call, stdout and stderr together
+ * (services/ssh-executor.ts).
  *
- * Only progress is ever dropped. The final `done` and `error` events go
- * through `writeFinal`, which is never dropped and is written after every
- * progress event that was sent (writes on one stream keep their order).
+ * The final `done` and `error` events go through `writeFinal`, which waits
+ * until the queue is empty and so comes after every progress line. When the
+ * client has gone (`stream.aborted`), queued lines are let go: Hono settles
+ * writes to a gone client at once, so the writer never waits on it.
  */
-
-/**
- * Cap on the bytes of progress events that are written but not yet taken by
- * the client. A client that reads must lose nothing, so the cap has to hold
- * everything the SSH executor can hand over synchronously: one socket read is
- * at most 64 KiB of output (stdout and stderr together, empty lines included),
- * and the executor forwards at most 20000 lines per call. With n lines and c
- * content bytes (n + c <= 64 KiB), the events take n * 61 bytes of JSON and
- * framing plus up to 6 * c for worst-case `\u00XX` escaping: at most
- * 55 * 20000 + 6 * 64 KiB, about 1.5 MB, so 2 MiB. A client that does not read
- * holds up to this much per call, and a read that delivers more than the
- * executor's limits allow would lose lines, not memory.
- */
-export const PROGRESS_UNSENT_MAX_BYTES = 2 * 1024 * 1024;
-
-/** Framing the SSE encoding adds around one event's data, counted per event. */
-const EVENT_OVERHEAD_BYTES = 32;
 
 export interface ProgressSink {
   writeSSE(message: { event: string; data: string }): Promise<void>;
+  /** Set by Hono once the client disconnected or cancelled the response. */
+  readonly aborted?: boolean;
 }
 
 export interface ProgressRelay {
-  /** Queue one output line; never throws and never waits for the client. */
+  /** Queue one output line; synchronous, never throws, never waits for the client. */
   progress(streamKind: "stdout" | "stderr", line: string): void;
-  /** Write a final event after the progress that was sent, preceded by the note if lines were left out. */
+  /** Write a final event once every queued progress line has been written. */
   writeFinal(message: { event: string; data: string }): Promise<void>;
 }
 
+/** Sent entries are dropped from the front once at least this many are consumed and they are over half of the array. */
+const COMPACT_AT = 1024;
+
 export function createProgressRelay(sink: ProgressSink): ProgressRelay {
-  let unsentBytes = 0;
-  let leftOut = 0;
+  // Queue as an array with a head index: taking is O(1), and the consumed
+  // front is cut off in bulk so the sent lines can be collected.
+  let kinds: Array<"stdout" | "stderr"> = [];
+  let lines: string[] = [];
+  let head = 0;
+  let active = false;
+  let idle: Promise<void> = Promise.resolve();
 
-  const send = (data: string): Promise<void> => {
-    const size = Buffer.byteLength(data) + EVENT_OVERHEAD_BYTES;
-    unsentBytes += size;
-    return sink
-      .writeSSE({ event: "progress", data })
-      .catch(() => {
+  const pump = async (): Promise<void> => {
+    while (head < lines.length) {
+      if (sink.aborted) {
+        kinds = [];
+        lines = [];
+        head = 0;
+        break;
+      }
+      const data = JSON.stringify({ stream: kinds[head], line: lines[head] });
+      head++;
+      if (head >= COMPACT_AT && head * 2 > lines.length) {
+        kinds = kinds.slice(head);
+        lines = lines.slice(head);
+        head = 0;
+      }
+      try {
+        await sink.writeSSE({ event: "progress", data });
+      } catch {
         // A write to a closed client is not an error for the install.
-      })
-      .finally(() => {
-        unsentBytes -= size;
-        if (unsentBytes === 0) noteLeftOut();
-      });
-  };
-
-  const noteData = (): string => {
-    const line = `... ${leftOut} output line${leftOut === 1 ? "" : "s"} left out (the connection was too slow)`;
-    leftOut = 0;
-    return JSON.stringify({ stream: "stderr", line });
-  };
-
-  // Called when the client has taken everything written so far.
-  const noteLeftOut = (): void => {
-    if (leftOut > 0) void send(noteData());
+      }
+    }
+    kinds = [];
+    lines = [];
+    head = 0;
+    active = false;
   };
 
   return {
     progress(streamKind, line) {
-      const data = JSON.stringify({ stream: streamKind, line });
-      const size = Buffer.byteLength(data) + EVENT_OVERHEAD_BYTES;
-      // An empty queue always takes a line, so a single long line is not lost
-      // by a client that reads. Once a line was left out, later lines are left
-      // out too until the client has caught up: what was sent stays a prefix,
-      // and the note then marks the gap.
-      if (leftOut > 0 || (unsentBytes > 0 && unsentBytes + size > PROGRESS_UNSENT_MAX_BYTES)) {
-        leftOut++;
-        return;
+      kinds.push(streamKind);
+      lines.push(line);
+      if (!active) {
+        active = true;
+        idle = pump();
       }
-      void send(data);
     },
     async writeFinal(message) {
-      if (leftOut > 0) void send(noteData());
+      while (active) await idle;
       await sink.writeSSE(message);
     },
   };
