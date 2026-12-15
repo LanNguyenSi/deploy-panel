@@ -58,7 +58,7 @@ describe("Sidebar inert state", () => {
   it("is inert on mobile while the drawer is closed", () => {
     mockViewport(true);
     const { container } = render(<Sidebar />);
-    expect(container.querySelector("aside")).toHaveAttribute("inert");
+    expect(container.querySelector(".sidebar")).toHaveAttribute("inert");
   });
 
   it("is not inert once the drawer is opened", async () => {
@@ -66,19 +66,19 @@ describe("Sidebar inert state", () => {
     const user = userEvent.setup();
     const { container } = render(<Sidebar />);
     await user.click(screen.getByRole("button", { name: "Toggle menu" }));
-    expect(container.querySelector("aside")).not.toHaveAttribute("inert");
+    expect(container.querySelector(".sidebar")).not.toHaveAttribute("inert");
   });
 
   it("is never inert on desktop", () => {
     mockViewport(false);
     const { container } = render(<Sidebar />);
-    expect(container.querySelector("aside")).not.toHaveAttribute("inert");
+    expect(container.querySelector(".sidebar")).not.toHaveAttribute("inert");
   });
 
   it("follows viewport changes between mobile and desktop", () => {
     mockViewport(true);
     const { container } = render(<Sidebar />);
-    const aside = container.querySelector("aside");
+    const aside = container.querySelector(".sidebar");
     expect(aside).toHaveAttribute("inert");
     fireChange(false);
     expect(aside).not.toHaveAttribute("inert");
@@ -99,7 +99,7 @@ describe("Sidebar inert state", () => {
   it("becomes inert after hydrating server markup on a mobile viewport", async () => {
     mockViewport(false);
     const html = renderToString(<Sidebar />);
-    expect(html).not.toMatch(/<aside[^>]*\binert/);
+    expect(html).not.toMatch(/<div[^>]*\bsidebar[^>]*\binert/);
     mockViewport(true);
     const host = document.createElement("div");
     host.innerHTML = html;
@@ -107,7 +107,7 @@ describe("Sidebar inert state", () => {
     await act(async () => {
       hydrateRoot(host, <Sidebar />);
     });
-    expect(host.querySelector("aside")).toHaveAttribute("inert");
+    expect(host.querySelector(".sidebar")).toHaveAttribute("inert");
     host.remove();
   });
 });
@@ -159,7 +159,7 @@ describe("Sidebar mobile drawer focus management", () => {
     const user = userEvent.setup();
     const { container } = renderWithContent();
     const content = container.querySelector(".app-content") as HTMLElement;
-    const drawer = container.querySelector("aside") as HTMLElement;
+    const drawer = container.querySelector(".sidebar") as HTMLElement;
     expect(content).not.toHaveAttribute("inert");
 
     await user.click(screen.getByRole("button", { name: "Toggle menu" }));
@@ -232,7 +232,7 @@ describe("Sidebar drawer close on viewport resize", () => {
     const { container } = renderWithContent();
     const content = container.querySelector(".app-content") as HTMLElement;
     const bar = container.querySelector(".mobile-bar") as HTMLElement;
-    const drawer = container.querySelector("aside") as HTMLElement;
+    const drawer = container.querySelector(".sidebar") as HTMLElement;
     const menuBtn = screen.getByRole("button", { name: "Toggle menu" });
 
     await user.click(menuBtn);
@@ -306,7 +306,7 @@ describe("drawer and confirm dialog share the inert hold on .app-content", () =>
 
     await user.click(screen.getByRole("button", { name: "open confirm" }));
     expect(content).toHaveAttribute("inert");
-    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Deploy" })).toBeInTheDocument();
 
     // Toggle the drawer open and closed while the dialog stays open.
     await user.click(screen.getByRole("button", { name: "Toggle menu" }));
@@ -315,10 +315,10 @@ describe("drawer and confirm dialog share the inert hold on .app-content", () =>
 
     // The drawer released its hold; the dialog still holds the content inert.
     expect(content).toHaveAttribute("inert");
-    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Deploy" })).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Deploy" })).not.toBeInTheDocument());
     // Last holder gone: the content is no longer inert.
     expect(content).not.toHaveAttribute("inert");
   });
@@ -333,10 +333,10 @@ describe("drawer and confirm dialog share the inert hold on .app-content", () =>
     expect(content).toHaveAttribute("inert");
 
     await user.click(screen.getByRole("button", { name: "open confirm" }));
-    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Deploy" })).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Deploy" })).not.toBeInTheDocument());
 
     // The dialog released its hold; the drawer still holds the content inert.
     expect(content).toHaveAttribute("inert");
@@ -363,7 +363,7 @@ describe("skip link and mobile bar inertness across drawer and dialog", () => {
 
   async function closeDialog(user: ReturnType<typeof userEvent.setup>) {
     await user.click(screen.getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Deploy" })).not.toBeInTheDocument());
   }
 
   it("holds the skip link inert only while the drawer is open on mobile", async () => {
@@ -466,5 +466,110 @@ describe("skip link and mobile bar inertness across drawer and dialog", () => {
     expect(skip).toHaveAttribute("inert");
     await closeDialog(user);
     expect(skip).not.toHaveAttribute("inert");
+  });
+});
+
+describe("Sidebar mobile drawer dialog semantics", () => {
+  it.each([
+    { name: "mobile, drawer closed", mobile: true },
+    { name: "desktop", mobile: false },
+  ])("stays the unnamed complementary landmark, not a modal dialog, $name", ({ mobile }) => {
+    mockViewport(mobile);
+    const { container } = render(<Sidebar />);
+    const sidebar = container.querySelector(".sidebar") as HTMLElement;
+    expect(sidebar).toHaveAttribute("role", "complementary");
+    expect(sidebar).not.toHaveAttribute("aria-modal");
+    expect(sidebar).not.toHaveAttribute("aria-label");
+    expect(screen.queryByRole("dialog", { hidden: true })).not.toBeInTheDocument();
+    // Desktop exposes the landmark (mobile closed is inert, hence hidden).
+    if (!mobile) expect(screen.getByRole("complementary")).toBe(sidebar);
+  });
+
+  it("keeps the same element when the drawer opens and closes", async () => {
+    mockViewport(true);
+    const user = userEvent.setup();
+    const { container } = render(<Sidebar />);
+    const before = container.querySelector(".sidebar");
+    await user.click(screen.getByRole("button", { name: "Toggle menu" }));
+    expect(container.querySelector(".sidebar")).toBe(before);
+    await user.keyboard("{Escape}");
+    expect(container.querySelector(".sidebar")).toBe(before);
+    expect(before).toHaveAttribute("role", "complementary");
+  });
+
+  it("is a named modal dialog around the navigation landmark while open, and the menu button announces a dialog", async () => {
+    mockViewport(true);
+    const user = userEvent.setup();
+    const { container } = render(<Sidebar />);
+    const menuBtn = screen.getByRole("button", { name: "Toggle menu" });
+    expect(menuBtn).toHaveAttribute("aria-haspopup", "dialog");
+    await user.click(menuBtn);
+    const dialog = screen.getByRole("dialog", { name: "Main menu" });
+    expect(dialog).toBe(container.querySelector(".sidebar"));
+    expect(dialog).toHaveAttribute("aria-modal", "true");
+    expect(dialog.querySelector("nav")).toBeInTheDocument();
+    expect(screen.getByRole("navigation")).toBeInTheDocument();
+    expect(menuBtn).toHaveAttribute("aria-expanded", "true");
+
+    await user.keyboard("{Escape}");
+    expect(container.querySelector(".sidebar")).toHaveAttribute("role", "complementary");
+    expect(container.querySelector(".sidebar")).not.toHaveAttribute("aria-modal");
+  });
+});
+
+describe("confirm dialog and the sidebar element", () => {
+  it("a confirm dialog makes the real sidebar inert on desktop and releases it on close", async () => {
+    mockViewport(false);
+    const user = userEvent.setup();
+    const { container } = render(shellTree());
+    const sidebar = container.querySelector(".sidebar") as HTMLElement;
+    expect(sidebar).not.toHaveAttribute("inert");
+    await user.click(screen.getByRole("button", { name: "open confirm" }));
+    expect(sidebar).toHaveAttribute("inert");
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(sidebar).not.toHaveAttribute("inert"));
+  });
+});
+
+describe("Sidebar mobile drawer Tab wrap", () => {
+  async function openDrawer() {
+    mockViewport(true);
+    const user = userEvent.setup();
+    const { container } = renderWithContent();
+    await user.click(screen.getByRole("button", { name: "Toggle menu" }));
+    const drawer = container.querySelector(".sidebar") as HTMLElement;
+    await waitFor(() => expect(drawer.contains(document.activeElement)).toBe(true));
+    const focusable = Array.from(drawer.querySelectorAll<HTMLElement>("a[href], button"));
+    return { user, focusable };
+  }
+
+  it("Tab on the last focusable element wraps to the first", async () => {
+    const { user, focusable } = await openDrawer();
+    focusable[focusable.length - 1].focus();
+    await user.tab();
+    expect(document.activeElement).toBe(focusable[0]);
+  });
+
+  it("Shift+Tab on the first focusable element wraps to the last", async () => {
+    const { user, focusable } = await openDrawer();
+    focusable[0].focus();
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(focusable[focusable.length - 1]);
+  });
+
+  it("leaves Tab alone while a confirm dialog open at the same time holds focus", async () => {
+    mockViewport(true);
+    const user = userEvent.setup();
+    const { container } = render(shellTree());
+    await user.click(screen.getByRole("button", { name: "open confirm" }));
+    await user.click(screen.getByRole("button", { name: "Toggle menu" }));
+    const drawer = container.querySelector(".sidebar") as HTMLElement;
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    cancel.focus();
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Confirm" }));
+    await user.tab();
+    expect(document.activeElement).toBe(cancel);
+    expect(drawer.contains(document.activeElement)).toBe(false);
   });
 });

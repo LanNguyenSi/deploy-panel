@@ -4,11 +4,13 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { acquireInert, releaseInert } from "@/lib/inert";
+import { wrapTabFocus } from "@/lib/focus-wrap";
 import { API_BASE as BASE } from "@/lib/base-url";
 
 const MOBILE_QUERY = "(max-width: 768px)";
 
-// Focusable-element query used to move focus into the drawer when it opens.
+// Focusable-element query used to move focus into the drawer when it opens
+// and to find the ends of its Tab wrap.
 const FOCUSABLE =
   'a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])';
 
@@ -36,7 +38,7 @@ export default function Sidebar() {
   // instead of keeping the server's attribute.
   const isMobile = useSyncExternalStore(subscribeMobile, getIsMobile, () => false);
 
-  const drawerRef = useRef<HTMLElement>(null);
+  const drawerRef = useRef<HTMLDivElement>(null);
   const menuBtnRef = useRef<HTMLButtonElement>(null);
   const barRef = useRef<HTMLElement>(null);
   const wasOpenRef = useRef(false);
@@ -60,7 +62,16 @@ export default function Sidebar() {
   useEffect(() => {
     if (!mobileOpen) return;
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") closeMobile();
+      if (e.key === "Escape") {
+        closeMobile();
+        return;
+      }
+      // Wrap Tab inside the drawer, but only while focus is in it: a confirm
+      // dialog open at the same time owns Tab (and focus) while its panel
+      // holds focus.
+      const drawer = drawerRef.current;
+      if (e.key !== "Tab" || !drawer || !drawer.contains(document.activeElement)) return;
+      wrapTabFocus(e, drawer, Array.from(drawer.querySelectorAll<HTMLElement>(FOCUSABLE)));
     }
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
@@ -90,8 +101,8 @@ export default function Sidebar() {
   }, [drawerOpen]);
 
   // Open: move focus into the drawer (the header, the page content and the
-  // skip link are inert while open; there is no focus wrap, the browser's own
-  // Tab order simply has nothing else to reach). Close (Escape, overlay click,
+  // skip link are inert while open; Tab wraps inside the drawer through the
+  // key handler above). Close (Escape, overlay click,
   // link click, menu button, all funneling through mobileOpen): return focus
   // to the menu button, but only while still on mobile: when the drawer
   // closes because the viewport grew past the breakpoint, the menu button is
@@ -144,6 +155,7 @@ export default function Sidebar() {
           onClick={() => setMobileOpen(!mobileOpen)}
           aria-label="Toggle menu"
           aria-expanded={drawerOpen}
+          aria-haspopup="dialog"
         >
           <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
             <path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
@@ -155,8 +167,18 @@ export default function Sidebar() {
       {/* Overlay for mobile */}
       {drawerOpen && <div className="sidebar-overlay" role="presentation" onClick={closeMobile} />}
 
-      {/* Sidebar */}
-      <aside ref={drawerRef} className={`sidebar${drawerOpen ? " sidebar-open" : ""}`} inert={isMobile && !drawerOpen}>
+      {/* Sidebar. A div with an explicit role that is never absent: an aside
+          may not carry role=dialog (ARIA in HTML), and the element must stay
+          the same node when the drawer opens. Closed and on desktop it is the
+          complementary landmark an aside would be. */}
+      <div
+        ref={drawerRef}
+        className={`sidebar${drawerOpen ? " sidebar-open" : ""}`}
+        inert={isMobile && !drawerOpen}
+        role={drawerOpen ? "dialog" : "complementary"}
+        aria-modal={drawerOpen ? true : undefined}
+        aria-label={drawerOpen ? "Main menu" : undefined}
+      >
         <div className="sidebar-top">
           <div className="sidebar-brand-row">
             <Link href="/" className="sidebar-brand">
@@ -253,7 +275,7 @@ export default function Sidebar() {
             Logout
           </button>
         </div>
-      </aside>
+      </div>
     </>
   );
 }

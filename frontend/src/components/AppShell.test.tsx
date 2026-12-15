@@ -53,7 +53,7 @@ describe("AppShell skip link", () => {
     const skip = container.querySelector(".skip-link");
     expect(focusables[0]).toBe(skip);
     expect(skip?.textContent).toBe("Skip to main content");
-    const aside = container.querySelector("aside");
+    const aside = container.querySelector(".sidebar");
     expect(aside).not.toBeNull();
     expect(skip!.compareDocumentPosition(aside!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
@@ -75,7 +75,7 @@ describe("AppShell skip link", () => {
     currentPath = "/login";
     const { container } = renderShell();
     expect(container.querySelector(".skip-link")).toBeNull();
-    expect(container.querySelector("aside")).toBeNull();
+    expect(container.querySelector(".sidebar")).toBeNull();
     expect(screen.getByRole("button", { name: "Page action" })).toBeInTheDocument();
   });
 });

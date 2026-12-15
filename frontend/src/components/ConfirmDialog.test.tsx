@@ -299,10 +299,12 @@ describe("ConfirmDialog / ConfirmProvider", () => {
       await waitFor(() => expect(cancel).toHaveFocus());
       (document.activeElement as HTMLElement).blur();
 
-      fireEvent.keyDown(window, { key: "Tab" });
+      // fireEvent returns false when the key press was default-prevented, so
+      // the browser's own focus move cannot undo the pull into the dialog.
+      expect(fireEvent.keyDown(window, { key: "Tab" })).toBe(false);
       expect(cancel).toHaveFocus();
       (document.activeElement as HTMLElement).blur();
-      fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
+      expect(fireEvent.keyDown(window, { key: "Tab", shiftKey: true })).toBe(false);
       expect(screen.getByRole("button", { name: "Confirm" })).toHaveFocus();
     });
   });
