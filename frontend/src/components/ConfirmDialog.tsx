@@ -2,6 +2,7 @@
 
 import { createContext, useContext, useEffect, useRef, useState, useCallback, type ReactNode } from "react";
 import { acquireInert, releaseInert } from "@/lib/inert";
+import { wrapTabFocus } from "@/lib/focus-wrap";
 
 interface ConfirmOptions {
   title: string;
@@ -86,20 +87,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
       // The panel is mounted whenever this listener is registered and always
       // holds the Cancel and Confirm buttons.
       const panel = panelRef.current!;
-      const focusable = Array.from(panel.querySelectorAll<HTMLElement>("button"));
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      const active = document.activeElement;
-      if (!panel.contains(active)) {
-        e.preventDefault();
-        (e.shiftKey ? last : first).focus();
-      } else if (e.shiftKey && active === first) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && active === last) {
-        e.preventDefault();
-        first.focus();
-      }
+      wrapTabFocus(e, panel, Array.from(panel.querySelectorAll<HTMLElement>("button")));
     };
     window.addEventListener("keydown", onKeyDown);
 

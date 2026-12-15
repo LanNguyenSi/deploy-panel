@@ -306,7 +306,7 @@ describe("drawer and confirm dialog share the inert hold on .app-content", () =>
 
     await user.click(screen.getByRole("button", { name: "open confirm" }));
     expect(content).toHaveAttribute("inert");
-    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Deploy" })).toBeInTheDocument();
 
     // Toggle the drawer open and closed while the dialog stays open.
     await user.click(screen.getByRole("button", { name: "Toggle menu" }));
@@ -315,10 +315,10 @@ describe("drawer and confirm dialog share the inert hold on .app-content", () =>
 
     // The drawer released its hold; the dialog still holds the content inert.
     expect(content).toHaveAttribute("inert");
-    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Deploy" })).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Deploy" })).not.toBeInTheDocument());
     // Last holder gone: the content is no longer inert.
     expect(content).not.toHaveAttribute("inert");
   });
@@ -333,10 +333,10 @@ describe("drawer and confirm dialog share the inert hold on .app-content", () =>
     expect(content).toHaveAttribute("inert");
 
     await user.click(screen.getByRole("button", { name: "open confirm" }));
-    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Deploy" })).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Deploy" })).not.toBeInTheDocument());
 
     // The dialog released its hold; the drawer still holds the content inert.
     expect(content).toHaveAttribute("inert");
@@ -363,7 +363,7 @@ describe("skip link and mobile bar inertness across drawer and dialog", () => {
 
   async function closeDialog(user: ReturnType<typeof userEvent.setup>) {
     await user.click(screen.getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Deploy" })).not.toBeInTheDocument());
   }
 
   it("holds the skip link inert only while the drawer is open on mobile", async () => {
@@ -466,5 +466,82 @@ describe("skip link and mobile bar inertness across drawer and dialog", () => {
     expect(skip).toHaveAttribute("inert");
     await closeDialog(user);
     expect(skip).not.toHaveAttribute("inert");
+  });
+});
+
+describe("Sidebar mobile drawer dialog semantics", () => {
+  it.each([
+    { name: "mobile, drawer closed", mobile: true },
+    { name: "desktop", mobile: false },
+  ])("has no dialog role, aria-modal or name, $name", ({ mobile }) => {
+    mockViewport(mobile);
+    const { container } = render(<Sidebar />);
+    const aside = container.querySelector("aside") as HTMLElement;
+    expect(aside).not.toHaveAttribute("role");
+    expect(aside).not.toHaveAttribute("aria-modal");
+    expect(aside).not.toHaveAttribute("aria-label");
+    // On desktop it stays the complementary landmark.
+    if (!mobile) expect(screen.getByRole("complementary")).toBe(aside);
+  });
+
+  it("is a named modal dialog around the navigation landmark while open, and the menu button announces a dialog", async () => {
+    mockViewport(true);
+    const user = userEvent.setup();
+    const { container } = render(<Sidebar />);
+    const menuBtn = screen.getByRole("button", { name: "Toggle menu" });
+    expect(menuBtn).toHaveAttribute("aria-haspopup", "dialog");
+    await user.click(menuBtn);
+    const dialog = screen.getByRole("dialog", { name: "Main menu" });
+    expect(dialog).toBe(container.querySelector("aside"));
+    expect(dialog).toHaveAttribute("aria-modal", "true");
+    expect(dialog.querySelector("nav")).toBeInTheDocument();
+    expect(screen.getByRole("navigation")).toBeInTheDocument();
+    expect(menuBtn).toHaveAttribute("aria-expanded", "true");
+
+    await user.keyboard("{Escape}");
+    expect(container.querySelector("aside")).not.toHaveAttribute("role");
+  });
+});
+
+describe("Sidebar mobile drawer Tab wrap", () => {
+  async function openDrawer() {
+    mockViewport(true);
+    const user = userEvent.setup();
+    const { container } = renderWithContent();
+    await user.click(screen.getByRole("button", { name: "Toggle menu" }));
+    const drawer = container.querySelector("aside") as HTMLElement;
+    await waitFor(() => expect(drawer.contains(document.activeElement)).toBe(true));
+    const focusable = Array.from(drawer.querySelectorAll<HTMLElement>("a[href], button"));
+    return { user, focusable };
+  }
+
+  it("Tab on the last focusable element wraps to the first", async () => {
+    const { user, focusable } = await openDrawer();
+    focusable[focusable.length - 1].focus();
+    await user.tab();
+    expect(document.activeElement).toBe(focusable[0]);
+  });
+
+  it("Shift+Tab on the first focusable element wraps to the last", async () => {
+    const { user, focusable } = await openDrawer();
+    focusable[0].focus();
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(focusable[focusable.length - 1]);
+  });
+
+  it("leaves Tab alone while a confirm dialog open at the same time holds focus", async () => {
+    mockViewport(true);
+    const user = userEvent.setup();
+    const { container } = render(shellTree());
+    await user.click(screen.getByRole("button", { name: "open confirm" }));
+    await user.click(screen.getByRole("button", { name: "Toggle menu" }));
+    const drawer = container.querySelector("aside") as HTMLElement;
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    cancel.focus();
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Confirm" }));
+    await user.tab();
+    expect(document.activeElement).toBe(cancel);
+    expect(drawer.contains(document.activeElement)).toBe(false);
   });
 });
