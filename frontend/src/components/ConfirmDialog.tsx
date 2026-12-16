@@ -3,6 +3,7 @@
 import { createContext, useContext, useEffect, useRef, useState, useCallback, type ReactNode } from "react";
 import { acquireInert, releaseInert, shellRegions } from "@/lib/inert";
 import { wrapTabFocus } from "@/lib/focus-wrap";
+import { closeLayer, LAYER_DIALOG, openLayer } from "@/lib/layers";
 
 interface ConfirmOptions {
   title: string;
@@ -71,6 +72,9 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
     const regions = shellRegions();
     regions.forEach((el) => acquireInert(el));
 
+    // Registered as the topmost keyboard layer (above the mobile drawer).
+    const layer = openLayer(LAYER_DIALOG);
+
     const focusTimer = setTimeout(() => cancelRef.current?.focus(), 0);
 
     // On window, not on the backdrop div: that div never holds focus, so a
@@ -92,8 +96,11 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
       clearTimeout(focusTimer);
       window.removeEventListener("keydown", onKeyDown);
       regions.forEach((el) => releaseInert(el));
-      // focus() on an element that left the document is a no-op.
+      // focus() on an element that left the document or is still inert is a
+      // no-op. The layer closes after that, so a drawer that is topmost again
+      // can pull focus back into itself when the opener could not take it.
       opener?.focus();
+      closeLayer(layer);
     };
   }, [isOpen]);
 
