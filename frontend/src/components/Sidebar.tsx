@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { acquireInert, releaseInert } from "@/lib/inert";
 import { wrapTabFocus } from "@/lib/focus-wrap";
+import { closeLayer, isTopLayer, LAYER_DRAWER, onLayerClosed, openLayer, type Layer } from "@/lib/layers";
 import { API_BASE as BASE } from "@/lib/base-url";
 
 const MOBILE_QUERY = "(max-width: 768px)";
@@ -34,14 +35,17 @@ export default function Sidebar() {
   // Mirrors the 768px breakpoint in globals.css: below it the sidebar is an
   // off-canvas drawer and must leave the tab order while closed. Read through
   // useSyncExternalStore so a client render sees the real viewport at once and
-  // hydration of server markup (server snapshot: desktop) re-renders with it
-  // instead of keeping the server's attribute.
+  // hydration of server markup (server snapshot: desktop, which carries no
+  // inert attribute) re-renders with it, and the layout effect below then
+  // holds the closed drawer inert.
   const isMobile = useSyncExternalStore(subscribeMobile, getIsMobile, () => false);
 
   const drawerRef = useRef<HTMLDivElement>(null);
   const menuBtnRef = useRef<HTMLButtonElement>(null);
   const barRef = useRef<HTMLElement>(null);
   const wasOpenRef = useRef(false);
+  // The drawer's entry in the keyboard layer stack while it is open.
+  const layerRef = useRef<Layer | null>(null);
 
   const closeMobile = useCallback(() => setMobileOpen(false), []);
 
@@ -59,23 +63,44 @@ export default function Sidebar() {
     if (!isMobile) setMobileOpen(false);
   }, [isMobile]);
 
+  // Only the topmost layer reacts to Escape and Tab: a confirm dialog open at
+  // the same time (it ranks above the drawer) takes both keys, so one Escape
+  // closes the dialog and the next one the drawer.
   useEffect(() => {
     if (!mobileOpen) return;
     function onKey(e: KeyboardEvent) {
+      const layer = layerRef.current;
+      if (!layer || !isTopLayer(layer)) return;
       if (e.key === "Escape") {
         closeMobile();
         return;
       }
-      // Wrap Tab inside the drawer, but only while focus is in it: a confirm
-      // dialog open at the same time owns Tab (and focus) while its panel
-      // holds focus.
+      // Wrap Tab inside the drawer. wrapTabFocus also pulls focus in when it
+      // sits outside, but only from the body (after a click on the overlay):
+      // another element holding focus, such as the input of a prompt dialog
+      // that is not on the layer stack, keeps its Tab.
       const drawer = drawerRef.current;
-      if (e.key !== "Tab" || !drawer || !drawer.contains(document.activeElement)) return;
+      if (e.key !== "Tab" || !drawer) return;
+      const active = document.activeElement;
+      if (active && active !== document.body && !drawer.contains(active)) return;
       wrapTabFocus(e, drawer, Array.from(drawer.querySelectorAll<HTMLElement>(FOCUSABLE)));
     }
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [mobileOpen, closeMobile]);
+
+  // A closed drawer on mobile leaves the tab order and the accessibility tree.
+  // Held through the shared inert counter, like every other `inert` in the
+  // shell, so a confirm dialog open at the same time and this hold release
+  // independently (a plain attribute would be removed by whichever lets go
+  // first, or skipped by acquireInert as "owned elsewhere"). A layout effect:
+  // the hold is in place before the first client paint.
+  useLayoutEffect(() => {
+    const drawer = drawerRef.current;
+    if (!drawer || !isMobile || drawerOpen) return;
+    acquireInert(drawer);
+    return () => releaseInert(drawer);
+  }, [isMobile, drawerOpen]);
 
   // While the drawer is open on mobile, everything outside it must leave the
   // tab order and the accessibility tree: the page content (`.app-content`),
@@ -91,13 +116,30 @@ export default function Sidebar() {
   // though mobileOpen may not have changed yet.
   useEffect(() => {
     if (!drawerOpen) return;
+    // The skip link and the page column are direct children of the shell this
+    // sidebar sits in; scoping to it leaves a same-named element elsewhere
+    // alone and yields nothing outside a shell.
+    const shell = drawerRef.current?.closest(".app-layout");
     const held = [
-      document.querySelector(".app-content"),
-      document.querySelector(".skip-link"),
+      ...(shell ? Array.from(shell.querySelectorAll(":scope > .app-content, :scope > .skip-link")) : []),
       barRef.current,
     ].filter((el): el is Element => el !== null);
     held.forEach((el) => acquireInert(el));
-    return () => held.forEach((el) => releaseInert(el));
+    const layer = openLayer(LAYER_DRAWER);
+    layerRef.current = layer;
+    // A layer above this one closed: when focus did not come back into the
+    // drawer (the opener behind the drawer is inert), put it there.
+    const stopListening = onLayerClosed(() => {
+      const drawer = drawerRef.current;
+      if (!drawer || !isTopLayer(layer) || drawer.contains(document.activeElement)) return;
+      drawer.querySelector<HTMLElement>(FOCUSABLE)?.focus();
+    });
+    return () => {
+      stopListening();
+      layerRef.current = null;
+      closeLayer(layer);
+      held.forEach((el) => releaseInert(el));
+    };
   }, [drawerOpen]);
 
   // Open: move focus into the drawer (the header, the page content and the
@@ -118,7 +160,9 @@ export default function Sidebar() {
     if (drawerOpen) {
       requestAnimationFrame(() =>
         requestAnimationFrame(() => {
-          if (!wasOpenRef.current) return;
+          // A confirm dialog open on top keeps the focus it has.
+          const layer = layerRef.current;
+          if (!wasOpenRef.current || !layer || !isTopLayer(layer)) return;
           drawerRef.current?.querySelector<HTMLElement>(FOCUSABLE)?.focus();
         }),
       );
@@ -174,7 +218,6 @@ export default function Sidebar() {
       <div
         ref={drawerRef}
         className={`sidebar${drawerOpen ? " sidebar-open" : ""}`}
-        inert={isMobile && !drawerOpen}
         role={drawerOpen ? "dialog" : "complementary"}
         aria-modal={drawerOpen ? true : undefined}
         aria-label={drawerOpen ? "Main menu" : undefined}
