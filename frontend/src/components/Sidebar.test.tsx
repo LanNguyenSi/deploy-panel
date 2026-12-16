@@ -565,6 +565,9 @@ describe("Sidebar mobile drawer Tab wrap", () => {
     await user.click(screen.getByRole("button", { name: "Toggle menu" }));
     const drawer = container.querySelector(".sidebar") as HTMLElement;
     const cancel = screen.getByRole("button", { name: "Cancel" });
+    // The drawer takes focus two frames after it opens; wait for that, or it
+    // pulls focus away from Cancel again in the middle of the test.
+    await waitFor(() => expect(drawer.contains(document.activeElement)).toBe(true));
     cancel.focus();
     await user.tab();
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Confirm" }));
