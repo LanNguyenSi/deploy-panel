@@ -35,8 +35,9 @@ export default function Sidebar() {
   // Mirrors the 768px breakpoint in globals.css: below it the sidebar is an
   // off-canvas drawer and must leave the tab order while closed. Read through
   // useSyncExternalStore so a client render sees the real viewport at once and
-  // hydration of server markup (server snapshot: desktop) re-renders with it
-  // instead of keeping the server's attribute.
+  // hydration of server markup (server snapshot: desktop, which carries no
+  // inert attribute) re-renders with it, and the layout effect below then
+  // holds the closed drawer inert.
   const isMobile = useSyncExternalStore(subscribeMobile, getIsMobile, () => false);
 
   const drawerRef = useRef<HTMLDivElement>(null);
@@ -75,9 +76,13 @@ export default function Sidebar() {
         return;
       }
       // Wrap Tab inside the drawer. wrapTabFocus also pulls focus in when it
-      // sits outside (on the body after a click on the overlay).
+      // sits outside, but only from the body (after a click on the overlay):
+      // another element holding focus, such as the input of a prompt dialog
+      // that is not on the layer stack, keeps its Tab.
       const drawer = drawerRef.current;
       if (e.key !== "Tab" || !drawer) return;
+      const active = document.activeElement;
+      if (active && active !== document.body && !drawer.contains(active)) return;
       wrapTabFocus(e, drawer, Array.from(drawer.querySelectorAll<HTMLElement>(FOCUSABLE)));
     }
     document.addEventListener("keydown", onKey);

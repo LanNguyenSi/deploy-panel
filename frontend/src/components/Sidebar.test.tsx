@@ -601,6 +601,28 @@ describe("Sidebar mobile drawer Tab wrap", () => {
     expect(document.activeElement).toBe(expected(items));
   });
 
+  it("Tab in a focused element outside the drawer that is not the body is left alone", async () => {
+    mockViewport(true);
+    const user = userEvent.setup();
+    const { container } = render(
+      <div className="app-layout">
+        <Sidebar />
+        <div className="app-content">
+          <input aria-label="outside input" />
+          <button>after input</button>
+        </div>
+      </div>,
+    );
+    await user.click(screen.getByRole("button", { name: "Toggle menu" }));
+    const drawer = container.querySelector(".sidebar") as HTMLElement;
+    await waitFor(() => expect(drawer.contains(document.activeElement)).toBe(true));
+    const input = screen.getByLabelText("outside input");
+    input.focus();
+    await user.tab();
+    expect(drawer.contains(document.activeElement)).toBe(false);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "after input" }));
+  });
+
   it("Tab with focus on the body goes to the confirm dialog, not the drawer, while both are open", async () => {
     mockViewport(true);
     const user = userEvent.setup();
@@ -655,6 +677,25 @@ describe("Escape with the drawer and a confirm dialog open together", () => {
     await user.keyboard("{Escape}");
     expect(menuBtn).toHaveAttribute("aria-expanded", "false");
     expect(drawer).not.toHaveClass("sidebar-open");
+  });
+
+  it("after the dialog closes, focus is back on the drawer item that had it, not the first one", async () => {
+    mockViewport(true);
+    const user = userEvent.setup();
+    const { container } = render(shellTree());
+    const drawer = container.querySelector(".sidebar") as HTMLElement;
+    await user.click(screen.getByRole("button", { name: "Toggle menu" }));
+    await waitFor(() => expect(drawer.contains(document.activeElement)).toBe(true));
+    const item = screen.getByRole("link", { name: "Deploys" });
+    item.focus();
+    // The dialog is opened with a plain click(), which leaves focus where it is
+    // (the opener is the drawer item).
+    act(() => screen.getByRole("button", { name: "open confirm" }).click());
+    await waitFor(() => expect(screen.getByRole("dialog", { name: "Deploy" })).toBeInTheDocument());
+    await frames();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Deploy" })).not.toBeInTheDocument());
+    expect(document.activeElement).toBe(item);
   });
 
   it("the drawer does not take focus out of the dialog when it opens", async () => {
