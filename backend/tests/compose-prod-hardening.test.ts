@@ -8,8 +8,10 @@ import yaml from "js-yaml";
  * Static guards for the prod compose hardening (docs/configuration.md,
  * "Docker deployment" / "Production checklist"):
  *   1. docker-compose.prod.yml fails closed on POSTGRES_PASSWORD (both the
- *      db service and the backend DATABASE_URL) and on ALLOWED_GITHUB_LOGINS
- *      (empty = "any verified GitHub user", never a prod default). The
+ *      db service and the backend DATABASE_URL), on ALLOWED_GITHUB_LOGINS
+ *      (empty = "any verified GitHub user", never a prod default) and on
+ *      PANEL_TOKEN and APP_SECRETS_KEY (an empty value fails the backend's
+ *      config check, so the stack must not start without them). The
  *      dev file keeps its fallbacks so local dev keeps working.
  *   2. Every prod service rotates its logs (json-file 10m x 5) and has a
  *      mem_limit, a cpus cap and a pids_limit.
@@ -91,6 +93,17 @@ describe("docker-compose.prod.yml: fail-closed env wiring", () => {
     expect(prodText).toMatch(/\$\{ALLOWED_GITHUB_LOGINS:\?[^}]*\}/);
     expect(prodText).not.toMatch(/ALLOWED_GITHUB_LOGINS:-/);
   });
+
+  it.each(["PANEL_TOKEN", "APP_SECRETS_KEY"])(
+    "requires %s with :? (no bare forwarding, no empty-value fallback)",
+    (name) => {
+      // Parsed backend environment, not the raw text: a commented-out line or
+      // a renamed key would still match a text regex.
+      const env = prod.services.backend.environment as Record<string, string>;
+      expect(env[name]).toMatch(new RegExp(`^\\$\\{${name}:\\?[^}]+\\}$`));
+      expect(prodText).not.toMatch(new RegExp(`\\$\\{${name}(:-|\\})`));
+    },
+  );
 
   it("dev keeps its fallbacks: POSTGRES_PASSWORD deploy_panel and empty ALLOWED_GITHUB_LOGINS", () => {
     expect(devText).toContain("${POSTGRES_PASSWORD:-deploy_panel}");
