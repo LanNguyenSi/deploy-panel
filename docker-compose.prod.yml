@@ -82,11 +82,16 @@ services:
       # Reserved: nothing reads it today and startup does not require it.
       # When set it must be at least 16 characters; empty counts as unset.
       SESSION_SECRET: ${SESSION_SECRET:-}
-      PANEL_TOKEN: ${PANEL_TOKEN}
+      # PANEL_TOKEN and APP_SECRETS_KEY fail closed like ALLOWED_GITHUB_LOGINS:
+      # an unset or empty value stops `compose up` before any container
+      # starts, with the variable named. Bare forwarding handed the backend an
+      # empty string, which fails its startup config check, so it crashlooped
+      # (and a rollback reads the same .env and crashlooped with it).
+      PANEL_TOKEN: ${PANEL_TOKEN:?PANEL_TOKEN must be set}
       # Encrypts per-app secrets at rest (see docs/configuration.md#app-secrets).
       # Required before any AppSecret is stored/read in production — the
       # backend throws rather than silently falling back to a weak dev key.
-      APP_SECRETS_KEY: ${APP_SECRETS_KEY}
+      APP_SECRETS_KEY: ${APP_SECRETS_KEY:?APP_SECRETS_KEY must be set}
       CORS_ORIGINS: ${PANEL_PUBLIC_ORIGIN:-https://deploy-panel.opentriologue.ai}
       FRONTEND_URL: ${PANEL_PUBLIC_ORIGIN:-https://deploy-panel.opentriologue.ai}
       NODE_ENV: production
