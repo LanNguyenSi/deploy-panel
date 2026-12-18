@@ -92,6 +92,14 @@ describe("docker-compose.prod.yml: fail-closed env wiring", () => {
     expect(prodText).not.toMatch(/ALLOWED_GITHUB_LOGINS:-/);
   });
 
+  it.each(["PANEL_TOKEN", "APP_SECRETS_KEY"])(
+    "requires %s with :? (no bare forwarding, no empty-value fallback)",
+    (name) => {
+      expect(prodText).toMatch(new RegExp(`\\$\\{${name}:\\?[^}]+\\}`));
+      expect(prodText).not.toMatch(new RegExp(`\\$\\{${name}(:-|\\})`));
+    },
+  );
+
   it("dev keeps its fallbacks: POSTGRES_PASSWORD deploy_panel and empty ALLOWED_GITHUB_LOGINS", () => {
     expect(devText).toContain("${POSTGRES_PASSWORD:-deploy_panel}");
     expect(devText).toMatch(/ALLOWED_GITHUB_LOGINS:-\}/);
