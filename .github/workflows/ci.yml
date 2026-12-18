@@ -349,7 +349,7 @@ jobs:
           # standalone layout change or a missing runtime file would
           # otherwise first show up in production.
           docker compose -f docker-compose.yml -f docker-compose.ci.yml \
-            up -d --build frontend
+            up -d --build --no-deps frontend
 
       - name: Wait for frontend healthcheck
         run: |
@@ -377,7 +377,7 @@ jobs:
             fi
             sleep 1
           done
-          echo "frontend did not become healthy within 180s (last status: $status)" >&2
+          echo "frontend not healthy (last status: $status after ${i}s, limit 180s)" >&2
           docker compose -f docker-compose.yml -f docker-compose.ci.yml logs --tail=200 --no-color frontend
           exit 1
 
@@ -395,7 +395,7 @@ jobs:
               ;;
           esac
 
-      - name: Dump backend logs on failure
+      - name: Dump stack logs on failure
         if: failure()
         run: |
           echo '=== backend logs (last 500 lines) ==='
