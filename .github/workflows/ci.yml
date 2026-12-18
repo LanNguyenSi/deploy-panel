@@ -283,8 +283,9 @@ jobs:
     # only a running stack + real DB-backed query catches it.
     #
     # Spins up db + backend from the PR's code, waits for health,
-    # runs scripts/smoke-check.sh, and fails the job if any hard
-    # check trips.
+    # runs scripts/smoke-check.sh, then starts the frontend image,
+    # waits for its Docker healthcheck and requests /login. The job
+    # fails if any hard check trips.
     #
     # Gated on the cheap static jobs so a typo doesn't burn ~4min of
     # docker build + compose bring-up before surfacing.
@@ -341,11 +342,66 @@ jobs:
           DEPLOY_PANEL_URL: http://localhost:3001
         run: ./scripts/smoke-check.sh
 
-      - name: Dump backend logs on failure
+      - name: Start frontend
+        run: |
+          # Built from the PR's code with the same compose files as the
+          # backend. The image is only ever built elsewhere in CI, so a
+          # standalone layout change or a missing runtime file would
+          # otherwise first show up in production.
+          docker compose -f docker-compose.yml -f docker-compose.ci.yml \
+            up -d --build --no-deps frontend
+
+      - name: Wait for frontend healthcheck
+        run: |
+          # Bound: 180s. The Dockerfile healthcheck reports healthy by
+          # about 5s after the container starts (a success inside the 15s
+          # start period counts) and unhealthy by about 31s to 50s, so
+          # 180s leaves ample headroom for a loaded runner; the image
+          # build itself is not part of this wait (the step above
+          # finishes it). Fails at once on `unhealthy` or when the
+          # container is not running.
+          cid=$(docker compose -f docker-compose.yml -f docker-compose.ci.yml ps -a -q frontend)
+          if [ -z "$cid" ]; then
+            echo "frontend container not found" >&2
+            exit 1
+          fi
+          status=unknown
+          for i in $(seq 1 180); do
+            status=$(docker inspect --format '{{if .State.Running}}{{if .State.Health}}{{.State.Health.Status}}{{else}}no-healthcheck{{end}}{{else}}not-running{{end}}' "$cid")
+            echo "frontend health after ${i}s: $status"
+            if [ "$status" = healthy ]; then
+              exit 0
+            fi
+            if [ "$status" != starting ]; then
+              break
+            fi
+            sleep 1
+          done
+          echo "frontend not healthy (last status: $status after ${i}s, limit 180s)" >&2
+          docker compose -f docker-compose.yml -f docker-compose.ci.yml logs --tail=200 --no-color frontend
+          exit 1
+
+      - name: Check frontend serves /login
+        run: |
+          # /login is served without a session. Follow redirects and
+          # require a 2xx on the final response.
+          code=$(curl -sS -L -o /dev/null -w '%{http_code}' --max-time 30 http://localhost:3000/login)
+          echo "frontend GET /login -> HTTP $code"
+          case "$code" in
+            2??) ;;
+            *)
+              echo "frontend /login did not answer 2xx" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Dump stack logs on failure
         if: failure()
         run: |
           echo '=== backend logs (last 500 lines) ==='
           docker compose -f docker-compose.yml -f docker-compose.ci.yml logs --tail=500 --no-color backend
+          echo '=== frontend logs (last 500 lines) ==='
+          docker compose -f docker-compose.yml -f docker-compose.ci.yml logs --tail=500 --no-color frontend
           echo '=== db logs (last 500 lines) ==='
           docker compose -f docker-compose.yml -f docker-compose.ci.yml logs --tail=500 --no-color db
 

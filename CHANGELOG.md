@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **semver 7.8.6 in the lockfiles.** Lockfile-only update of 2 vulnerable records for GHSA-rfgr-cjwv-66j6 (moderate; quadratic CPU use when parsing a crafted version range). No source or dependency-range changes.
 - **vite 8.3.8 in the lockfiles.** Lockfile-only update for GHSA-p4f5-76q4-ffq7 (critical; code execution through a Vite dev server that is exposed to the network), together with the packages the new release needs. No source or dependency-range changes.
 
+### Changed
+
+- The CI `smoke` job now also starts the frontend image from the PR's code with the same compose files as the backend (`docker compose -f docker-compose.yml -f docker-compose.ci.yml up -d --build frontend`), waits up to 180 s for its Docker healthcheck to report `healthy` (failing at once on `unhealthy` or a stopped container, with the frontend container log) and requires a 2xx from `GET /login` on port 3000 with redirects followed. Before, CI only built the frontend image, so a Next.js standalone layout change or a runtime file missing from the image would have first failed in production. The failure log dump now includes the frontend logs; teardown (`down -v`) already covered every service.
+
 ### Fixed
 
 - `docker-compose.prod.yml` now requires `PANEL_TOKEN` and `APP_SECRETS_KEY` (`${VAR:?...}`, like `ALLOWED_GITHUB_LOGINS`): an unset or empty value stops `compose up` before any container starts, with an error naming the variable. They were forwarded bare, so a missing value reached the backend as an empty string, failed its startup config validation and crashlooped it, and a rollback that reads the same `.env` crashlooped with it. Upgrade note: a prod `.env` without these two variables now fails at `compose up` with a named message instead of crashlooping the backend; set both before the next deploy. `docs/configuration.md` states what happens under the prod compose file and in a backend started otherwise (500 on authenticated routes with no token in production); "leave it unset rather than empty" now applies to development only. Tests: `backend/tests/compose-prod-hardening.test.ts`.
