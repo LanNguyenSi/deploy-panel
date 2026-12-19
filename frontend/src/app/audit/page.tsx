@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getAuditLog, type AuditEntry } from "@/lib/api";
 import { AUDIT_ACTIONS } from "@/lib/audit-actions";
 import { EmptyStateIcon } from "@/components/EmptyStateIcon";
@@ -14,16 +14,23 @@ export default function AuditPage() {
   const [actionFilter, setActionFilter] = useState("");
   const [page, setPage] = useState(0);
   const limit = 50;
+  // A new load invalidates the responses still in flight: changing the
+  // select with the arrow keys can start one request per step, and an older
+  // answer must not replace the list of the choice that is active now.
+  const requestId = useRef(0);
 
   async function load() {
+    const id = ++requestId.current;
     try {
       const data = await getAuditLog({ action: actionFilter || undefined, limit, offset: page * limit });
+      if (id !== requestId.current) return;
       setEntries(data.entries);
       setTotal(data.total);
     } catch (err) {
+      if (id !== requestId.current) return;
       console.error("Failed to load audit log:", err);
     } finally {
-      setLoading(false);
+      if (id === requestId.current) setLoading(false);
     }
   }
 
@@ -39,18 +46,16 @@ export default function AuditPage() {
           <h1 className="page-title">Audit Log</h1>
           <p className="page-subtitle">{total} event{total !== 1 ? "s" : ""}</p>
         </div>
-        <div className="filter-group" role="group" aria-label="Filter by action">
+        <select
+          value={actionFilter}
+          onChange={(e) => { setActionFilter(e.target.value); setPage(0); }}
+          className="select-native select-filter"
+          aria-label="Filter by action"
+        >
           {FILTER_OPTIONS.map((opt) => (
-            <button
-              key={opt.value}
-              onClick={() => { setActionFilter(opt.value); setPage(0); setLoading(true); }}
-              className={`btn btn-sm ${actionFilter === opt.value ? "btn-primary" : "btn-secondary"}`}
-              aria-pressed={actionFilter === opt.value}
-            >
-              {opt.label}
-            </button>
+            <option key={opt.value} value={opt.value}>{opt.label}</option>
           ))}
-        </div>
+        </select>
       </div>
 
       {loading ? (

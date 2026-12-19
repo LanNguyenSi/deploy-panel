@@ -1101,6 +1101,13 @@ a.status-row:hover .status-row-subject {
   box-shadow: 0 0 0 3px var(--focus-ring);
 }
 
+/* Page-level filter selects (audit action filter). Shares the compact
+   .select-native look but caps the width at the container so the longest
+   option label cannot widen the page past a small viewport. */
+.select-filter {
+  max-width: 100%;
+}
+
 /* ── Skeleton ───────────────────────────────────────────────────── */
 
 .skeleton {
@@ -1379,6 +1386,16 @@ a.status-row:hover .status-row-subject {
   .mobile-close-btn,
   .mobile-menu-btn {
     min-height: 44px;
+  }
+
+  /* The audit filter select gets the same touch target without the shared
+     compact .select-native (used in table cells and on the server page's
+     tag select) growing one. Symmetric padding keeps the label centred
+     even where the engine does not centre select text itself. */
+  .select-filter {
+    min-height: 44px;
+    padding-top: 0.75rem;
+    padding-bottom: 0.75rem;
   }
 
   .mobile-close-btn,
