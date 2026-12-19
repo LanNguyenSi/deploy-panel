@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-19
+
+### Upgrade notes
+
+- `docker-compose.prod.yml` now requires `PANEL_TOKEN` and `APP_SECRETS_KEY` (see the Fixed entry on the compose hardening): both must be set and non-empty in the prod `.env` before the deploy, or `docker compose up` stops before any container starts with an error naming the variable. Set both before the next deploy; a stack that left either unset or empty now fails at `compose up` with a named message instead of crashlooping the backend, and a rollback that reads the same `.env` fails with it.
+- The action hardening (see the Security entry) reaches a workflow only by moving its `uses:` pin to `v0.11.0`. There, a preflight answer that is not exactly one JSON object (empty, `null`, an array, unparsable) ends the "Preflight checks" step with a fixed error even with `force: true`, where the action pinned at `v0.10.0` or earlier let such a body through.
+
 ### Security
 
 - The action no longer prints or writes raw panel text. The "Trigger deploy" step accepts only a UUID as the deploy id: any other value (a line break, `null`, a path) ends the step with a fixed message that the deploy may be running, without the value and without a second start. The poll step writes and prints only a known status (`success`, `failed`, `rolled_back`, `interrupted`, `running`); another value ends the run with `status=error`. Preflight check names and messages and deploy step names have control characters replaced by spaces, the older `##[` command opener broken and the text cut to 200 characters; the response body printed when a step gives up gets the same treatment (cut to 2000 characters, every line prefixed). So no panel field can start a workflow command, in either the `::` or the `##[` form, or add an output line. A preflight body that is not exactly one JSON object (empty, `null`, an array, unparsable) ends the step with a fixed error and a closed log group, also with `force: true`. Tests: `backend/tests/action-trigger-retry.test.ts`, `backend/tests/action-poll.test.ts`.
