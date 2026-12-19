@@ -1,13 +1,14 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AUDIT_ACTIONS } from "@/lib/audit-actions";
 import AuditPage from "./page";
 
-// The audit page renders one event twice: the filter pill shows the label map's
-// label, the ActionBadge used to render the raw action string. These tests pin
-// both to the single AUDIT_ACTIONS label map, and pin the map to the action
-// strings the backend actually writes (verified with `rg -n "audit\(" backend/src`).
+// The audit page renders one event twice: the filter select's option shows
+// the label map's label, the ActionBadge renders the same label. These tests
+// pin both to the single AUDIT_ACTIONS label map, and pin the map to the
+// action strings the backend actually writes (verified with
+// `rg -n "audit\(" backend/src`).
 
 vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
@@ -76,6 +77,16 @@ async function renderPage() {
   return user;
 }
 
+function filterSelect(): HTMLSelectElement {
+  return screen.getByRole("combobox", { name: "Filter by action" });
+}
+
+function optionOf(label: string): HTMLOptionElement {
+  // The labels also appear as badges in the table, so read the option
+  // inside the select, not by text alone.
+  return within(filterSelect()).getByRole("option", { name: label });
+}
+
 function rowOf(target: string): HTMLTableRowElement {
   const cell = screen.getByText(target);
   const row = cell.closest("tr");
@@ -93,18 +104,18 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-describe("AuditPage - one label map for badges and pills", () => {
+describe("AuditPage - one label map for badges and filter options", () => {
   it("shows a known action's badge as its label, never the raw value", async () => {
     await renderPage();
     expect(badgeOf("agent-tasks")).toHaveTextContent("Env updated");
     expect(screen.queryByText("app.env.updated")).not.toBeInTheDocument();
   });
 
-  it("the badge and the filter pill of the same action carry the same label", async () => {
+  it("the badge and the filter option of the same action carry the same label", async () => {
     await renderPage();
-    const pill = screen.getByRole("button", { name: "Server created" });
+    const option = optionOf("Server created");
     expect(badgeOf("vps-01")).toHaveTextContent("Server created");
-    expect(badgeOf("vps-01").textContent).toBe(pill.textContent);
+    expect(badgeOf("vps-01").textContent).toBe(option.textContent);
   });
 
   it("an unknown action keeps rendering its raw value with badge-neutral", async () => {
@@ -119,28 +130,69 @@ describe("AuditPage - one label map for badges and pills", () => {
     );
   });
 
-  it("every real backend action has a filter pill with the map's label", async () => {
+  it("the filter offers All actions first and every real action with the map's label, in order", async () => {
     await renderPage();
-    for (const [, label] of REAL_ACTIONS) {
-      expect(screen.getByRole("button", { name: label })).toBeInTheDocument();
-    }
+    const options = within(filterSelect()).getAllByRole("option");
+    expect(options.map((o) => o.textContent)).toEqual([
+      "All actions",
+      ...AUDIT_ACTIONS.map((a) => a.label),
+    ]);
+    expect(options[0]).toHaveTextContent("All actions");
+    expect(filterSelect()).toHaveValue("");
   });
 
-  it("clicking a pill queries that action and presses it; All actions clears the filter", async () => {
-    const user = await renderPage();
-    await user.click(screen.getByRole("button", { name: "Env updated" }));
-    await waitFor(() =>
-      expect(mGetAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: "app.env.updated" })),
-    );
-    expect(screen.getByRole("button", { name: "Env updated" })).toHaveAttribute("aria-pressed", "true");
+  it("choosing an action queries it from the first page, also from a later page; All actions clears the filter", async () => {
+    const bigPage = {
+      entries: Array.from({ length: 50 }, (_, i) => entry(`au-b${i}`, "deploy", `deploys-${i}`)),
+      total: 60,
+    };
+    mGetAuditLog.mockResolvedValue(bigPage);
+    const user = userEvent.setup();
+    render(<AuditPage />);
+    await screen.findByText("deploys-0");
 
-    await user.click(screen.getByRole("button", { name: "All actions" }));
+    await user.click(screen.getByRole("button", { name: "Next" }));
     await waitFor(() =>
-      expect(mGetAuditLog).toHaveBeenLastCalledWith(expect.objectContaining({ action: undefined })),
+      expect(mGetAuditLog).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 50 })),
     );
+
+    await user.selectOptions(filterSelect(), "app.env.updated");
+    await waitFor(() =>
+      expect(mGetAuditLog).toHaveBeenLastCalledWith(
+        expect.objectContaining({ action: "app.env.updated", offset: 0 }),
+      ),
+    );
+    expect(filterSelect()).toHaveValue("app.env.updated");
+
+    await user.selectOptions(filterSelect(), optionOf("All actions"));
+    await waitFor(() =>
+      expect(mGetAuditLog).toHaveBeenLastCalledWith(
+        expect.objectContaining({ action: undefined, offset: 0 }),
+      ),
+    );
+    expect(filterSelect()).toHaveValue("");
   });
 
-  it("re-renders the rows a pill's fetch returns through the same label map", async () => {
+  it("the select shows the active choice while loading and in the empty state", async () => {
+    const resolvers: Array<(value: unknown) => void> = [];
+    mGetAuditLog.mockImplementation(() => new Promise((resolve) => resolvers.push(resolve)));
+    const user = userEvent.setup();
+    render(<AuditPage />);
+    await waitFor(() => expect(resolvers).toHaveLength(1));
+    await act(async () => resolvers[0](AUDIT_LIST));
+    await screen.findByText("vps-01");
+
+    await user.selectOptions(filterSelect(), "app.secret.set");
+    await waitFor(() => expect(resolvers).toHaveLength(2));
+    expect(filterSelect()).toHaveValue("app.secret.set");
+    expect(document.querySelector(".skeleton")).toBeInTheDocument();
+
+    await act(async () => resolvers[1]({ entries: [], total: 0 }));
+    await screen.findByText("No audit entries");
+    expect(filterSelect()).toHaveValue("app.secret.set");
+  });
+
+  it("re-renders the rows a filter's fetch returns through the same label map", async () => {
     mGetAuditLog
       .mockResolvedValueOnce(AUDIT_LIST)
       .mockResolvedValue({ entries: [entry("au-4", "app.secret.set", "telerithm")], total: 1 });
@@ -148,10 +200,59 @@ describe("AuditPage - one label map for badges and pills", () => {
     render(<AuditPage />);
     await screen.findByText("vps-01");
 
-    await user.click(screen.getByRole("button", { name: "Secret set" }));
+    await user.selectOptions(filterSelect(), "app.secret.set");
     await screen.findByText("telerithm");
     expect(badgeOf("telerithm")).toHaveTextContent("Secret set");
     expect(screen.queryByText("app.secret.set")).not.toBeInTheDocument();
+  });
+
+  it("a late answer for a superseded filter choice does not reach the list", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const pending = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+    mGetAuditLog.mockImplementation((params: { action?: string }) =>
+      new Promise((resolve, reject) => pending.set(params.action ?? "", { resolve, reject })),
+    );
+    const user = userEvent.setup();
+    render(<AuditPage />);
+    await waitFor(() => expect(pending.has("")).toBe(true));
+    await user.selectOptions(filterSelect(), "app.env.updated");
+    await waitFor(() => expect(pending.has("app.env.updated")).toBe(true));
+
+    // The first request answers (with an error) while the new choice is
+    // still loading: superseded, so nothing is logged and the list stays
+    // in its loading state instead of showing an old choice's answer.
+    await act(async () => {
+      pending.get("")!.reject(new Error("stale answer"));
+      await Promise.resolve();
+    });
+    expect(errors).not.toHaveBeenCalled();
+    expect(document.querySelector(".skeleton")).toBeInTheDocument();
+    expect(screen.queryByText("vps-01")).not.toBeInTheDocument();
+
+    await act(async () =>
+      pending.get("app.env.updated")!.resolve({
+        entries: [entry("au-9", "app.env.updated", "fresh-row")],
+        total: 1,
+      }),
+    );
+    await screen.findByText("fresh-row");
+
+    // Arrow-keying two steps starts one request per step; the superseded
+    // answer, landing after the current one, must not replace its list.
+    await user.selectOptions(filterSelect(), "user.login");
+    await waitFor(() => expect(pending.has("user.login")).toBe(true));
+    await user.selectOptions(filterSelect(), "rollback");
+    await waitFor(() => expect(pending.has("rollback")).toBe(true));
+    await act(async () =>
+      pending.get("rollback")!.resolve({ entries: [entry("au-10", "rollback", "rb-row")], total: 1 }),
+    );
+    await screen.findByText("rb-row");
+    await act(async () =>
+      pending.get("user.login")!.resolve({ entries: [entry("au-11", "user.login", "login-row")], total: 1 }),
+    );
+    expect(screen.queryByText("login-row")).not.toBeInTheDocument();
+    expect(screen.getByText("rb-row")).toBeInTheDocument();
+    errors.mockRestore();
   });
 });
 

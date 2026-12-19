@@ -104,4 +104,21 @@ describe("globals.css", () => {
     // One declaration only: outside the block the class must change nothing.
     expect(css.match(/\.col-wrap-mobile\s*{/g)).toHaveLength(1);
   });
+
+  // The audit action filter is one native select that carries both
+  // .select-native (shared with the server page's tag select) and
+  // .select-filter. The 44px touch target and the width cap live on
+  // .select-filter alone, so the compact shared select keeps its size.
+  it("gives the filter select its 44px target and width cap without growing the shared select", () => {
+    const compact = rule(".select-native");
+    expect(compact).toContain("padding: 0.3rem 1.5rem 0.3rem 0.5rem;");
+    expect(compact).not.toMatch(/min-height|max-width/);
+
+    expect(rule(".select-filter")).toContain("max-width: 100%");
+
+    const mobile = mediaBlock("(max-width: 768px)");
+    expect(mobile).toMatch(/\.select-filter\s*{\s*min-height:\s*44px;/);
+    // Exactly the two rules above: no other .select-filter block exists.
+    expect(css.match(/\.select-filter\s*{/g)).toHaveLength(2);
+  });
 });
