@@ -171,6 +171,8 @@ if [ "$#" -eq 0 ]; then
   reject "an empty file" ""
   reject "a comment-only file" "# nothing here
 "
+  reject "a null document" "~
+"
   reject "a scalar" "just text
 "
   reject "a list" "- health: /h
