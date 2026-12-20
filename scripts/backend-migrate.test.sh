@@ -551,14 +551,15 @@ PRISMA_SCHEMA_DISABLE_ADVISORY_LOCK=1 run_migrate
 check "stale history next to tables, Prisma's lock disabled: still exit 1" test "${RC}" -eq 1
 check "stale history next to tables, Prisma's lock disabled: with the existing message" has_text "no migration is finished"
 check "stale history next to tables, Prisma's lock disabled: nothing changed" test "$(db_state)" = "${BEFORE}"
-# A variable that is set but empty counts as set (Prisma only asks whether it exists).
+# The script does not interpret the value: any value counts as set, an empty one too (refusing is always safe;
+# Prisma itself still takes its lock for an empty value, so only the script's own reading is pinned here).
 new_db rf_nolock_empty
 sql "${DB}" "${HISTORY_DDL}" >/dev/null
 sql "${DB}" "${OPEN_BASELINE}" >/dev/null
 BEFORE="$(db_state)"
 PRISMA_SCHEMA_DISABLE_ADVISORY_LOCK='' run_migrate
-check "interrupted baseline, Prisma's lock disabled by an empty value: exit 1" test "${RC}" -eq 1
-check "interrupted baseline, Prisma's lock disabled by an empty value: history and tables unchanged" test "$(db_state)" = "${BEFORE}"
+check "interrupted baseline, the lock variable set but empty (counts as set): exit 1" test "${RC}" -eq 1
+check "interrupted baseline, the lock variable set but empty: history and tables unchanged" test "$(db_state)" = "${BEFORE}"
 
 # Prisma's lock can be disabled where the script cannot see it (an .env file the CLI loads, the
 # other process): a free lock then proves nothing, but a baseline that runs is a write transaction.
