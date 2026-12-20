@@ -26,8 +26,10 @@
 #      npx process runs at start, so it works with no network beyond the
 #      database.
 #
-# Retry only the "could not check" outcome (migrate.sh exit 3, typically the
-# database is not accepting connections yet: the boot race). Any other
+# Retry only the "could not check" outcome (migrate.sh exit 3: typically the
+# database is not accepting connections yet, the boot race, or another process
+# holds Prisma's migration lock or, in a database without tables, has a write
+# transaction open and is applying migrations). Any other
 # non-zero exit is definitive (the database differs from the baseline schema,
 # or has a history table without a finished migration, and was left untouched;
 # or a migration failed) and ends the container at once.
@@ -85,7 +87,7 @@ while [ "$attempt" -le "$MAX_ATTEMPTS" ]; do
 
   if [ "$attempt" -eq "$MAX_ATTEMPTS" ]; then
     echo "[entrypoint] migrations could not be checked after $MAX_ATTEMPTS attempts, exiting."
-    echo "[entrypoint] Check the Prisma error above: the database is not reachable or refuses the credentials."
+    echo "[entrypoint] Check the message above: the database is not reachable, refuses the credentials, or another migration kept the migration lock for every attempt (it was still running, or a session holds it), or a session kept a write transaction open in the empty database."
     exit 1
   fi
 

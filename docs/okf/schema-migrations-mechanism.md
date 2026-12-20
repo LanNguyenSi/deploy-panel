@@ -3,7 +3,7 @@ type: overview
 title: Schema migrations mechanism, committed Prisma migrations applied by migrate.sh
 description: Every path that applies the schema (Docker entrypoint, local `make db-migrate`) runs backend/scripts/migrate.sh, which uses `prisma migrate deploy` against the committed baseline migration, baselines a db-push database only when it equals the frozen baseline.prisma, and never runs `prisma db push`; relay rollbacks restore code, not the schema.
 tags: [prisma, migrations, entrypoint, rollback]
-timestamp: 2026-12-02T12:31:42Z
+timestamp: 2026-12-20T13:20:28Z
 sources:
   - backend/prisma/migrations/README.md
   - backend/scripts/migrate.sh
@@ -33,7 +33,8 @@ holds the cross-file picture.
 - **Docker / production**: `backend/backend-entrypoint.sh` runs it before
   `exec`ing the server, so the port only binds after the migrations applied
   and the relay's health check cannot pass earlier. It retries only the
-  script's exit 3 ("could not check", the db-not-ready race); exit 1 (a
+  script's exit 3 ("could not check": the db-not-ready race, or another
+  migration is running); exit 1 (a
   differing database, a failed migration) is final and the container exits.
 - **Local dev**: the root `Makefile`'s `db-migrate` target (also run by
   `make setup`; `db-push` survives only as an alias of it) and
@@ -53,7 +54,21 @@ database equals [`baseline.prisma`](../../backend/prisma/baseline.prisma), then
 `migrate deploy` applies every later migration; otherwise it exits 1 and changes
 nothing. A history table with no finished migration next to application tables
 is refused too (the baseline SQL would fail on the existing tables and leave a
-failed row that blocks every start).
+failed row that blocks every start), unless another process holds Prisma's
+migration advisory lock (key 72707369, which `prisma db execute` does not take):
+then it exits 3 and the entrypoint retries. A finished history next to tables in
+which the baseline is not finished is refused as well, when the database has
+tables or other objects of the application (an extension's objects do not
+count); extra finished migrations
+this release does not know (a code rollback) are accepted. In an empty database
+the one open baseline row of a killed start (no error, no applied step) is
+marked as rolled back, never as applied, by one transaction that holds the lock
+and re-checks that nothing exists and no other write transaction is open (a
+running baseline is one, also when its lock is disabled where the script cannot
+see it); while the lock is held or such a transaction is open it exits 3. Any
+other open row is left to Prisma's `P3009`. With
+`PRISMA_SCHEMA_DISABLE_ADVISORY_LOCK` set in the script's environment nothing is
+resolved automatically.
 
 `baseline.prisma` is the frozen copy of `schema.prisma` at the baseline. The
 comparison must use it, not the current `schema.prisma`: once a second

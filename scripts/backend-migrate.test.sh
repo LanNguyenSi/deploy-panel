@@ -17,6 +17,14 @@
 # nullable column on servers) and a schema.prisma extended by the same column;
 # nothing of it is committed.
 #
+# A history table without a finished migration is the other group of scenarios:
+# next to tables it is refused (exit 1), unless another process holds Prisma's
+# migration advisory lock (exit 3, the entrypoint retries); in an empty database
+# the interrupted baseline of a killed start (the only open row, no error, no
+# step) is marked as rolled back and every migration applied, and every other
+# open row is left alone. A finished history without the baseline, next to
+# tables, is refused; one with the baseline and extra finished migrations is not.
+#
 # plus the entrypoint's retry loop (database not ready, then ready; never
 # ready; a definitive failure is not retried), its validation of
 # MIGRATE_MAX_ATTEMPTS and MIGRATE_RETRY_DELAY, and every "could not check"
@@ -75,7 +83,9 @@ cleanup() {
   for d in "${DBS[@]:-}"; do
     [ -n "${d}" ] && sql postgres "DROP DATABASE IF EXISTS ${d} WITH (FORCE)" >/dev/null 2>&1
   done
+  [ -n "${LOW_ROLE:-}" ] && sql postgres "DROP ROLE IF EXISTS ${LOW_ROLE}" >/dev/null 2>&1
   [ -n "${LATE_PID:-}" ] && kill "${LATE_PID}" 2>/dev/null
+  [ -n "${HOLD_PID:-}" ] && kill "${HOLD_PID}" 2>/dev/null
   # WORK_DIR is the exact directory mktemp printed below, holding only this run's files.
   [ -n "${WORK_DIR:-}" ] && [ -d "${WORK_DIR}" ] && rm -rf "${WORK_DIR}"
 }
@@ -90,7 +100,17 @@ cat > "${STUB}" <<'STUBEOF'
 # Test stub for PRISMA_CLI: passes every call through to the real CLI ($STUB_REAL)
 # except the STUB_FAIL_NTH-th call (or every call when it is "all") whose first
 # two arguments equal STUB_FAIL_KEY, e.g. "migrate diff" or "db execute": that
-# call prints an error and exits 1.
+# call prints an error and exits 1. Before the STUB_BEFORE_NTH-th call whose first
+# two arguments equal STUB_BEFORE_KEY it runs the bash script STUB_BEFORE_HOOK: a
+# state change that lands between two probes of the script under test.
+if [ "$1 $2" = "${STUB_BEFORE_KEY:-}" ]; then
+  b=$(cat "$STUB_COUNT.before" 2>/dev/null || echo 0)
+  b=$((b + 1))
+  echo "$b" > "$STUB_COUNT.before"
+  if [ "$b" -eq "${STUB_BEFORE_NTH}" ]; then
+    bash "$STUB_BEFORE_HOOK" </dev/null >/dev/null 2>&1 || { echo "stub: the before-hook failed" >&2; exit 99; }
+  fi
+fi
 if [ "$1 $2" = "${STUB_FAIL_KEY:-}" ]; then
   n=$(cat "$STUB_COUNT" 2>/dev/null || echo 0)
   n=$((n + 1))
@@ -105,10 +125,24 @@ STUBEOF
 chmod +x "${STUB}"
 # stub_on <"command words"> <nth|all>: PRISMA_CLI becomes the stub until stub_off.
 stub_on() {
-  rm -f "${STUB_COUNT}"
+  rm -f "${STUB_COUNT}" "${STUB_COUNT}.before"
   export PRISMA_CLI="${STUB}" STUB_REAL="${PRISMA}" STUB_COUNT STUB_FAIL_KEY="$1" STUB_FAIL_NTH="$2"
 }
-stub_off() { unset PRISMA_CLI STUB_REAL STUB_FAIL_KEY STUB_FAIL_NTH; }
+stub_off() { unset PRISMA_CLI STUB_REAL STUB_FAIL_KEY STUB_FAIL_NTH STUB_BEFORE_KEY STUB_BEFORE_NTH STUB_BEFORE_HOOK; }
+# hook_on <nth> <bash code>: PRISMA_CLI becomes the stub until stub_off, and the code runs
+# (as a bash script that knows sql, hold_lock and hold_writer, DB and LOCK_KEY) just before
+# the nth `prisma db execute` call: a change between two probes of the script under test.
+HOOK="${WORK_DIR}/before-hook.sh"
+hook_on() {
+  {
+    echo '#!/usr/bin/env bash'
+    printf 'PG=%q PG_CONTAINER=%q DB=%q LOCK_KEY=%q THIS_DB=%q HOLD_PID=\n' "${PG}" "${PG_CONTAINER}" "${DB}" "${LOCK_KEY}" "${THIS_DB}"
+    declare -f sql wait_for_one hold_lock hold_writer
+    echo "$2"
+  } > "${HOOK}"
+  rm -f "${STUB_COUNT}" "${STUB_COUNT}.before"
+  export PRISMA_CLI="${STUB}" STUB_REAL="${PRISMA}" STUB_COUNT STUB_BEFORE_KEY="db execute" STUB_BEFORE_NTH="$1" STUB_BEFORE_HOOK="${HOOK}"
+}
 
 PASS=0
 FAIL=0
@@ -139,6 +173,52 @@ finished_rows() { sql "${DB}" "SELECT count(*) FROM _prisma_migrations WHERE fin
 table_count() { sql "${DB}" "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'"; }
 has_column() { test "$(sql "${DB}" "SELECT count(*) FROM information_schema.columns WHERE table_name = 'servers' AND column_name = '$1'")" = 1; }
 has_history_table() { sql "${DB}" "SELECT to_regclass('public._prisma_migrations') IS NOT NULL"; }
+# The migration lock Prisma Migrate takes around every command (advisory lock key).
+LOCK_KEY=72707369
+HOLD_PID=
+# wait_for_one <query>: returns once the query answers 1 (a fixture is ready).
+wait_for_one() {
+  local i=0
+  while [ "$(sql "${DB}" "$1" 2>/dev/null)" != 1 ]; do
+    i=$((i + 1))
+    if [ "${i}" -gt 100 ]; then echo "fixture: not ready: $1" >&2; exit 2; fi
+    sleep 0.2
+  done
+}
+# Locks and sessions are read for this database only: pg_locks and pg_stat_activity cover the
+# whole server, and other databases on it may be in use.
+THIS_DB="SELECT oid FROM pg_database WHERE datname = current_database()"
+# hold_lock <seconds> [sql run just before the session ends]: a background session
+# that holds the lock the way a start that is applying migrations does; returns
+# once the lock is visible in pg_locks. release_lock ends it.
+hold_lock() {
+  sql "${DB}" "SELECT pg_advisory_lock(${LOCK_KEY}); SELECT pg_sleep($1); ${2:-SELECT 1}" >/dev/null 2>&1 &
+  HOLD_PID=$!
+  wait_for_one "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = ${LOCK_KEY} AND granted AND database = (${THIS_DB})"
+}
+release_lock() {
+  sql "${DB}" "SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND objid = ${LOCK_KEY} AND granted AND database = (${THIS_DB})" >/dev/null 2>&1
+  wait "${HOLD_PID}" 2>/dev/null
+  HOLD_PID=
+}
+# hold_writer <seconds>: a background session with a write transaction open (it was assigned a
+# transaction id) and no advisory lock, as a migration that runs with Prisma's lock disabled
+# looks like. end_sessions ends it (and every other session of this database).
+hold_writer() {
+  sql "${DB}" "SELECT txid_current(), pg_sleep($1)" >/dev/null 2>&1 &
+  HOLD_PID=$!
+  wait_for_one "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE l.locktype = 'transactionid' AND l.granted AND a.datname = current_database() AND a.pid <> pg_backend_pid()"
+}
+end_sessions() {
+  sql "${DB}" "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()" >/dev/null 2>&1
+  wait "${HOLD_PID}" 2>/dev/null
+  HOLD_PID=
+}
+# db_state: the history rows (every column the script could change) and the number of application tables.
+db_state() {
+  sql "${DB}" "SELECT coalesce(string_agg(id || '|' || migration_name || '|' || coalesce(finished_at::text, '-') || '|' || coalesce(rolled_back_at::text, '-') || '|' || coalesce(logs, '-') || '|' || applied_steps_count, ',' ORDER BY id), 'none') FROM _prisma_migrations"
+  sql "${DB}" "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name <> '_prisma_migrations'"
+}
 # schema_matches [schema file [root]]: the database equals the schema file.
 schema_matches() { (cd "${2:-${REPO_ROOT}}" && "${PRISMA}" migrate diff --from-url "${URL}" --to-schema-datamodel "${1:-${SCHEMA}}" --exit-code >/dev/null 2>&1); }
 
@@ -210,6 +290,7 @@ check "never ready: first attempt is retried" has_text "migration check attempt 
 check "never ready: second attempt is retried" has_text "migration check attempt 2 failed, retrying in 1s"
 check "never ready: gives up after the last attempt" has_text "could not be checked after 3 attempts"
 check "never ready: the server is not started" lacks_text "SERVER-STARTED"
+check "never ready: the last line names the database as the cause" has_text "the database is not reachable, refuses the credentials, or another migration kept the migration lock"
 
 # The database appears while the entrypoint is retrying.
 (sleep 2; sql postgres "CREATE DATABASE ${DB}" >/dev/null 2>&1) &
@@ -350,6 +431,378 @@ check "history unreadable (third probe fails): exit 3" test "${RC}" -eq 3
 check "history unreadable: says so" has_text "could not read the migration history"
 check "history unreadable: nothing changed" test "$(sql "${DB}" "SELECT count(*) FROM _prisma_migrations")$(sql "${DB}" "SELECT count(*) FROM servers")" = 01
 
+# --- a history without a finished migration: another process, or a cut-off start --
+# The baseline row as a start that was killed during the baseline leaves it: open
+# (no finished_at, no rolled_back_at), no logs, no applied step. A baseline that
+# failed with an SQL error has its error in logs.
+OPEN_BASELINE="INSERT INTO _prisma_migrations (id, checksum, migration_name) VALUES ('x', 'y', '${BASELINE}')"
+BASELINE_SUM="$(node -e 'process.stdout.write(require("crypto").createHash("sha256").update(require("fs").readFileSync(process.argv[1])).digest("hex"))' "${REPO_ROOT}/backend/prisma/migrations/${BASELINE}/migration.sql")"
+FINISH_BASELINE="UPDATE _prisma_migrations SET finished_at = now(), applied_steps_count = 1, checksum = '${BASELINE_SUM}' WHERE migration_name = '${BASELINE}'"
+# A finished migration this release does not know (a later release's).
+FINISH_FOREIGN="INSERT INTO _prisma_migrations (id, checksum, migration_name, finished_at, applied_steps_count) VALUES ('f', 'y', '20271231000000_from_a_later_release', now(), 1)"
+
+# Another process holds the migration lock while the history is unfinished and the tables are there
+# (the other start is applying the baseline). No change, exit 3; the entrypoint retries until it is done.
+legacy_db busy_history
+sql "${DB}" "${HISTORY_DDL}" >/dev/null
+sql "${DB}" "${OPEN_BASELINE}" >/dev/null
+BEFORE="$(db_state)"
+hold_lock 30
+run_migrate
+check "lock held, history unfinished, tables: exit 3" test "${RC}" -eq 3
+check "lock held, history unfinished, tables: says another migration is running" has_text "another migration is running"
+check "lock held, history unfinished, tables: nothing changed" test "$(db_state)" = "${BEFORE}"
+release_lock
+run_migrate
+check "lock free again, history still unfinished, tables: exit 1 (the stale state)" test "${RC}" -eq 1
+check "lock free again: says no migration is finished" has_text "no migration is finished"
+check "lock free again: nothing changed" test "$(db_state)" = "${BEFORE}"
+
+legacy_db busy_retry
+sql "${DB}" "${HISTORY_DDL}" >/dev/null
+sql "${DB}" "${OPEN_BASELINE}" >/dev/null
+hold_lock 4 "${FINISH_BASELINE}"
+ATTEMPTS=15 DELAY=1 run_entrypoint sh -c 'echo SERVER-STARTED'
+release_lock
+check "entrypoint, other start finishes meanwhile: retried" has_text "retrying in 1s"
+check "entrypoint, other start finishes meanwhile: exit 0" test "${RC}" -eq 0
+check "entrypoint, other start finishes meanwhile: server started" has_text "SERVER-STARTED"
+check "entrypoint, other start finishes meanwhile: every migration finished" test "$(finished_rows)" = "${COMMITTED}"
+check "entrypoint, other start finishes meanwhile: the existing row survived" test "$(sql "${DB}" "SELECT count(*) FROM servers")" = 1
+
+# The lock stays held for every attempt: the entrypoint gives up, and its last line fits that cause too.
+legacy_db busy_entry
+sql "${DB}" "${HISTORY_DDL}" >/dev/null
+sql "${DB}" "${OPEN_BASELINE}" >/dev/null
+BEFORE="$(db_state)"
+hold_lock 30
+ATTEMPTS=2 DELAY=1 run_entrypoint sh -c 'echo SERVER-STARTED'
+release_lock
+check "entrypoint, lock held for every attempt: exits non-zero" test "${RC}" -ne 0
+check "entrypoint, lock held for every attempt: the script said another migration is running" has_text "another migration is running"
+check "entrypoint, lock held for every attempt: gives up after the last attempt" has_text "could not be checked after 2 attempts"
+check "entrypoint, lock held for every attempt: the last line also names the held lock" has_text "or another migration kept the migration lock for every attempt"
+check "entrypoint, lock held for every attempt: the server is not started" lacks_text "SERVER-STARTED"
+check "entrypoint, lock held for every attempt: nothing changed" test "$(db_state)" = "${BEFORE}"
+
+# An empty database and the interrupted baseline: marked as rolled back, everything applied.
+new_db cutoff
+sql "${DB}" "${HISTORY_DDL}" >/dev/null
+sql "${DB}" "${OPEN_BASELINE}" >/dev/null
+run_migrate
+check "interrupted baseline: exit 0" test "${RC}" -eq 0
+check "interrupted baseline: says the row was marked as rolled back" has_text "Marked that row as rolled back"
+check "interrupted baseline: the old row is rolled back, not applied" test "$(sql "${DB}" "SELECT count(*) FROM _prisma_migrations WHERE id = 'x' AND rolled_back_at IS NOT NULL AND finished_at IS NULL AND applied_steps_count = 0")" = 1
+check "interrupted baseline: every migration finished" test "$(finished_rows)" = "${COMMITTED}"
+check "interrupted baseline: tables match schema.prisma exactly" schema_matches
+
+# Everything else with an open row is left alone: the start ends with exit 1 (Prisma's P3009) and
+# the history and the tables are exactly as they were. <suffix> <label> <expected rc> <expected text> <setup SQL>
+refused_case() {
+  new_db "$1"
+  sql "${DB}" "${HISTORY_DDL}" >/dev/null
+  sql "${DB}" "$5" >/dev/null
+  BEFORE="$(db_state)"
+  run_migrate
+  check "$2: exit $3" test "${RC}" -eq "$3"
+  check "$2: says '$4'" has_text "$4"
+  check "$2: history and tables unchanged" test "$(db_state)" = "${BEFORE}"
+  check "$2: no migration finished" test "$(finished_rows)" = 0
+}
+refused_case rf_error "baseline row with a recorded error" 1 "P3009" "INSERT INTO _prisma_migrations (id, checksum, migration_name, logs) VALUES ('x', 'y', '${BASELINE}', 'ERROR: relation exists')"
+refused_case rf_other "open row of another migration" 1 "P3009" "INSERT INTO _prisma_migrations (id, checksum, migration_name) VALUES ('x', 'y', '20261202120000_deploy_kind')"
+refused_case rf_two "two open rows" 1 "P3009" "INSERT INTO _prisma_migrations (id, checksum, migration_name) VALUES ('x', 'y', '${BASELINE}'), ('z', 'y', '20261202120000_deploy_kind')"
+refused_case rf_step "baseline row with an applied step" 1 "P3009" "INSERT INTO _prisma_migrations (id, checksum, migration_name, applied_steps_count) VALUES ('x', 'y', '${BASELINE}', 1)"
+# prisma migrate diff does not see a sequence or a view, so only the probe's own transaction does.
+refused_case rf_seq "a sequence in public" 1 "P3009" "${OPEN_BASELINE}; CREATE SEQUENCE leftover_seq"
+refused_case rf_view "a view in public" 1 "P3009" "${OPEN_BASELINE}; CREATE VIEW leftover_view AS SELECT 1"
+refused_case rf_enum "an enum in public" 1 "no migration is finished" "${OPEN_BASELINE}; CREATE TYPE leftover_kind AS ENUM ('a')"
+refused_case rf_table "a table in public" 1 "no migration is finished" "${OPEN_BASELINE}; CREATE TABLE leftover (id integer)"
+# A rolled-back row is not open: the clean baseline row next to it is the only open one.
+new_db rf_rolledback
+sql "${DB}" "${HISTORY_DDL}" >/dev/null
+sql "${DB}" "INSERT INTO _prisma_migrations (id, checksum, migration_name, rolled_back_at) VALUES ('old', 'y', '${BASELINE}', now())" >/dev/null
+sql "${DB}" "${OPEN_BASELINE}" >/dev/null
+run_migrate
+check "an earlier rolled-back row next to the open baseline row: exit 0" test "${RC}" -eq 0
+check "an earlier rolled-back row next to the open baseline row: every migration finished" test "$(finished_rows)" = "${COMMITTED}"
+
+new_db rf_lock
+sql "${DB}" "${HISTORY_DDL}" >/dev/null
+sql "${DB}" "${OPEN_BASELINE}" >/dev/null
+BEFORE="$(db_state)"
+hold_lock 30
+run_migrate
+release_lock
+check "interrupted baseline, lock held: exit 3" test "${RC}" -eq 3
+check "interrupted baseline, lock held: says another migration is running" has_text "another migration is running"
+check "interrupted baseline, lock held: history and tables unchanged" test "$(db_state)" = "${BEFORE}"
+
+new_db rf_nolock
+sql "${DB}" "${HISTORY_DDL}" >/dev/null
+sql "${DB}" "${OPEN_BASELINE}" >/dev/null
+BEFORE="$(db_state)"
+PRISMA_SCHEMA_DISABLE_ADVISORY_LOCK=1 run_migrate
+check "interrupted baseline, Prisma's lock disabled: exit 1 (a free lock proves nothing)" test "${RC}" -eq 1
+check "interrupted baseline, Prisma's lock disabled: history and tables unchanged" test "$(db_state)" = "${BEFORE}"
+legacy_db nolock_tables
+sql "${DB}" "${HISTORY_DDL}" >/dev/null
+BEFORE="$(db_state)"
+PRISMA_SCHEMA_DISABLE_ADVISORY_LOCK=1 run_migrate
+check "stale history next to tables, Prisma's lock disabled: still exit 1" test "${RC}" -eq 1
+check "stale history next to tables, Prisma's lock disabled: with the existing message" has_text "no migration is finished"
+check "stale history next to tables, Prisma's lock disabled: nothing changed" test "$(db_state)" = "${BEFORE}"
+# The script does not interpret the value: any value counts as set, an empty one too (refusing is always safe;
+# Prisma itself still takes its lock for an empty value, so only the script's own reading is pinned here).
+new_db rf_nolock_empty
+sql "${DB}" "${HISTORY_DDL}" >/dev/null
+sql "${DB}" "${OPEN_BASELINE}" >/dev/null
+BEFORE="$(db_state)"
+PRISMA_SCHEMA_DISABLE_ADVISORY_LOCK='' run_migrate
+check "interrupted baseline, the lock variable set but empty (counts as set): exit 1" test "${RC}" -eq 1
+check "interrupted baseline, the lock variable set but empty: history and tables unchanged" test "$(db_state)" = "${BEFORE}"
+
+# Prisma's lock can be disabled where the script cannot see it (an .env file the CLI loads, the
+# other process): a free lock then proves nothing, but a baseline that runs is a write transaction.
+new_db rf_writer
+sql "${DB}" "${HISTORY_DDL}" >/dev/null
+sql "${DB}" "${OPEN_BASELINE}" >/dev/null
+BEFORE="$(db_state)"
+hold_writer 30
+run_migrate
+end_sessions
+check "interrupted baseline, a session has a write transaction open, lock free: exit 3" test "${RC}" -eq 3
+check "interrupted baseline, a write transaction open: says another migration is running" has_text "another migration is running"
+check "interrupted baseline, a write transaction open: history and tables unchanged" test "$(db_state)" = "${BEFORE}"
+
+# A script role without superuser rights cannot read what kind of session another role's is; a hidden
+# session counts, or a live baseline of that role would be taken for a killed one.
+new_db rf_writer_hidden
+sql "${DB}" "${HISTORY_DDL}" >/dev/null
+sql "${DB}" "${OPEN_BASELINE}" >/dev/null
+LOW_ROLE="${RUN_ID}_low"
+sql "${DB}" "CREATE ROLE ${LOW_ROLE} LOGIN PASSWORD 'low'; ALTER DATABASE ${DB} OWNER TO ${LOW_ROLE}; ALTER SCHEMA public OWNER TO ${LOW_ROLE}; ALTER TABLE _prisma_migrations OWNER TO ${LOW_ROLE}" >/dev/null
+BEFORE="$(db_state)"
+URL="$(printf '%s' "${URL}" | sed "s#//[^@/]*@#//${LOW_ROLE}:low@#")"
+hold_writer 30
+run_migrate
+end_sessions
+check "write transaction of another role, script role not a superuser: exit 3" test "${RC}" -eq 3
+check "write transaction of another role, script role not a superuser: says another migration is running" has_text "another migration is running"
+check "write transaction of another role, script role not a superuser: history and tables unchanged" test "$(db_state)" = "${BEFORE}"
+run_migrate
+check "the same role once the transaction is gone: exit 0 (the role can do the recovery)" test "${RC}" -eq 0
+
+# A write transaction in another database of the same server is nobody's migration here.
+new_db rf_writer_elsewhere
+hold_writer 60
+ELSEWHERE="${DB}"
+new_db rf_writer_here
+sql "${DB}" "${HISTORY_DDL}" >/dev/null
+sql "${DB}" "${OPEN_BASELINE}" >/dev/null
+run_migrate
+check "write transaction in another database: it was still open (the premise)" test "$(sql "${ELSEWHERE}" "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE l.locktype = 'transactionid' AND l.granted AND a.datname = current_database()")" = 1
+check "write transaction in another database: exit 0" test "${RC}" -eq 0
+check "write transaction in another database: every migration finished" test "$(finished_rows)" = "${COMMITTED}"
+HERE="${DB}"; DB="${ELSEWHERE}"; end_sessions; DB="${HERE}"
+
+# The same with a baseline that really runs (slowed by a sleep at its end) under Prisma with its lock
+# disabled: the open row, no table yet (the baseline has not committed) and no lock held.
+SLOW_DIR="${WORK_DIR}/slow"
+cp -R "${FX_DIR}" "${SLOW_DIR}"
+echo 'SELECT pg_sleep(8);' >> "${SLOW_DIR}/backend/prisma/migrations/${BASELINE}/migration.sql"
+new_db live_baseline
+(cd "${SLOW_DIR}" && DATABASE_URL="${URL}" PRISMA_SCHEMA_DISABLE_ADVISORY_LOCK=1 "${PRISMA}" migrate deploy --schema "${SCHEMA}") >"${WORK_DIR}/live.log" 2>&1 &
+LIVE_PID=$!
+wait_for_one "SELECT CASE WHEN to_regclass('public._prisma_migrations') IS NULL THEN 0 ELSE (SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE l.locktype = 'transactionid' AND l.granted AND a.datname = current_database()) END"
+BEFORE="$(db_state)"
+MIGRATE_SCRIPT="${SLOW_DIR}/backend/scripts/migrate.sh"
+run_migrate
+check "live baseline, its lock disabled: the other process holds no advisory lock (the premise)" test "$(sql "${DB}" "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = ${LOCK_KEY} AND database = (${THIS_DB})")" = 0
+check "live baseline, its lock disabled: exit 3" test "${RC}" -eq 3
+check "live baseline, its lock disabled: says another migration is running" has_text "another migration is running"
+check "live baseline, its lock disabled: history and tables unchanged" test "$(db_state)" = "${BEFORE}"
+wait "${LIVE_PID}"
+check "live baseline, its lock disabled: the other process finished its migrations" test "$?" -eq 0
+run_migrate
+MIGRATE_SCRIPT=
+check "live baseline, next start: exit 0" test "${RC}" -eq 0
+check "live baseline, next start: the baseline row is finished and was never rolled back" test "$(sql "${DB}" "SELECT count(*) FROM _prisma_migrations WHERE migration_name = '${BASELINE}' AND finished_at IS NOT NULL AND rolled_back_at IS NULL")$(sql "${DB}" "SELECT count(*) FROM _prisma_migrations WHERE rolled_back_at IS NOT NULL")" = 10
+check "live baseline, next start: every migration finished" test "$(finished_rows)" = "$((COMMITTED + 1))"
+
+# A baseline that failed with an SQL error is a real failed row (its error is in logs) and is never retried.
+BAD_DIR="${WORK_DIR}/bad"
+cp -R "${FX_DIR}" "${BAD_DIR}"
+echo 'SELECT 1 / 0;' >> "${BAD_DIR}/backend/prisma/migrations/${BASELINE}/migration.sql"
+new_db failed_baseline
+MIGRATE_SCRIPT="${BAD_DIR}/backend/scripts/migrate.sh"
+run_migrate
+check "failing baseline: exit 1" test "${RC}" -eq 1
+check "failing baseline: the row records the error" test "$(sql "${DB}" "SELECT count(*) FROM _prisma_migrations WHERE finished_at IS NULL AND rolled_back_at IS NULL AND logs IS NOT NULL")" = 1
+check "failing baseline: no table was created" test "$(table_count)" = 1
+BEFORE="$(db_state)"
+run_migrate
+check "failing baseline, next start: exit 1 with the P3009 guidance" test "${RC}" -eq 1
+check "failing baseline, next start: Prisma stops with P3009" has_text "P3009"
+check "failing baseline, next start: names the guide" has_text "see docs/configuration.md"
+check "failing baseline, next start: history unchanged (not retried)" test "$(db_state)" = "${BEFORE}"
+MIGRATE_SCRIPT=
+run_migrate
+check "failing baseline, next start with the fixed files: still exit 1, never retried by itself" test "${RC}" -eq 1
+check "failing baseline, next start with the fixed files: history unchanged" test "$(db_state)" = "${BEFORE}"
+
+# --- a finished history next to tables ---------------------------------------
+# A finished row of another migration, no finished baseline.
+finished_without_baseline_db() {
+  legacy_db "$1"
+  sql "${DB}" "${HISTORY_DDL}" >/dev/null
+  sql "${DB}" "INSERT INTO _prisma_migrations (id, checksum, migration_name, finished_at, applied_steps_count) VALUES ('f', 'y', '20261202120000_deploy_kind', now(), 1)" >/dev/null
+}
+finished_without_baseline_db nobaseline
+BEFORE="$(db_state)"
+run_migrate
+check "finished history without the baseline, next to tables: exit 1" test "${RC}" -eq 1
+check "finished history without the baseline: says the baseline is not recorded as finished" has_text "is not recorded as finished"
+check "finished history without the baseline: points to the guide" has_text "A finished history without the baseline"
+check "finished history without the baseline: the baseline SQL was not run (no failed row, nothing changed)" test "$(db_state)" = "${BEFORE}"
+check "finished history without the baseline: prisma migrate deploy did not run" lacks_text "Applying migration"
+finished_without_baseline_db nobaseline_failed
+sql "${DB}" "INSERT INTO _prisma_migrations (id, checksum, migration_name) VALUES ('x', 'y', '${BASELINE}')" >/dev/null
+BEFORE="$(db_state)"
+run_migrate
+check "finished history with only an open baseline row, next to tables: exit 1" test "${RC}" -eq 1
+check "finished history with only an open baseline row: refused before any migration ran" lacks_text "Applying migration"
+check "finished history with only an open baseline row: nothing changed" test "$(db_state)" = "${BEFORE}"
+
+# Objects other than tables count too: a database with only an enum is not empty for the baseline SQL.
+new_db nobaseline_enum
+sql "${DB}" "${HISTORY_DDL}" >/dev/null
+sql "${DB}" "INSERT INTO _prisma_migrations (id, checksum, migration_name, finished_at, applied_steps_count) VALUES ('f', 'y', '20261202120000_deploy_kind', now(), 1)" >/dev/null
+sql "${DB}" "CREATE TYPE leftover_kind AS ENUM ('a')" >/dev/null
+BEFORE="$(db_state)"
+run_migrate
+check "finished history without the baseline, next to an enum only: exit 1" test "${RC}" -eq 1
+check "finished history without the baseline, next to an enum only: says the baseline is not recorded as finished" has_text "is not recorded as finished"
+check "finished history without the baseline, next to an enum only: nothing changed" test "$(db_state)" = "${BEFORE}"
+
+# Which objects count, through the finished-history check (it reads the same object list as the recovery).
+# <suffix> <label> <setup SQL>: a finished foreign history and one object: refused, nothing changed.
+object_refused_case() {
+  new_db "$1"
+  sql "${DB}" "${HISTORY_DDL}" >/dev/null
+  sql "${DB}" "${FINISH_FOREIGN}" >/dev/null
+  sql "${DB}" "$3" >/dev/null
+  BEFORE="$(db_state)"
+  run_migrate
+  check "finished history without the baseline, next to $2: exit 1" test "${RC}" -eq 1
+  check "finished history without the baseline, next to $2: says the baseline is not recorded as finished" has_text "is not recorded as finished"
+  check "finished history without the baseline, next to $2: nothing changed" test "$(db_state)" = "${BEFORE}"
+}
+object_refused_case ob_part "a partitioned table" "CREATE TABLE leftover_p (id integer) PARTITION BY RANGE (id)"
+object_refused_case ob_dom "a domain" "CREATE DOMAIN leftover_d AS integer"
+object_refused_case ob_matview "a materialized view" "CREATE MATERIALIZED VIEW leftover_m AS SELECT 1 AS a"
+object_refused_case ob_foreign "a foreign table" "CREATE FOREIGN DATA WRAPPER leftover_w; CREATE SERVER leftover_s FOREIGN DATA WRAPPER leftover_w; CREATE FOREIGN TABLE leftover_f (a integer) SERVER leftover_s"
+object_refused_case ob_seq "a sequence" "CREATE SEQUENCE leftover_seq"
+object_refused_case ob_view "a view" "CREATE VIEW leftover_view AS SELECT 1 AS a"
+# The baseline row is finished but was rolled back (a state a live baseline can be left in): Prisma does not count it as applied.
+new_db nobaseline_rolledback
+sql "${DB}" "${HISTORY_DDL}" >/dev/null
+sql "${DB}" "INSERT INTO _prisma_migrations (id, checksum, migration_name, finished_at, rolled_back_at, applied_steps_count) VALUES ('x', 'y', '${BASELINE}', now(), now(), 1)" >/dev/null
+sql "${DB}" "CREATE TABLE leftover (id integer)" >/dev/null
+BEFORE="$(db_state)"
+run_migrate
+check "finished baseline row that is rolled back, next to a table: exit 1" test "${RC}" -eq 1
+check "finished baseline row that is rolled back: says the baseline is not recorded as finished" has_text "is not recorded as finished"
+check "finished baseline row that is rolled back: nothing changed" test "$(db_state)" = "${BEFORE}"
+
+# No application objects at all: the finished history without the baseline is migrated (the baseline is applied now).
+new_db nobaseline_empty
+sql "${DB}" "${HISTORY_DDL}" >/dev/null
+sql "${DB}" "${FINISH_FOREIGN}" >/dev/null
+run_migrate
+check "finished history without the baseline, no objects: exit 0" test "${RC}" -eq 0
+check "finished history without the baseline, no objects: every migration finished (and the foreign one stays)" test "$(finished_rows)" = "$((COMMITTED + 1))"
+check "finished history without the baseline, no objects: tables match schema.prisma exactly" schema_matches
+
+# Objects that belong to an extension are not the application's: the views of pg_stat_statements, and a
+# sequence, an enum and a domain added to that extension, do not make the database "not empty".
+new_db nobaseline_ext
+sql "${DB}" "${HISTORY_DDL}" >/dev/null
+sql "${DB}" "${FINISH_FOREIGN}" >/dev/null
+sql "${DB}" "CREATE EXTENSION pg_stat_statements; CREATE SEQUENCE ext_seq; CREATE TYPE ext_kind AS ENUM ('a'); CREATE DOMAIN ext_dom AS integer; ALTER EXTENSION pg_stat_statements ADD SEQUENCE ext_seq; ALTER EXTENSION pg_stat_statements ADD TYPE ext_kind; ALTER EXTENSION pg_stat_statements ADD DOMAIN ext_dom" >/dev/null
+run_migrate
+check "finished history without the baseline, only objects of an extension: exit 0" test "${RC}" -eq 0
+check "finished history without the baseline, only objects of an extension: every migration finished" test "$(finished_rows)" = "$((COMMITTED + 1))"
+
+# A code rollback: the database is ahead of the release's migrations. Not refused.
+new_db rollback
+run_migrate
+sql "${DB}" "INSERT INTO _prisma_migrations (id, checksum, migration_name, finished_at, applied_steps_count) VALUES ('future', 'y', '20271231000000_from_a_later_release', now(), 1)" >/dev/null
+run_migrate
+check "baseline and a finished migration this release does not know: exit 0" test "${RC}" -eq 0
+check "baseline and an unknown finished migration: takes the migration-history path" has_text "migration history found"
+check "baseline and an unknown finished migration: the unknown row is still there" test "$(sql "${DB}" "SELECT count(*) FROM _prisma_migrations WHERE id = 'future' AND finished_at IS NOT NULL")" = 1
+
+# --- the new checks cannot be answered: exit 3, nothing changed ----------------
+# Same injection by call position as below; the new probes sit behind the existing ones.
+cannot_answer() { # <label> <nth db execute call to fail> <expected text>
+  BEFORE="$(db_state)"
+  stub_on "db execute" "$2"
+  run_migrate
+  stub_off
+  check "$1: exit 3" test "${RC}" -eq 3
+  check "$1: says what it could not tell" has_text "$3"
+  check "$1: history and tables unchanged" test "$(db_state)" = "${BEFORE}"
+}
+new_db cna_baseline
+run_migrate
+cannot_answer "baseline probe of a healthy finished history fails" 3 "could not tell whether the baseline migration"
+check "baseline probe fails: the history is intact" test "$(history_rows)" = 1
+finished_without_baseline_db cna_refusal
+cannot_answer "opposite baseline probe fails where the answer is the refusal" 4 "could not tell whether the baseline migration"
+legacy_db cna_busy
+sql "${DB}" "${HISTORY_DDL}" >/dev/null
+cannot_answer "lock probe fails next to tables" 4 "could not tell whether another migration is running"
+new_db cna_recover
+sql "${DB}" "${HISTORY_DDL}" >/dev/null
+sql "${DB}" "${OPEN_BASELINE}" >/dev/null
+cannot_answer "recovery probe fails for an interrupted baseline" 4 "could not tell whether the open history row is an interrupted baseline"
+run_migrate
+check "recovery probe failed once: the next start recovers" test "${RC}" -eq 0
+
+# --- the state changes between two probes ---------------------------------------
+# A change that lands just before one `prisma db execute` call of the script (call 4 is the
+# stale-history probe next to tables and the recovery probe in an empty database, call 6 is
+# the opposite of the recovery probe). Each ends with exit 3 and the change is the only
+# difference, or with the refusal of the real state.
+race_case() { # <label> <suffix> <db setup: tables|empty> <setup SQL> <nth call> <bash code> <expected rc> <expected text>
+  if [ "$3" = tables ]; then legacy_db "$2"; else new_db "$2"; fi
+  sql "${DB}" "${HISTORY_DDL}" >/dev/null
+  sql "${DB}" "$4" >/dev/null
+  hook_on "$5" "$6"
+  run_migrate
+  stub_off
+  end_sessions
+  check "$1: exit $7" test "${RC}" -eq "$7"
+  check "$1: says '$8'" has_text "$8"
+}
+# The history finishes between the first probe and the lock probe: not the stale state, so no refusal.
+race_case "history finishes before the lock probe, tables" race_finish tables "${OPEN_BASELINE}" 4 "sql \"\${DB}\" \"${FINISH_BASELINE}\"" 3 "the history finished meanwhile"
+check "history finishes before the lock probe: the finish is the only change (no migration ran)" test "$(finished_rows)" = 1 && lacks_text "Applying migration"
+run_migrate
+check "history finishes before the lock probe: the retry succeeds" test "${RC}" -eq 0
+check "history finishes before the lock probe: every migration finished" test "$(finished_rows)" = "${COMMITTED}"
+# A finished row appears after the first probes: the open baseline row is no longer the only state
+# and nothing may be rolled back; prisma migrate deploy stops with P3009 on the open row.
+race_case "a migration finishes before the recovery probe" race_foreign empty "${OPEN_BASELINE}" 4 "sql \"\${DB}\" \"${FINISH_FOREIGN}\"" 1 "P3009"
+check "a migration finishes before the recovery probe: the open row is not rolled back" test "$(sql "${DB}" "SELECT count(*) FROM _prisma_migrations WHERE id = 'x' AND finished_at IS NULL AND rolled_back_at IS NULL")" = 1
+check "a migration finishes before the recovery probe: no table was created" test "$(table_count)" = 1
+# Not an interrupted baseline (an error is recorded), then the lock or a write transaction shows up before the opposite probe.
+ERROR_ROW="INSERT INTO _prisma_migrations (id, checksum, migration_name, logs) VALUES ('x', 'y', '${BASELINE}', 'ERROR: relation exists')"
+race_case "the lock is taken before the opposite probe" race_lock empty "${ERROR_ROW}" 6 "hold_lock 20" 3 "could not tell whether the open history row is an interrupted baseline"
+race_case "a write transaction opens before the opposite probe" race_txn empty "${ERROR_ROW}" 6 "hold_writer 20" 3 "could not tell whether the open history row is an interrupted baseline"
+check "a write transaction opens before the opposite probe: the row is unchanged" test "$(sql "${DB}" "SELECT count(*) FROM _prisma_migrations WHERE finished_at IS NULL AND rolled_back_at IS NULL AND logs IS NOT NULL")" = 1
+
 # --- "could not check" branches: exit 3, nothing changed, entrypoint retries --
 # One injected CLI failure per call position. Each time the database is left
 # exactly as it was, migrate.sh answers 3, and the entrypoint's second attempt
@@ -387,7 +840,8 @@ check_could_not_check "baseline comparison fails" legacy "migrate diff" 2 "could
 # default (10 attempts, 2 seconds); the other variable keeps its own default.
 new_db entry_values
 # run_bounded <seconds> <command...>: runs the command in its own process group and
-# kills the whole group after the limit (exit 143, with a TIMEOUT line). A value the
+# ends the whole group after the limit: TERM first (exit 143, with a TIMEOUT line),
+# KILL two seconds later for a command that ignores TERM. A value the
 # entrypoint wrongly accepts (a loop of a million attempts, a delay of a million
 # seconds) then fails the test within seconds instead of hanging the run.
 run_bounded() {
@@ -403,7 +857,9 @@ run_bounded() {
       kill -0 "${pid}" 2>/dev/null || exit 0
     done
     echo "TIMEOUT: killed the process group after ${secs}s" >&2
-    kill -TERM -- "-${pid}" 2>/dev/null ) &
+    kill -TERM -- "-${pid}" 2>/dev/null
+    sleep 2
+    kill -KILL -- "-${pid}" 2>/dev/null ) &
   wd=$!
   wait "${pid}"
   rc=$?
