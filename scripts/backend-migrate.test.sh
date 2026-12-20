@@ -534,6 +534,17 @@ check "finished history with only an open baseline row, next to tables: exit 1" 
 check "finished history with only an open baseline row: refused before any migration ran" lacks_text "Applying migration"
 check "finished history with only an open baseline row: nothing changed" test "$(db_state)" = "${BEFORE}"
 
+# Objects other than tables count too: a database with only an enum is not empty for the baseline SQL.
+new_db nobaseline_enum
+sql "${DB}" "${HISTORY_DDL}" >/dev/null
+sql "${DB}" "INSERT INTO _prisma_migrations (id, checksum, migration_name, finished_at, applied_steps_count) VALUES ('f', 'y', '20261202120000_deploy_kind', now(), 1)" >/dev/null
+sql "${DB}" "CREATE TYPE leftover_kind AS ENUM ('a')" >/dev/null
+BEFORE="$(db_state)"
+run_migrate
+check "finished history without the baseline, next to an enum only: exit 1" test "${RC}" -eq 1
+check "finished history without the baseline, next to an enum only: says the baseline is not recorded as finished" has_text "is not recorded as finished"
+check "finished history without the baseline, next to an enum only: nothing changed" test "$(db_state)" = "${BEFORE}"
+
 # A code rollback: the database is ahead of the release's migrations. Not refused.
 new_db rollback
 run_migrate
