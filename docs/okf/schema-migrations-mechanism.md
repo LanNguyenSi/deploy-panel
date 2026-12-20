@@ -3,7 +3,7 @@ type: overview
 title: Schema migrations mechanism, committed Prisma migrations applied by migrate.sh
 description: Every path that applies the schema (Docker entrypoint, local `make db-migrate`) runs backend/scripts/migrate.sh, which uses `prisma migrate deploy` against the committed baseline migration, baselines a db-push database only when it equals the frozen baseline.prisma, and never runs `prisma db push`; relay rollbacks restore code, not the schema.
 tags: [prisma, migrations, entrypoint, rollback]
-timestamp: 2026-12-02T12:31:42Z
+timestamp: 2026-12-20T13:20:28Z
 sources:
   - backend/prisma/migrations/README.md
   - backend/scripts/migrate.sh
@@ -33,7 +33,8 @@ holds the cross-file picture.
 - **Docker / production**: `backend/backend-entrypoint.sh` runs it before
   `exec`ing the server, so the port only binds after the migrations applied
   and the relay's health check cannot pass earlier. It retries only the
-  script's exit 3 ("could not check", the db-not-ready race); exit 1 (a
+  script's exit 3 ("could not check": the db-not-ready race, or another
+  migration is running); exit 1 (a
   differing database, a failed migration) is final and the container exits.
 - **Local dev**: the root `Makefile`'s `db-migrate` target (also run by
   `make setup`; `db-push` survives only as an alias of it) and
