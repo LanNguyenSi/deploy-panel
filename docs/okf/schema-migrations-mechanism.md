@@ -54,15 +54,20 @@ database equals [`baseline.prisma`](../../backend/prisma/baseline.prisma), then
 nothing. A history table with no finished migration next to application tables
 is refused too (the baseline SQL would fail on the existing tables and leave a
 failed row that blocks every start), unless another process holds Prisma's
-migration advisory lock (key 72707369, which `prisma db execute` does not take):
-then it exits 3 and the entrypoint retries. A finished history next to tables in
-which the baseline is not finished is refused as well; extra finished migrations
+migration advisory lock (key 72707369, which `prisma db execute` does not take)
+or another session of the database has a write transaction open (a running
+baseline, also when its lock is disabled where the script cannot see it): then
+it exits 3 and the entrypoint retries. A finished history next to tables in
+which the baseline is not finished is refused as well, when the database has
+tables or other objects of the application (an extension's objects do not
+count); extra finished migrations
 this release does not know (a code rollback) are accepted. In an empty database
 the one open baseline row of a killed start (no error, no applied step) is
 marked as rolled back, never as applied, by one transaction that holds the lock
-and re-checks that nothing exists; any other open row is left to Prisma's
-`P3009`. With `PRISMA_SCHEMA_DISABLE_ADVISORY_LOCK` set nothing is resolved
-automatically.
+and re-checks that nothing exists and no other write transaction is open; any
+other open row is left to Prisma's `P3009`. With
+`PRISMA_SCHEMA_DISABLE_ADVISORY_LOCK` set in the script's environment nothing is
+resolved automatically.
 
 `baseline.prisma` is the frozen copy of `schema.prisma` at the baseline. The
 comparison must use it, not the current `schema.prisma`: once a second
