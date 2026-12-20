@@ -135,7 +135,7 @@ HOOK="${WORK_DIR}/before-hook.sh"
 hook_on() {
   {
     echo '#!/usr/bin/env bash'
-    printf 'PG=%q PG_CONTAINER=%q DB=%q LOCK_KEY=%q HOLD_PID=\n' "${PG}" "${PG_CONTAINER}" "${DB}" "${LOCK_KEY}"
+    printf 'PG=%q PG_CONTAINER=%q DB=%q LOCK_KEY=%q THIS_DB=%q HOLD_PID=\n' "${PG}" "${PG_CONTAINER}" "${DB}" "${LOCK_KEY}" "${THIS_DB}"
     declare -f sql wait_for_one hold_lock hold_writer
     echo "$2"
   } > "${HOOK}"
