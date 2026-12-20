@@ -26,8 +26,9 @@
 #      npx process runs at start, so it works with no network beyond the
 #      database.
 #
-# Retry only the "could not check" outcome (migrate.sh exit 3, typically the
-# database is not accepting connections yet: the boot race). Any other
+# Retry only the "could not check" outcome (migrate.sh exit 3: typically the
+# database is not accepting connections yet, the boot race, or another process
+# holds Prisma's migration lock and is applying migrations). Any other
 # non-zero exit is definitive (the database differs from the baseline schema,
 # or has a history table without a finished migration, and was left untouched;
 # or a migration failed) and ends the container at once.

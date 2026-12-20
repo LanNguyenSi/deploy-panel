@@ -7,13 +7,30 @@
 # `prisma db push`.
 #
 #   migration history (public._prisma_migrations) with a finished migration
-#       -> prisma migrate deploy
+#       -> prisma migrate deploy, once the baseline migration is known to be
+#          finished (or the database has no tables)
+#       -> a finished history in which the baseline is not recorded as finished
+#          (not a code rollback: extra finished migrations are fine), next to
+#          tables: stop with exit 1 and change nothing: running the baseline SQL
+#          on the existing tables would fail and leave a failed row
 #   migration history without a finished migration (empty table, or only a
-#   failed one), database has no tables
-#       -> prisma migrate deploy (a failed row makes Prisma stop with P3009)
+#   failed or interrupted one), database has no tables
+#       -> only the interrupted baseline is resolved by this script, and only
+#          when one transaction that holds Prisma's migration advisory lock
+#          (key 72707369) sees all of this: no table, view, sequence or enum in
+#          public, exactly one open row, that row is the baseline migration with
+#          no recorded error and zero applied steps. It then marks the row as
+#          rolled back (never as applied) and prisma migrate deploy applies
+#          everything. A process that holds the lock is working: exit 3, retry.
+#          Any other open row (an SQL error is recorded, another migration, more
+#          than one row) is left alone: prisma migrate deploy stops with P3009
+#          and the script exits 1. With PRISMA_SCHEMA_DISABLE_ADVISORY_LOCK set
+#          a free lock proves nothing, so nothing is resolved automatically
 #   migration history without a finished migration, database has tables
-#       -> stop with exit 1 and change nothing: running the baseline SQL on a
-#          full database would fail and leave a failed row behind
+#       -> the migration lock is held by another process: exit 3 and change
+#          nothing (it is applying migrations; the entrypoint retries)
+#       -> nobody holds the lock: stop with exit 1 and change nothing: running
+#          the baseline SQL on a full database would fail and leave a failed row
 #   no history, database empty
 #       -> prisma migrate deploy (the baseline migration creates the schema)
 #   no history, database not empty: a database from the releases that applied
@@ -27,11 +44,12 @@
 #
 # Exit codes (the entrypoint retries only on 3):
 #   0  the schema is at the committed migrations
-#   1  a definite failure: the database differs from the baseline schema or has
-#      a history table without a finished migration (nothing was changed), or
-#      migrate resolve / migrate deploy failed
+#   1  a definite failure: the database differs from the baseline schema, has a
+#      history table without a finished migration or a finished history without
+#      the baseline (nothing was changed), or migrate resolve / migrate deploy
+#      failed
 #   3  a check could not be answered (typically the database is not reachable
-#      yet); nothing was changed
+#      yet), or another process holds the migration lock; nothing was changed
 #
 # Each check is read from exit codes only. A check that neither confirms nor
 # rules out its condition counts as an error and exits 3. The database URL comes
@@ -46,6 +64,10 @@ set -u
 # database that already has exactly this schema, and BASELINE_SCHEMA is that
 # schema, frozen: CI keeps it equal to the migration's SQL.
 BASELINE_MIGRATION=20261029120000_baseline
+# The advisory lock every Prisma Migrate command holds while it works
+# (pg_advisory_lock(72707369) in the schema engine, pinned with the CLI).
+# `prisma db execute` does not take it, so a probe can see who holds it.
+LOCK_KEY=72707369
 SCHEMA=backend/prisma/schema.prisma
 BASELINE_SCHEMA=backend/prisma/baseline.prisma
 GUIDE='docs/configuration.md, "Database migrations"'
@@ -76,6 +98,62 @@ HISTORY_ABSENT_SQL='DO $$ BEGIN IF to_regclass($q$public._prisma_migrations$q$) 
 HISTORY_FINISHED_SQL='DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM public._prisma_migrations WHERE finished_at IS NOT NULL) THEN RAISE EXCEPTION $q$no finished migration$q$; END IF; END $$;'
 # shellcheck disable=SC2016
 HISTORY_UNFINISHED_SQL='DO $$ BEGIN IF EXISTS (SELECT 1 FROM public._prisma_migrations WHERE finished_at IS NOT NULL) THEN RAISE EXCEPTION $q$a finished migration exists$q$; END IF; END $$;'
+
+# The probes below run in one transaction (a DO block is a single statement) and
+# use the migration lock as a transaction lock: it is gone when the block ends.
+# Application objects: a table, view, sequence or enum of public other than the
+# history table (what the schema creates; extra objects only make a probe refuse).
+# shellcheck disable=SC2016
+OBJECTS_SQL='EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $q$public$q$ AND c.relkind IN ($q$r$q$, $q$p$q$, $q$v$q$, $q$m$q$, $q$S$q$, $q$f$q$) AND c.relname <> $q$_prisma_migrations$q$) OR EXISTS (SELECT 1 FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname = $q$public$q$ AND t.typtype IN ($q$e$q$, $q$d$q$))'
+# shellcheck disable=SC2016
+BASELINE_ROW_SQL='SELECT 1 FROM public._prisma_migrations WHERE migration_name = $q$'"$BASELINE_MIGRATION"'$q$ AND finished_at IS NOT NULL AND rolled_back_at IS NULL'
+# The one state that is safe to resolve: nothing of the application exists, no
+# migration is finished, exactly one row is open, and that row is the baseline
+# with no recorded error (a failed migration records its error in logs; a start
+# that was killed leaves none) and no applied step.
+# shellcheck disable=SC2016
+INTERRUPTED_SQL='NOT ('"$OBJECTS_SQL"') AND NOT EXISTS (SELECT 1 FROM public._prisma_migrations WHERE finished_at IS NOT NULL) AND (SELECT count(*) FROM public._prisma_migrations WHERE finished_at IS NULL AND rolled_back_at IS NULL) = 1 AND EXISTS (SELECT 1 FROM public._prisma_migrations WHERE finished_at IS NULL AND rolled_back_at IS NULL AND migration_name = $q$'"$BASELINE_MIGRATION"'$q$ AND logs IS NULL AND applied_steps_count = 0)'
+# shellcheck disable=SC2016
+LOCK_HELD_SQL='DO $$ BEGIN IF pg_try_advisory_xact_lock('"$LOCK_KEY"') THEN RAISE EXCEPTION $q$the migration lock is free$q$; END IF; END $$;'
+# shellcheck disable=SC2016
+LOCK_FREE_UNFINISHED_SQL='DO $$ BEGIN IF NOT pg_try_advisory_xact_lock('"$LOCK_KEY"') THEN RAISE EXCEPTION $q$the migration lock is held$q$; END IF; IF EXISTS (SELECT 1 FROM public._prisma_migrations WHERE finished_at IS NOT NULL) THEN RAISE EXCEPTION $q$a finished migration exists$q$; END IF; END $$;'
+# Marks the interrupted baseline row as rolled back (what `prisma migrate resolve
+# --rolled-back` writes), or raises and changes nothing.
+# shellcheck disable=SC2016
+RECOVER_SQL='DO $$ DECLARE n integer; BEGIN
+IF NOT pg_try_advisory_xact_lock('"$LOCK_KEY"') THEN RAISE EXCEPTION $q$the migration lock is held$q$; END IF;
+IF NOT ('"$INTERRUPTED_SQL"') THEN RAISE EXCEPTION $q$not an interrupted baseline in an empty database$q$; END IF;
+UPDATE public._prisma_migrations SET rolled_back_at = now() WHERE finished_at IS NULL AND rolled_back_at IS NULL AND migration_name = $q$'"$BASELINE_MIGRATION"'$q$ AND logs IS NULL AND applied_steps_count = 0;
+GET DIAGNOSTICS n = ROW_COUNT;
+IF n <> 1 THEN RAISE EXCEPTION $q$expected to roll back exactly one row$q$; END IF;
+END $$;'
+# The opposite of RECOVER_SQL for the same state: succeeds only when the lock is
+# free and the state is not the interrupted baseline.
+# shellcheck disable=SC2016
+NOT_INTERRUPTED_SQL='DO $$ BEGIN IF NOT pg_try_advisory_xact_lock('"$LOCK_KEY"') THEN RAISE EXCEPTION $q$the migration lock is held$q$; END IF; IF '"$INTERRUPTED_SQL"' THEN RAISE EXCEPTION $q$an interrupted baseline$q$; END IF; END $$;'
+# A finished history is only usable when the baseline is finished in it or the
+# database has no tables; the second probe is its opposite.
+# shellcheck disable=SC2016
+BASELINE_FINISHED_SQL='DO $$ BEGIN IF NOT EXISTS ('"$BASELINE_ROW_SQL"') AND ('"$OBJECTS_SQL"') THEN RAISE EXCEPTION $q$tables, and the baseline is not finished$q$; END IF; END $$;'
+# shellcheck disable=SC2016
+BASELINE_MISSING_SQL='DO $$ BEGIN IF EXISTS ('"$BASELINE_ROW_SQL"') OR NOT ('"$OBJECTS_SQL"') THEN RAISE EXCEPTION $q$the baseline is finished, or there are no tables$q$; END IF; END $$;'
+
+# probe <sql>: succeeds when the statement ran without raising; the output is in
+# PROBE_OUT. A probe that fails is not an answer by itself: the callers pair it
+# with its opposite, so that a connection error is not taken for a "no".
+probe() {
+  PROBE_OUT=$(run_sql "$1" 2>&1)
+}
+
+# lock_disabled: Prisma can be told to skip its lock. A free lock then proves
+# nothing, so the script resolves nothing and does not wait for anyone.
+lock_disabled() { [ -n "${PRISMA_SCHEMA_DISABLE_ADVISORY_LOCK+x}" ]; }
+
+# Another process holds the migration lock: it is applying migrations.
+lock_busy_exit() {
+  err "another migration is running (a process holds the Prisma migration lock, advisory lock $LOCK_KEY). Nothing was changed; the server does not start. The entrypoint tries again; once the other process has finished, the start continues."
+  exit 3
+}
 
 deploy_and_exit() {
   prisma migrate deploy --schema "$SCHEMA"
@@ -114,12 +192,72 @@ check_empty() {
   esac
 }
 
+# check_baseline_finished: a finished history next to tables must contain the
+# finished baseline. Without it migrate deploy would run the baseline SQL on the
+# existing tables, fail and leave a failed row (P3009 on every later start).
+# Finished migrations this release does not know (a code rollback) are fine.
+# One probe on the normal path; its opposite only when it did not pass. Exits 1
+# (refused, nothing changed) or 3 (could not tell).
+check_baseline_finished() {
+  probe "$BASELINE_FINISHED_SQL" && return 0
+  first_out=$PROBE_OUT
+  if probe "$BASELINE_MISSING_SQL"; then
+    err "the database has tables and a migration history in which the baseline migration $BASELINE_MIGRATION is not recorded as finished. Running prisma migrate deploy would run the baseline SQL on the existing tables, fail and leave a failed row that blocks every later start (P3009)."
+    err "Stopped before changing anything (no history row was added); the server does not start. See $GUIDE, \"A finished history without the baseline\"."
+    exit 1
+  fi
+  printf '%s\n%s\n' "$first_out" "$PROBE_OUT" >&2
+  err "could not tell whether the baseline migration $BASELINE_MIGRATION is recorded as finished (see the Prisma errors above). Nothing was changed; the server does not start."
+  exit 3
+}
+
+# recover_interrupted_baseline: the history has no finished migration and the
+# database has no tables. Marks the open row as rolled back only when RECOVER_SQL
+# proves in one transaction that it is the baseline of a start that was cut off.
+# Returns when migrate deploy should run; exits 3 when another process holds the
+# lock or the state could not be read.
+recover_interrupted_baseline() {
+  lock_disabled && return 0
+  if probe "$RECOVER_SQL"; then
+    say "the history holds the baseline migration $BASELINE_MIGRATION as the only open row, with no error recorded and no step applied, the database has no tables and nobody holds the migration lock: the start that began it was cut off. Marked that row as rolled back (it is not applied)."
+    return 0
+  fi
+  first_out=$PROBE_OUT
+  if probe "$LOCK_HELD_SQL"; then
+    lock_busy_exit
+  fi
+  second_out=$PROBE_OUT
+  if probe "$NOT_INTERRUPTED_SQL"; then
+    return 0
+  fi
+  printf '%s\n%s\n%s\n' "$first_out" "$second_out" "$PROBE_OUT" >&2
+  err "could not tell whether the open history row is an interrupted baseline (see the Prisma errors above). Nothing was changed; the server does not start."
+  exit 3
+}
+
+# stop_or_wait: the history has no finished migration and the database has
+# tables. A held migration lock means another process is applying migrations
+# (exit 3, the entrypoint retries); a free lock with the history still unfinished
+# is the stale state (exit 1). Both facts are read in one transaction.
+stop_or_wait() {
+  lock_disabled && return 0
+  probe "$LOCK_FREE_UNFINISHED_SQL" && return 0
+  first_out=$PROBE_OUT
+  if probe "$LOCK_HELD_SQL"; then
+    lock_busy_exit
+  fi
+  printf '%s\n%s\n' "$first_out" "$PROBE_OUT" >&2
+  err "could not tell whether another migration is running (or the history finished meanwhile; see the Prisma errors above). Nothing was changed; the server does not start. The entrypoint tries again."
+  exit 3
+}
+
 if out=$(run_sql "$HISTORY_PRESENT_SQL" 2>&1); then
   # A history table with a finished migration is the normal case. One without
   # (a stale or empty table) next to application tables must not reach the
   # baseline SQL: it would fail on the existing tables and leave a failed row
   # that blocks every later start (P3009).
   if finished_out=$(run_sql "$HISTORY_FINISHED_SQL" 2>&1); then
+    check_baseline_finished
     say "migration history found, applying pending migrations."
     deploy_and_exit
   fi
@@ -130,9 +268,11 @@ if out=$(run_sql "$HISTORY_PRESENT_SQL" 2>&1); then
   fi
   check_empty
   if [ "$EMPTY" = yes ]; then
+    recover_interrupted_baseline
     say "migration history without a finished migration, database has no tables; applying pending migrations."
     deploy_and_exit
   fi
+  stop_or_wait
   err "the database has tables and a migration history table (public._prisma_migrations) in which no migration is finished."
   err "Running the baseline migration would fail on the existing tables and leave a failed row that blocks every later start. Stopped before changing anything; the server does not start."
   err "Recovery ($GUIDE): back up the database (pg_dump), inspect the table (SELECT * FROM _prisma_migrations). If the tables are a database from before migrations and the history table is a leftover, drop the history table (DROP TABLE _prisma_migrations) and start the backend again; the next start compares the tables with $BASELINE_SCHEMA. Do not run prisma db push."

@@ -12,6 +12,11 @@
 # 47s of wasted time on every deploy; the deploy system builds the pulled
 # commit itself after the pull, so the key is gone). This script keeps it
 # gone and keeps any re-added hook list valid.
+# Run without an argument (what CI does), it first proves that the parse guard at
+# the top of the check rejects a config that is not a mapping with a string health
+# path and compose file (an empty file, a scalar, a list, a mapping missing one of
+# them or holding a non-string), and fails when the guard lets one of them
+# through; then it checks .relay.yml. With a path argument it checks that file only.
 # Needs js-yaml from the root node_modules (npm ci at the repository root).
 #   bash scripts/relay-config.test.sh [path to .relay.yml]
 set -euo pipefail
@@ -20,7 +25,10 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CONFIG="${1:-$ROOT/.relay.yml}"
 
 cd "$ROOT"
-node - "$CONFIG" <<'NODE'
+
+# check_config <file>: the guard and the hook checks below; exit 0 when the file passes.
+check_config() {
+node - "$1" <<'NODE'
 const fs = require("fs");
 const yaml = require("js-yaml");
 const file = process.argv[2];
@@ -140,3 +148,47 @@ if (Array.isArray(doc.pre_update)) {
 console.log(`checked=${total} failed=${bad}`);
 process.exit(bad === 0 ? 0 : 1);
 NODE
+}
+
+if [ "$#" -eq 0 ]; then
+  GUARD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/relay-config-test.XXXXXX")"
+  trap 'rm -rf "$GUARD_DIR"' EXIT
+  guard_failed=0
+  guard_cases=0
+  # reject <name> <file content>: the guard must exit 1 on its own message, never reach the hook checks.
+  reject() {
+    guard_cases=$((guard_cases + 1))
+    printf '%s' "$2" > "$GUARD_DIR/case.yml"
+    local rc=0 out
+    out="$(check_config "$GUARD_DIR/case.yml" 2>&1)" || rc=$?
+    if [ "$rc" -eq 1 ] && [ "${out#*did not parse as a mapping with string health and compose_file}" != "$out" ]; then
+      echo "PASS: the parse guard rejects $1"
+    else
+      echo "FAIL: the parse guard accepts or misreads $1 (exit $rc)"
+      guard_failed=$((guard_failed + 1))
+    fi
+  }
+  reject "an empty file" ""
+  reject "a comment-only file" "# nothing here
+"
+  reject "a scalar" "just text
+"
+  reject "a list" "- health: /h
+  compose_file: c.yml
+"
+  reject "a mapping without health" "compose_file: docker-compose.yml
+"
+  reject "a mapping without compose_file" "health: /api/health
+"
+  reject "a mapping with a non-string health" "health: 7
+compose_file: docker-compose.yml
+"
+  reject "a mapping with a non-string compose_file" "health: /api/health
+compose_file: [a, b]
+"
+  echo "guard cases=$guard_cases failed=$guard_failed"
+  if [ "$guard_failed" -ne 0 ]; then
+    exit 1
+  fi
+fi
+check_config "$CONFIG"
