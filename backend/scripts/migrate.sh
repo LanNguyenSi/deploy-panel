@@ -59,8 +59,8 @@
 #      the baseline (nothing was changed), or migrate resolve / migrate deploy
 #      failed
 #   3  a check could not be answered (typically the database is not reachable
-#      yet), or another process holds the migration lock or has a write
-#      transaction open in this database; nothing was changed
+#      yet), or another process holds the migration lock or, in a database
+#      without tables, has a write transaction open; nothing was changed
 #
 # Each check is read from exit codes only. A check that neither confirms nor
 # rules out its condition counts as an error and exits 3. The database URL comes

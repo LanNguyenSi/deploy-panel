@@ -83,6 +83,7 @@ cleanup() {
   for d in "${DBS[@]:-}"; do
     [ -n "${d}" ] && sql postgres "DROP DATABASE IF EXISTS ${d} WITH (FORCE)" >/dev/null 2>&1
   done
+  [ -n "${LOW_ROLE:-}" ] && sql postgres "DROP ROLE IF EXISTS ${LOW_ROLE}" >/dev/null 2>&1
   [ -n "${LATE_PID:-}" ] && kill "${LATE_PID}" 2>/dev/null
   [ -n "${HOLD_PID:-}" ] && kill "${HOLD_PID}" 2>/dev/null
   # WORK_DIR is the exact directory mktemp printed below, holding only this run's files.
@@ -573,6 +574,37 @@ end_sessions
 check "interrupted baseline, a session has a write transaction open, lock free: exit 3" test "${RC}" -eq 3
 check "interrupted baseline, a write transaction open: says another migration is running" has_text "another migration is running"
 check "interrupted baseline, a write transaction open: history and tables unchanged" test "$(db_state)" = "${BEFORE}"
+
+# A script role without superuser rights cannot read what kind of session another role's is; a hidden
+# session counts, or a live baseline of that role would be taken for a killed one.
+new_db rf_writer_hidden
+sql "${DB}" "${HISTORY_DDL}" >/dev/null
+sql "${DB}" "${OPEN_BASELINE}" >/dev/null
+LOW_ROLE="${RUN_ID}_low"
+sql "${DB}" "CREATE ROLE ${LOW_ROLE} LOGIN PASSWORD 'low'; ALTER DATABASE ${DB} OWNER TO ${LOW_ROLE}; ALTER SCHEMA public OWNER TO ${LOW_ROLE}; ALTER TABLE _prisma_migrations OWNER TO ${LOW_ROLE}" >/dev/null
+BEFORE="$(db_state)"
+URL="$(printf '%s' "${URL}" | sed "s#//[^@/]*@#//${LOW_ROLE}:low@#")"
+hold_writer 30
+run_migrate
+end_sessions
+check "write transaction of another role, script role not a superuser: exit 3" test "${RC}" -eq 3
+check "write transaction of another role, script role not a superuser: says another migration is running" has_text "another migration is running"
+check "write transaction of another role, script role not a superuser: history and tables unchanged" test "$(db_state)" = "${BEFORE}"
+run_migrate
+check "the same role once the transaction is gone: exit 0 (the role can do the recovery)" test "${RC}" -eq 0
+
+# A write transaction in another database of the same server is nobody's migration here.
+new_db rf_writer_elsewhere
+hold_writer 60
+ELSEWHERE="${DB}"
+new_db rf_writer_here
+sql "${DB}" "${HISTORY_DDL}" >/dev/null
+sql "${DB}" "${OPEN_BASELINE}" >/dev/null
+run_migrate
+check "write transaction in another database: it was still open (the premise)" test "$(sql "${ELSEWHERE}" "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE l.locktype = 'transactionid' AND l.granted AND a.datname = current_database()")" = 1
+check "write transaction in another database: exit 0" test "${RC}" -eq 0
+check "write transaction in another database: every migration finished" test "$(finished_rows)" = "${COMMITTED}"
+HERE="${DB}"; DB="${ELSEWHERE}"; end_sessions; DB="${HERE}"
 
 # The same with a baseline that really runs (slowed by a sleep at its end) under Prisma with its lock
 # disabled: the open row, no table yet (the baseline has not committed) and no lock held.
