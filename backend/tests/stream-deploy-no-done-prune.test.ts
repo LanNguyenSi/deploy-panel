@@ -185,11 +185,12 @@ describe("streamDeploy: the streamed step list is bounded without moving a verdi
     const { progressLogs, lastProgressLog, verdict } = await streamed(flood);
 
     for (const log of progressLogs) expect(JSON.parse(log).length).toBeLessThanOrEqual(MAX_ENTRIES);
-    const stored: Array<{ name: string; kind?: string }> = JSON.parse(lastProgressLog);
+    const stored: Array<{ name: string; kind?: string; omitted?: { steps: number } }> = JSON.parse(lastProgressLog);
     expect(stored).toHaveLength(MAX_ENTRIES);
     const omitted = stored.filter((s) => s.kind === "steps-omitted");
     expect(omitted).toHaveLength(1);
     // 500 steps, 199 of them kept next to the one entry for the rest; the entry itself is pinned in the table below.
+    expect(omitted[0].omitted?.steps).toBe(301);
     expect(stored.slice(1).map((s) => s.name)).toEqual(flood.slice(301).map((s) => s.name));
     // The entry is not a rollback, a preflight block or a conflict: a clean flood stays a success.
     expect(verdict).toEqual({ deploy: "success", app: "healthy" });
