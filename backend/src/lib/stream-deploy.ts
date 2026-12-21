@@ -15,7 +15,8 @@ import { InvalidAppNameError, relayAppPath } from "./relay-path.js";
 import { openRelayToken, RelayTokenDecryptError } from "./relay-token.js";
 import {
   CONFLICT_STEP_KIND,
-  PREFLIGHT_CHECK_KIND, ROLLBACK_HEALTH_STEP_NAME,
+  PREFLIGHT_CHECK_KIND,
+  ROLLBACK_HEALTH_STEP_NAME,
   blockedDeployLogSteps,
   classifyDeployOutcome,
   isBlockedDeployLog,
@@ -813,8 +814,7 @@ function verdictRank(step: StreamStep): 0 | 1 | 2 {
  * `output` and `omitted`.
  */
 function omittedEntry(summary: OmittedSummary): StreamStep {
-  const label = `${summary.steps} earlier steps left out`;
-  const output = `${label}: the list keeps at most ${STEP_LOG_MAX_ENTRIES} entries`;
+  const label = `${summary.steps} steps left out`;
   let name: string | null;
   let status: string | null;
   if (!summary.nonPrune) {
@@ -824,7 +824,10 @@ function omittedEntry(summary: OmittedSummary): StreamStep {
     name = summary.relay ? label : null;
     status = "skipped";
   }
-  return { name, status, durationMs: 0, kind: STEPS_OMITTED_KIND, output, omitted: summary } as unknown as StreamStep;
+  const entry = { name, status, durationMs: 0, kind: STEPS_OMITTED_KIND, omitted: summary } as unknown as StreamStep;
+  // The UI opens `output` as a block: only a shape whose name does not carry the count needs it.
+  if (name !== label) entry.output = `${label}: the list keeps at most ${STEP_LOG_MAX_ENTRIES} entries`;
+  return entry;
 }
 
 /**
@@ -898,7 +901,7 @@ async function handleEvent(
     appendBoundedStep(steps, {
       name: cutText(data.name, STEP_NAME_MAX_CHARS) as string,
       status: cutText(data.status, STEP_STATUS_MAX_CHARS) as string,
-      durationMs: data.durationMs ?? 0,
+      durationMs: typeof data.durationMs === "number" && Number.isFinite(data.durationMs) ? data.durationMs : 0,
       output: typeof data.output === "string" ? data.output.slice(0, STEP_OUTPUT_MAX_CHARS) : undefined,
     });
     // Update DB with current steps — so polling clients see progress

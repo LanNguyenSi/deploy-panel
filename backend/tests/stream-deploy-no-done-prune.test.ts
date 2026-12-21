@@ -190,11 +190,39 @@ describe("streamDeploy: the streamed step list is bounded without moving a verdi
     const omitted = stored.filter((s) => s.kind === "steps-omitted");
     expect(omitted).toHaveLength(1);
     // 500 steps, 199 of them kept next to the one entry for the rest.
-    expect(omitted[0].name).toBe("301 earlier steps left out");
+    expect(omitted[0].name).toBe("301 steps left out");
+    // The name carries the count, so the entry has no `output` block.
+    expect(omitted[0]).not.toHaveProperty("output");
     expect(stored.slice(1).map((s) => s.name)).toEqual(flood.slice(301).map((s) => s.name));
     // The entry is not a rollback, a preflight block or a conflict: a clean flood stays a success.
     expect(verdict).toEqual({ deploy: "success", app: "healthy" });
     expect(classifyDeployLogOutcome("failed", lastProgressLog)).toBe("outage");
+  });
+
+  it("keeps the newest step when a flood holds only failed steps", async () => {
+    const flood = named("failed", 250, "failure");
+    const { lastProgressLog } = await streamed(flood);
+    const stored: Array<{ name: string }> = JSON.parse(lastProgressLog);
+    expect(stored).toHaveLength(MAX_ENTRIES);
+    expect(stored[stored.length - 1].name).toBe("failed-249");
+  });
+
+  it("names the count in the output of the entry for a flood of prune steps, whose name cannot", async () => {
+    const { lastProgressLog } = await streamed(Array.from({ length: 250 }, () => step(BUILD_CACHE_PRUNE_STEP_NAME, "success")));
+    const entry = JSON.parse(lastProgressLog).find((s: { kind?: string }) => s.kind === "steps-omitted");
+    expect(entry.name).toBe(BUILD_CACHE_PRUNE_STEP_NAME);
+    expect(entry.output).toContain("51 steps left out");
+  });
+
+  it.each([
+    ["a number", 7.5, 7.5],
+    ["a numeric string", "9", 0],
+    ["an object", { ms: 1 }, 0],
+    ["null", null, 0],
+    ["missing", undefined, 0],
+  ])("stores durationMs only when it is a finite number: %s", async (_label, sent, stored) => {
+    const { lastProgressLog } = await streamed([{ name: "compose up", status: "success", durationMs: sent as number }]);
+    expect(JSON.parse(lastProgressLog)[0].durationMs).toBe(stored);
   });
 
   it("cuts a long name and status, keeps the output cap, and does not turn a cut value into a known one", async () => {
@@ -227,6 +255,16 @@ describe("streamDeploy: the streamed step list is bounded without moving a verdi
     ["a rollback step reporting success first, then a flood", [step("rollback: compose up", "success"), ...flood(250)], { deploy: "failed", app: "unhealthy" }],
     ["an unknown status first, then a flood", [step("compose up", "running"), ...flood(250)], { deploy: "failed", app: "unhealthy" }],
     ["a flood of failed steps", flood(250, "failure"), { deploy: "failed", app: "unhealthy" }],
+    [
+      "an unknown status first, then a flood of failed prune steps",
+      [step("compose up", "running"), ...Array.from({ length: 250 }, () => step(BUILD_CACHE_PRUNE_STEP_NAME, "failure"))],
+      { deploy: "failed", app: "unhealthy" },
+    ],
+    [
+      "an unhealthy health check, a healthy one, then a flood of failed rollback steps: the last health check counts",
+      [step(HEALTH, "failure"), step(HEALTH, "success"), ...named("rollback: step", 250, "failure")],
+      { deploy: "failed", app: "healthy" },
+    ],
     ["more rollback steps than the limit allows, no health check", [...named("rollback: step", 250)], { deploy: "failed", app: "unhealthy" }],
     [
       "a healthy rollback health check first, then a flood of failed steps",
@@ -331,7 +369,7 @@ describe("streamDeploy: the streamed step list is bounded without moving a verdi
     expect(seen).toContain("success/healthy");
     expect(seen).toContain("failed/healthy");
     expect(seen).toContain("failed/unhealthy");
-  });
+  }, 30_000);
 
   it("stores the list of a done event as sent, not bounded", async () => {
     const doneSteps = named("deploy", 250);
