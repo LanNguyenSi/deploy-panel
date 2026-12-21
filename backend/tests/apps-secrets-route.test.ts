@@ -220,9 +220,30 @@ describe("apps router — secrets + required-env-keys", () => {
   });
 
   describe("GET /:name/preflight — required-env merge", () => {
-    it("passes through the relay result unchanged when the app declares no required keys", async () => {
+    it("passes through the relay result unchanged when the app declares no required keys and its env reads fine", async () => {
       mRelay.mockResolvedValue({ passed: true, checks: [{ name: "compose", passed: true, message: "ok" }] });
       mAppFindUnique.mockResolvedValue({ id: "app-1", requiredEnvKeys: [] });
+      // The gate now runs for a keyless app too (it reads the env for the
+      // deploy-blocking 409), but returns a null check when the env reads fine
+      // — the real 409 behaviour is proven through the real gate in
+      // relay-body-limit-callers.test.ts. Here the gate is a stub, so this
+      // only pins the route's merge: a null check adds nothing.
+      mEvalRequiredEnv.mockResolvedValue({ requiredKeys: [], missing: [], check: null });
+
+      const res = await app().request("/servers/srv-a/apps/thd/preflight");
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ passed: true, checks: [{ name: "compose", passed: true, message: "ok" }] });
+      expect(mEvalRequiredEnv).toHaveBeenCalledWith({
+        serverId: "srv-a",
+        appId: "app-1",
+        appName: "thd",
+        requiredKeys: [],
+      });
+    });
+
+    it("answers as before, with no gate call, for an app with no App row", async () => {
+      mRelay.mockResolvedValue({ passed: true, checks: [{ name: "compose", passed: true, message: "ok" }] });
+      mAppFindUnique.mockResolvedValue(null);
 
       const res = await app().request("/servers/srv-a/apps/thd/preflight");
       expect(res.status).toBe(200);

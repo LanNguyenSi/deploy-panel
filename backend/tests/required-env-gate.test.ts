@@ -48,7 +48,9 @@ describe("computeMissingRequiredKeys", () => {
 describe("evaluateRequiredEnv", () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it("returns a null check and skips every lookup when the app declares no required keys", async () => {
+  it("reads the relay env but calls no secret lookup, and reports no check, when the app declares no required keys", async () => {
+    mRelay.mockResolvedValue({ entries: [{ key: "UNRELATED", value: "x" }] });
+
     const result = await evaluateRequiredEnv({
       serverId: "srv-a",
       appId: "app-1",
@@ -57,7 +59,8 @@ describe("evaluateRequiredEnv", () => {
     });
     expect(result).toEqual({ requiredKeys: [], missing: [], check: null });
     expect(mSecretKeys).not.toHaveBeenCalled();
-    expect(mRelay).not.toHaveBeenCalled();
+    expect(mRelay).toHaveBeenCalledTimes(1);
+    expect(mRelay.mock.calls[0][0].path).toBe("/api/apps/thd/env");
   });
 
   it("passes when the relay's current .env already has the required key non-empty", async () => {
@@ -212,3 +215,48 @@ describe("evaluateRequiredEnv", () => {
     }
   });
 });
+
+// An app with no required keys still gets the relay's `.env` read, because the
+// deploy always reads that file and is blocked when the relay refuses it with a
+// 409. The only thing this read can report is that refusal; every other outcome
+// must leave the preflight answer untouched (no check) and must never turn it
+// into an error.
+describe("evaluateRequiredEnv for an app without required keys", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  const run = () => evaluateRequiredEnv({ serverId: "srv-a", appId: "app-1", appName: "thd", requiredKeys: [] });
+
+  it("adds no check when the env reads fine or the relay reports no file", async () => {
+    for (const resolved of [{ entries: [{ key: "A", value: "1" }] }, { entries: [] }, {}, undefined]) {
+      mRelay.mockResolvedValue(resolved);
+      const result = await run();
+      expect(result).toEqual({ requiredKeys: [], missing: [], check: null });
+      expect(mSecretKeys).not.toHaveBeenCalled();
+    }
+  });
+
+  it("reports the relay 409 refusal as a failing required-env check with the relay's reason", async () => {
+    const body = JSON.stringify({ error: "env_unreadable", message: "/opt/app/.env is a symlink, not a regular file" });
+    mRelay.mockRejectedValue(new RelayError(`Relay error (409): ${body}`, 409, body));
+
+    const result = await run();
+    expect(result.missing).toEqual([]);
+    expect(result.check).toMatchObject({ name: "required-env", passed: false });
+    expect(result.check?.message).toContain("Env file unreadable on the relay");
+    expect(result.check?.message).toContain("symlink");
+  });
+
+  it("adds no check and does not throw for any other failure of the env read", async () => {
+    for (const err of [
+      new RelayError("Relay error (404): unknown app", 404, "unknown app"),
+      new RelayError("Relay error (502): bad gateway", 502, "bad gateway"),
+      RelayError.local("Server not found", 409),
+      new Error("network down"),
+      Object.assign(new Error("relay token could not be decrypted"), { name: "RelayTokenError" }),
+    ]) {
+      mRelay.mockRejectedValue(err);
+      await expect(run()).resolves.toEqual({ requiredKeys: [], missing: [], check: null });
+    }
+  });
+});
+

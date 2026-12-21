@@ -260,11 +260,15 @@ describe("the same rows for an admin, and public rows for a non-admin", () => {
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
     await new Promise((r) => setTimeout(r, 20));
     expect(fetchMock.mock.calls.length).toBeGreaterThan(0);
-    // The rollback routes go on to the post-deploy health gate, which runs
-    // without an actor and so follows the row owner (documented); only the
-    // rollback request itself carries the actor.
+    // The rollback routes go on to the post-deploy health gate and the preflight
+    // routes to the required-env check. Both run without an actor and so follow
+    // the row owner (documented); only the rollback or preflight request itself
+    // carries the actor.
     const guarded = vi.mocked(guardedFetch).mock.calls.map((c) => String(c[0]));
-    expect(path.endsWith("rollback") ? guarded.filter((u) => u.endsWith("/rollback")) : guarded).toEqual([]);
+    const own = /\/(rollback|preflight)$/.exec(path)?.[0];
+    expect(own ? guarded.filter((u) => u.endsWith(own)) : guarded).toEqual([]);
+    // The deploy's own .env read is guarded for an admin too, so preflight must not look greener.
+    if (own === "/preflight") expect(guarded.filter((u) => u.endsWith("/env"))).toHaveLength(1);
   });
 
   it.each(adminRoutes)("%s: the same call for the non-admin owner uses the guarded transport", async (_l, method, path, body) => {

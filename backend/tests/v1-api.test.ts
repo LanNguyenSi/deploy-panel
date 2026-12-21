@@ -27,17 +27,15 @@ vi.mock("../src/lib/prisma.js", () => ({
   },
 }));
 
-vi.mock("../src/lib/relay.js", () => ({
-  relayRequest: vi.fn(),
-  RelayError: class RelayError extends Error {
-    status: number;
-    constructor(message: string, status: number) {
-      super(message);
-      this.name = "RelayError";
-      this.status = status;
-    }
-  },
-}));
+// relayRequest is stubbed, but RelayError and envUnreadableRelayMessage stay
+// the real ones (via the importOriginal spread): the preflight route runs the
+// real required-env gate, which recognises the relay's env-unreadable 409
+// through the real envUnreadableRelayMessage and instanceof, so stubbing them
+// here would let a 409 be misread.
+vi.mock("../src/lib/relay.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/lib/relay.js")>();
+  return { ...actual, relayRequest: vi.fn() };
+});
 
 vi.mock("../src/lib/stream-deploy.js", () => ({
   streamDeploy: vi.fn(),
@@ -1658,7 +1656,90 @@ describe("v1 routes: a name the relay path builder refuses answers 400 invalid_a
     expect(vi.mocked(relayRequest).mock.calls.map((c) => c[0].path)).toEqual([
       "/api/apps/my-app/logs?lines=20",
       "/api/apps/my-app/preflight",
+      // The keyless preflight gate still reads the app's `.env` (the deploy
+      // always reads it), so a second relay call follows the preflight one.
+      "/api/apps/my-app/env",
       "/api/apps/my-app/rollback",
     ]);
   });
 });
+
+// ── POST /preflight for an app without required keys ──────────────────────────
+//
+// The deploy always reads the app's `.env` through the relay and is blocked on
+// a relay 409 there. This route runs the REAL required-env gate (relay.js only
+// stubs relayRequest), so a keyless app's preflight now reflects that one
+// refusal and nothing else changes for it.
+describe("v1 POST /preflight for an app without required keys", () => {
+  const PREFLIGHT_ANSWER = { passed: true, checks: [{ name: "disk", passed: true, message: "ok" }] };
+
+  const post = (body: object) =>
+    appFor({ userId: "user-a", isAdmin: false }).request("/preflight", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+
+  /** Serve the fixed preflight answer; route every other relay call (the gate's env read) through `onEnv`. */
+  function relayWithEnv(onEnv: () => Promise<unknown>) {
+    vi.mocked(relayRequest).mockImplementation(async ({ path }: { path: string }) => {
+      if (path.endsWith("/preflight")) return PREFLIGHT_ANSWER;
+      return onEnv();
+    });
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mServer.findFirst.mockResolvedValue(ownedServer);
+    mApp.findUnique.mockResolvedValue({ id: "app-a", requiredEnvKeys: [] });
+  });
+
+  it("reports the relay's 409 refusal as a failing required-env check (AC1)", async () => {
+    const body = JSON.stringify({ error: "env_unreadable", message: "/apps/my-app/.env is a symlink, not a regular file" });
+    relayWithEnv(() => Promise.reject(new RelayError(`Relay error (409): ${body}`, 409, body)));
+
+    const res = await post({ server: "my-server", app: "my-app" });
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.passed).toBe(false);
+    expect(json.checks).toHaveLength(2);
+    expect(json.checks[1]).toMatchObject({ name: "required-env", passed: false });
+    expect(json.checks[1].message).toContain("Env file unreadable on the relay");
+    expect(json.checks[1].message).toContain("symlink");
+  });
+
+  it("is the relay's own answer, no added check, when the env reads fine or the relay reports no file (AC2)", async () => {
+    for (const env of [{ entries: [{ key: "A", value: "1" }] }, { entries: [] }, {}, undefined]) {
+      relayWithEnv(() => Promise.resolve(env));
+      const res = await post({ server: "my-server", app: "my-app" });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual(PREFLIGHT_ANSWER);
+    }
+  });
+
+  it("adds no check and answers 200 for any other env-read failure (AC3)", async () => {
+    for (const err of [
+      new RelayError("Relay error (502): bad gateway", 502, "bad gateway"),
+      new RelayError("Relay error (404): unknown app", 404, "unknown app"),
+      RelayError.local("Server not found", 409),
+      new Error("network down"),
+      Object.assign(new Error("relay token could not be decrypted"), { name: "RelayTokenError" }),
+    ]) {
+      relayWithEnv(() => Promise.reject(err));
+      const res = await post({ server: "my-server", app: "my-app" });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual(PREFLIGHT_ANSWER);
+    }
+  });
+
+  it("does no env read at all for an app with no App row (AC5)", async () => {
+    mApp.findUnique.mockResolvedValue(null);
+    relayWithEnv(() => Promise.reject(new Error("the env read must not run for a row-less app")));
+
+    const res = await post({ server: "my-server", app: "my-app" });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual(PREFLIGHT_ANSWER);
+    expect(vi.mocked(relayRequest).mock.calls.map((c) => c[0].path)).toEqual(["/api/apps/my-app/preflight"]);
+  });
+});
+

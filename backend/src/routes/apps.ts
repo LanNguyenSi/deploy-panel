@@ -537,8 +537,9 @@ appsRouter.get("/:name/logs", async (c) => {
 // hard-fails preflight (passed: false, not just an informational note) when
 // one of those keys would still resolve empty/unset — accounting for both
 // the relay's current .env AND any panel-managed secret that deploy-time
-// provisioning would apply (lib/required-env-gate.ts). No requiredEnvKeys
-// declared = this check is skipped entirely (back-compat no-op).
+// provisioning would apply (lib/required-env-gate.ts). Without
+// requiredEnvKeys the check appears only when the relay refuses to read the
+// app's .env, which would block the deploy.
 appsRouter.get("/:name/preflight", async (c) => {
   const serverId = getServerId(c);
   const name = c.req.param("name");
@@ -555,7 +556,7 @@ appsRouter.get("/:name/preflight", async (c) => {
       where: { serverId_name: { serverId, name } },
       select: { id: true, requiredEnvKeys: true },
     });
-    if (app && app.requiredEnvKeys.length > 0) {
+    if (app) {
       const envCheck = await evaluateRequiredEnv({
         serverId,
         appId: app.id,
