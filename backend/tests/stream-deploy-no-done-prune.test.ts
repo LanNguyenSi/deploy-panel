@@ -189,10 +189,7 @@ describe("streamDeploy: the streamed step list is bounded without moving a verdi
     expect(stored).toHaveLength(MAX_ENTRIES);
     const omitted = stored.filter((s) => s.kind === "steps-omitted");
     expect(omitted).toHaveLength(1);
-    // 500 steps, 199 of them kept next to the one entry for the rest.
-    expect(omitted[0].name).toBe("301 steps left out");
-    // The name carries the count, so the entry has no `output` block.
-    expect(omitted[0]).not.toHaveProperty("output");
+    // 500 steps, 199 of them kept next to the one entry for the rest; the entry itself is pinned in the table below.
     expect(stored.slice(1).map((s) => s.name)).toEqual(flood.slice(301).map((s) => s.name));
     // The entry is not a rollback, a preflight block or a conflict: a clean flood stays a success.
     expect(verdict).toEqual({ deploy: "success", app: "healthy" });
@@ -207,11 +204,38 @@ describe("streamDeploy: the streamed step list is bounded without moving a verdi
     expect(stored[stored.length - 1].name).toBe("failed-249");
   });
 
-  it("names the count in the output of the entry for a flood of prune steps, whose name cannot", async () => {
-    const { lastProgressLog } = await streamed(Array.from({ length: 250 }, () => step(BUILD_CACHE_PRUNE_STEP_NAME, "success")));
-    const entry = JSON.parse(lastProgressLog).find((s: { kind?: string }) => s.kind === "steps-omitted");
-    expect(entry.name).toBe(BUILD_CACHE_PRUNE_STEP_NAME);
-    expect(entry.output).toContain("51 steps left out");
+  // The omission entry has four shapes, by what the omitted steps contained: a step with a string name
+  // and status (a relay step) or not, and a step other than the prune step or not. 250 steps leave 199
+  // next to the entry, so 51 are omitted. The whole stored entry is compared, field by field.
+  const noNameSteps = Array.from({ length: 250 }, () => ({ name: null as unknown as string, status: "success", durationMs: 1 }));
+  const pruneSteps = Array.from({ length: 250 }, () => step(BUILD_CACHE_PRUNE_STEP_NAME, "success"));
+  const pruneNoStatus = Array.from({ length: 250 }, () => ({ name: BUILD_CACHE_PRUNE_STEP_NAME, status: null as unknown as string, durationMs: 1 }));
+  const countOutput = "51 steps left out: the list keeps at most 200 entries";
+  it.each([
+    [
+      "a relay step and a non-prune step omitted",
+      named("deploy", 250),
+      { name: "51 steps left out", status: "skipped", durationMs: 0, kind: "steps-omitted", omitted: { steps: 51, relay: true, nonPrune: true } },
+    ],
+    [
+      "a relay step omitted, only prune steps",
+      pruneSteps,
+      { name: BUILD_CACHE_PRUNE_STEP_NAME, status: "skipped", durationMs: 0, kind: "steps-omitted", output: countOutput, omitted: { steps: 51, relay: true, nonPrune: false } },
+    ],
+    [
+      "no relay step omitted, a non-prune step",
+      noNameSteps,
+      { name: null, status: "skipped", durationMs: 0, kind: "steps-omitted", output: countOutput, omitted: { steps: 51, relay: false, nonPrune: true } },
+    ],
+    [
+      "no relay step omitted, only prune steps",
+      pruneNoStatus,
+      { name: BUILD_CACHE_PRUNE_STEP_NAME, status: null, durationMs: 0, kind: "steps-omitted", output: countOutput, omitted: { steps: 51, relay: false, nonPrune: false } },
+    ],
+  ])("stores the omission entry for %s exactly", async (_label, steps, expected) => {
+    const { lastProgressLog } = await streamed(steps);
+    const stored: Array<{ kind?: string }> = JSON.parse(lastProgressLog);
+    expect(stored.filter((s) => s.kind === "steps-omitted")).toEqual([expected]);
   });
 
   it.each([
