@@ -584,7 +584,7 @@ v1Router.post("/preflight", async (c) => {
       where: { serverId_name: { serverId: srv.id, name: appName } },
       select: { id: true, requiredEnvKeys: true },
     });
-    if (appRecord && appRecord.requiredEnvKeys.length > 0) {
+    if (appRecord) {
       const envCheck = await evaluateRequiredEnv({
         serverId: srv.id,
         appId: appRecord.id,

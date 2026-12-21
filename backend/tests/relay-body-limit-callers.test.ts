@@ -254,3 +254,78 @@ describe("a rollback rejection whose body is longer than the message cap", () =>
     expect(mApp.update).not.toHaveBeenCalled();
   });
 });
+
+// The deploy always reads the app's `.env` and is blocked on a relay 409, so
+// GET .../preflight reads it too for an app without required keys. This drives
+// the apps route through the REAL relayRequest + the REAL required-env gate
+// (only fetch is stubbed), so the 409 body really becomes a RelayError.body and
+// is really recognised by envUnreadableRelayMessage.
+describe("GET .../preflight for an app without required keys", () => {
+  const PREFLIGHT = { passed: true, checks: [{ name: "disk", passed: true, message: "ok" }] };
+
+  /** Serve PREFLIGHT for the preflight call; answer the gate's env read with `envResponse`. */
+  function fetchWithEnv(envResponse: () => Response | Promise<never>) {
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/preflight")) return new Response(JSON.stringify(PREFLIGHT), { status: 200 });
+      if (url.endsWith("/env")) return envResponse();
+      return new Response("{}", { status: 200 });
+    });
+    return spy;
+  }
+
+  beforeEach(() => {
+    mApp.findUnique.mockResolvedValue({ id: "app-1", name: "my-app", requiredEnvKeys: [] });
+  });
+
+  it("reports the relay 409 refusal as a failing required-env check (AC1)", async () => {
+    const body = JSON.stringify({ error: "env_unreadable", message: "/apps/my-app/.env is a symlink, not a regular file" });
+    fetchWithEnv(() => new Response(body, { status: 409 }));
+
+    const res = await adminApp().request("/servers/srv-1/apps/my-app/preflight");
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.passed).toBe(false);
+    expect(json.checks).toHaveLength(2);
+    expect(json.checks[1]).toMatchObject({ name: "required-env", passed: false });
+    expect(json.checks[1].message).toContain("Env file unreadable on the relay");
+    expect(json.checks[1].message).toContain("symlink");
+  });
+
+  it("is the relay's own answer, no added check, when the env reads fine or the relay reports no file (AC2)", async () => {
+    for (const body of [JSON.stringify({ entries: [{ key: "A", value: "1" }] }), JSON.stringify({ entries: [] }), JSON.stringify({}), ""]) {
+      fetchWithEnv(() => new Response(body, { status: 200 }));
+      const res = await adminApp().request("/servers/srv-1/apps/my-app/preflight");
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual(PREFLIGHT);
+    }
+  });
+
+  it("adds no check and answers 200 for any other env-read failure (AC3)", async () => {
+    // A non-409 status, and a transport error (which relayRequest surfaces
+    // either as a non-409 RelayError or a raw throw) — both must be swallowed.
+    fetchWithEnv(() => new Response("bad gateway", { status: 502 }));
+    let res = await adminApp().request("/servers/srv-1/apps/my-app/preflight");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual(PREFLIGHT);
+
+    fetchWithEnv(async () => {
+      throw new Error("network down");
+    });
+    res = await adminApp().request("/servers/srv-1/apps/my-app/preflight");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual(PREFLIGHT);
+  });
+
+  it("does no env read at all for an app with no App row (AC5)", async () => {
+    mApp.findUnique.mockResolvedValue(null);
+    const spy = fetchWithEnv(() => {
+      throw new Error("the env read must not run for a row-less app");
+    });
+
+    const res = await adminApp().request("/servers/srv-1/apps/my-app/preflight");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual(PREFLIGHT);
+    expect(spy.mock.calls.map((c) => String(c[0]))).toEqual(["https://relay.example.test/api/apps/my-app/preflight"]);
+  });
+});

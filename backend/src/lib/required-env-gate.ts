@@ -24,8 +24,8 @@ export interface RequiredEnvCheck {
   /**
    * A `{ name, passed, message }` check in the same shape as the relay's own
    * preflight checks, ready to append to that array. Null when the app has
-   * no requiredEnvKeys declared — the gate is then a deliberate no-op rather
-   * than a synthetic "passed" check nobody asked for.
+   * no requiredEnvKeys declared, unless the relay refuses to read its .env
+   * (see `unreadableEnvCheck`): no synthetic "passed" check nobody asked for.
    */
   check: { name: string; passed: boolean; message: string } | null;
 }
@@ -47,7 +47,7 @@ export async function evaluateRequiredEnv(opts: {
 }): Promise<RequiredEnvCheck> {
   const { serverId, appId, appName, requiredKeys } = opts;
   if (requiredKeys.length === 0) {
-    return { requiredKeys, missing: [], check: null };
+    return { requiredKeys, missing: [], check: await unreadableEnvCheck(serverId, appName) };
   }
 
   const secretKeys = await listAppSecretKeys(appId);
@@ -57,12 +57,7 @@ export async function evaluateRequiredEnv(opts: {
   for (const key of secretKeys) resolved.set(key, "<panel-managed-secret>");
 
   try {
-    const current = await relayRequest<{ entries?: Array<{ key: string; value: string }> }>({
-      serverId,
-      path: relayAppPath(appName, "/env"),
-      method: "GET",
-      maxResponseBytes: RELAY_ENV_MAX_BYTES,
-    });
+    const current = await readRelayEnv(serverId, appName);
     for (const entry of current.entries ?? []) {
       if (!resolved.has(entry.key)) resolved.set(entry.key, entry.value);
     }
@@ -100,4 +95,34 @@ export async function evaluateRequiredEnv(opts: {
         : `Missing required env key(s): ${missing.join(", ")}`,
   };
   return { requiredKeys, missing, check };
+}
+
+/**
+ * Without a request actor, like the deploy's own read of the file, so the
+ * connect-time guard treats preflight and deploy alike.
+ */
+function readRelayEnv(serverId: string, appName: string) {
+  return relayRequest<{ entries?: Array<{ key: string; value: string }> }>({
+    serverId,
+    path: relayAppPath(appName, "/env"),
+    method: "GET",
+    maxResponseBytes: RELAY_ENV_MAX_BYTES,
+  });
+}
+
+/**
+ * The one thing preflight has to say about an app without required keys: a
+ * deploy reads the app's .env in any case (lib/provision-secrets.ts) and is
+ * blocked when the relay refuses the file with a 409. Any other failure of the
+ * read is no verdict on the file, so it adds nothing and never fails the
+ * preflight answer.
+ */
+async function unreadableEnvCheck(serverId: string, appName: string): Promise<RequiredEnvCheck["check"]> {
+  try {
+    await readRelayEnv(serverId, appName);
+    return null;
+  } catch (err) {
+    const unreadable = err instanceof RelayError ? envUnreadableRelayMessage(err) : null;
+    return unreadable ? { name: "required-env", passed: false, message: unreadable } : null;
+  }
 }
