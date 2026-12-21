@@ -7,7 +7,7 @@ import {
   readRelayText,
   relayBodyTooLarge,
 } from "./relay-body.js";
-import { hasRollbackOrFailedStep, isBuildCachePruneStep, recoverBrokenDeploy, registerActiveDeploy, releaseActiveDeploy } from "./deploy-recovery.js";
+import { BUILD_CACHE_PRUNE_STEP_NAME, hasRollbackOrFailedStep, isBuildCachePruneStep, recoverBrokenDeploy, registerActiveDeploy, releaseActiveDeploy } from "./deploy-recovery.js";
 import { verifyDeployHealth } from "./post-deploy-gate.js";
 import { provisionAndCheckAppSecrets, type ProvisionResult } from "./provision-secrets.js";
 import { envUnreadableRelayMessage, RelayError } from "./relay.js";
@@ -16,6 +16,7 @@ import { openRelayToken, RelayTokenDecryptError } from "./relay-token.js";
 import {
   CONFLICT_STEP_KIND,
   PREFLIGHT_CHECK_KIND,
+  ROLLBACK_HEALTH_STEP_NAME,
   blockedDeployLogSteps,
   classifyDeployOutcome,
   isBlockedDeployLog,
@@ -281,7 +282,7 @@ export async function streamDeploy(opts: {
   const idleMs = opts.timeouts?.idleMs ?? STREAM_IDLE_TIMEOUT_MS;
   const totalCeilingMs = opts.timeouts?.totalCeilingMs ?? STREAM_TOTAL_CEILING_MS;
   const startedAt = Date.now();
-  const steps: Array<{ name: string; status: string; durationMs: number; output?: string; kind?: string; message?: string }> = [];
+  const steps: StreamStep[] = [];
 
   // Marks this deploy as owned by THIS process for as long as the try below
   // runs (cleared in the finally regardless of outcome). startup.ts's
@@ -739,11 +740,155 @@ const NEWLINE_BYTE = 0x0a;
 // version (or a different step type) sends uncapped.
 const STEP_OUTPUT_MAX_CHARS = 8000;
 
+/**
+ * Bounds of the step list the stream accumulates and writes to the database
+ * after every step event (the output of one step is capped separately above):
+ * at most STEP_LOG_MAX_ENTRIES entries, the omission entry included, and a
+ * step's name and status cut at STEP_NAME_MAX_CHARS and STEP_STATUS_MAX_CHARS.
+ * Both cuts stay above the longest name or status any verdict reads
+ * ("rollback: health check", "success"), so a cut value never equals one of
+ * them, and a cut keeps the prefix a verdict reads (`rollback`). The list from
+ * a `done` event or a JSON answer is not bounded here.
+ */
+const STEP_LOG_MAX_ENTRIES = 200;
+const STEP_NAME_MAX_CHARS = 200;
+const STEP_STATUS_MAX_CHARS = 32;
+
+/** `kind` of the one entry that stands for the steps left out of a long list. */
+const STEPS_OMITTED_KIND = "steps-omitted";
+
+type StreamStep = {
+  name: string;
+  status: string;
+  durationMs: number;
+  output?: string;
+  kind?: string;
+  message?: string;
+  omitted?: OmittedSummary;
+};
+
+/**
+ * What the steps left out of the list contribute to a verdict beyond the steps
+ * that stay. A failed, rollback or unknown-status step is not in here: such a
+ * step is only dropped once every step that stays is one as well (see
+ * appendBoundedStep), so the list keeps deciding the verdict by itself.
+ */
+interface OmittedSummary {
+  steps: number;
+  /** One of them has a string name and a string status (a relay step in the sense of classifyDeployOutcome). */
+  relay: boolean;
+  /** One of them is not the best-effort prune step (the stream-end inference needs at least one such step). */
+  nonPrune: boolean;
+}
+
+function cutText(value: unknown, max: number): unknown {
+  if (typeof value === "string") return value.length > max ? value.slice(0, max) : value;
+  // An object or array would carry its own size past the cut; no verdict reads one.
+  return value !== null && typeof value === "object" ? null : value;
+}
+
+function isOmittedEntry(step: StreamStep): boolean {
+  return step.kind === STEPS_OMITTED_KIND;
+}
+
+function isRelayShaped(step: StreamStep): boolean {
+  return typeof step.name === "string" && typeof step.status === "string";
+}
+
+/** 0: no verdict reads it (success, skipped or the prune step), 1: blocks an all-success verdict, 2: a failed or rollback step. */
+function verdictRank(step: StreamStep): 0 | 1 | 2 {
+  if (isBuildCachePruneStep(step)) return 0;
+  if (hasRollbackOrFailedStep([step])) return 2;
+  return step.status === "success" || step.status === "skipped" ? 0 : 1;
+}
+
+/**
+ * The entry that stands for the omitted steps. Every verdict computed from the
+ * list (hasRollbackOrFailedStep, the stream-end inference, classifyDeployOutcome)
+ * reads the same with the entry as with the steps it replaces: it never counts
+ * as a failed, rollback or unknown-status step, its name never starts with
+ * `rollback` and is never the health check, and it counts as a relay step or as
+ * a non-prune step only when an omitted step did (so a list of prune steps
+ * only, or of steps without a string name or status, keeps its verdict). The
+ * usual shape carries the count in its name; the other shapes carry it in
+ * `output` and `omitted`.
+ */
+function omittedEntry(summary: OmittedSummary): StreamStep {
+  const label = `${summary.steps} steps left out`;
+  let name: string | null;
+  let status: string | null;
+  if (!summary.nonPrune) {
+    name = BUILD_CACHE_PRUNE_STEP_NAME;
+    status = summary.relay ? "skipped" : null;
+  } else {
+    name = summary.relay ? label : null;
+    status = "skipped";
+  }
+  const entry = { name, status, durationMs: 0, kind: STEPS_OMITTED_KIND, omitted: summary } as unknown as StreamStep;
+  // The UI opens `output` as a block: only a shape whose name does not carry the count needs it.
+  if (name !== label) entry.output = `${label}: the list keeps at most ${STEP_LOG_MAX_ENTRIES} entries`;
+  return entry;
+}
+
+/**
+ * Appends one streamed step and keeps the list within STEP_LOG_MAX_ENTRIES.
+ * This is the one place that shortens the list. A verdict is not read from the
+ * newest steps: a failed or rollback step anywhere vetoes success, the end of
+ * a stream without `done` needs every deploy step to be success or skipped, and
+ * the last `rollback: health check` decides a rolled-back deploy. So the
+ * oldest steps no verdict reads go first (success, skipped, the prune step),
+ * then the oldest that only block an all-success verdict (unknown status), then
+ * the oldest failed or rollback steps; the newest `rollback: health check`
+ * always stays. A failed or rollback step is therefore dropped only while
+ * every step that stays is one as well, an unknown-status step only while
+ * every one that stays is that or worse, so what is left decides the verdict
+ * as the full list does. One entry at the head of the list (omittedEntry) says
+ * how many steps were left out; it also keeps the verdict of a list made of
+ * prune steps, or of steps without a string name or status, which no kept step
+ * would decide.
+ *
+ * A step event never carries `kind`, so the list holds no preflight or
+ * conflict marker (blocked and conflict deploys store their own list) and
+ * nothing here has to keep one.
+ */
+function appendBoundedStep(steps: StreamStep[], step: StreamStep): void {
+  steps.push(step);
+  if (steps.length <= STEP_LOG_MAX_ENTRIES) return;
+
+  const at = steps.findIndex(isOmittedEntry);
+  const prior = at === -1 ? undefined : steps.splice(at, 1)[0].omitted;
+  const summary: OmittedSummary = prior ?? { steps: 0, relay: false, nonPrune: false };
+
+  while (steps.length > STEP_LOG_MAX_ENTRIES - 1) {
+    let lastHealth = -1;
+    steps.forEach((s, i) => {
+      if (s.name === ROLLBACK_HEALTH_STEP_NAME) lastHealth = i;
+    });
+    let victim = -1;
+    let victimRank = 3;
+    for (let i = 0; i < steps.length && victimRank > 0; i++) {
+      if (i === lastHealth) continue;
+      const rank = verdictRank(steps[i]);
+      if (rank < victimRank) {
+        victim = i;
+        victimRank = rank;
+      }
+    }
+    // Unreachable while the limit exceeds the one protected step.
+    if (victim === -1) break;
+    const [gone] = steps.splice(victim, 1);
+    summary.steps += 1;
+    if (isRelayShaped(gone)) summary.relay = true;
+    if (!isBuildCachePruneStep(gone)) summary.nonPrune = true;
+  }
+  steps.unshift(omittedEntry(summary));
+}
+
 async function handleEvent(
   event: string,
   data: any,
   ctx: EventContext,
-  steps: Array<{ name: string; status: string; durationMs: number; output?: string }>,
+  steps: StreamStep[],
 ) {
   const { deployId, appId, serverId, appName, previousStatus, startedAt } = ctx;
   if (event === "step") {
@@ -753,10 +898,10 @@ async function handleEvent(
     // shape) since the `done` event's own `steps` array bypasses this
     // accumulator entirely. Carry it through so the locally-accumulated log
     // matches what `done` would have written.
-    steps.push({
-      name: data.name,
-      status: data.status,
-      durationMs: data.durationMs ?? 0,
+    appendBoundedStep(steps, {
+      name: cutText(data.name, STEP_NAME_MAX_CHARS) as string,
+      status: cutText(data.status, STEP_STATUS_MAX_CHARS) as string,
+      durationMs: typeof data.durationMs === "number" && Number.isFinite(data.durationMs) ? data.durationMs : 0,
       output: typeof data.output === "string" ? data.output.slice(0, STEP_OUTPUT_MAX_CHARS) : undefined,
     });
     // Update DB with current steps — so polling clients see progress
