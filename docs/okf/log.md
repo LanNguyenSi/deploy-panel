@@ -2,6 +2,7 @@
 
 <!-- Add new entries at the top, newest first. -->
 
+- 2026-12-22T15:56:23Z, re-stamp of `app-secrets-config-footgun.md`, `auth-and-ownership-model.md`, `deploy-outcome-trust-chain.md` after preflight got a check that names stored app secrets the panel cannot decrypt; read against the change, no statement of these docs changes.
 - 2026-12-22T15:32:42Z, re-stamp of `schema-migrations-mechanism.md` after the base images in `backend/Dockerfile` were pinned by digest: only the two `FROM` lines changed. The doc's claims on the runtime stage's `npm ci --omit=dev`, `npx --no-install prisma generate` and the start without a network beyond the database were re-read and hold.
 - 2026-12-21T14:15:24Z, re-stamp of `app-secrets-config-footgun.md`, `auth-and-ownership-model.md`, `deploy-outcome-trust-chain.md` after both preflight routes learned to report an unreadable `.env` for apps without required keys; the docs make no claim about that check.
 - 2026-12-21T13:30:31Z, re-stamp of `app-secrets-config-footgun.md`, `deploy-outcome-trust-chain.md`, `realtime-update-strategy.md` after the streamed step list got an upper bound; the trust chain and the realtime doc state it with re-pointed line ranges, `docs/api.md` names the entry for omitted steps, which does not touch the app-secrets pointer.
