@@ -19,6 +19,7 @@ vi.mock("../src/lib/relay.js", async (importOriginal) => {
 
 vi.mock("../src/lib/app-secrets.js", () => ({
   listAppSecretKeys: vi.fn(),
+  listUndecryptableAppSecretKeys: vi.fn().mockResolvedValue([]),
 }));
 
 import { relayRequest, RelayError } from "../src/lib/relay.js";
@@ -48,7 +49,7 @@ describe("computeMissingRequiredKeys", () => {
 describe("evaluateRequiredEnv", () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it("reads the relay env but calls no secret lookup, and reports no check, when the app declares no required keys", async () => {
+  it("reads the relay env but no key list, and reports no check, when the app declares no required keys", async () => {
     mRelay.mockResolvedValue({ entries: [{ key: "UNRELATED", value: "x" }] });
 
     const result = await evaluateRequiredEnv({
@@ -57,7 +58,7 @@ describe("evaluateRequiredEnv", () => {
       appName: "thd",
       requiredKeys: [],
     });
-    expect(result).toEqual({ requiredKeys: [], missing: [], check: null });
+    expect(result).toEqual({ requiredKeys: [], missing: [], check: null, secretsCheck: null });
     expect(mSecretKeys).not.toHaveBeenCalled();
     expect(mRelay).toHaveBeenCalledTimes(1);
     expect(mRelay.mock.calls[0][0].path).toBe("/api/apps/thd/env");
@@ -230,7 +231,7 @@ describe("evaluateRequiredEnv for an app without required keys", () => {
     for (const resolved of [{ entries: [{ key: "A", value: "1" }] }, { entries: [] }, {}, undefined]) {
       mRelay.mockResolvedValue(resolved);
       const result = await run();
-      expect(result).toEqual({ requiredKeys: [], missing: [], check: null });
+      expect(result).toEqual({ requiredKeys: [], missing: [], check: null, secretsCheck: null });
       expect(mSecretKeys).not.toHaveBeenCalled();
     }
   });
@@ -255,7 +256,7 @@ describe("evaluateRequiredEnv for an app without required keys", () => {
       Object.assign(new Error("relay token could not be decrypted"), { name: "RelayTokenError" }),
     ]) {
       mRelay.mockRejectedValue(err);
-      await expect(run()).resolves.toEqual({ requiredKeys: [], missing: [], check: null });
+      await expect(run()).resolves.toEqual({ requiredKeys: [], missing: [], check: null, secretsCheck: null });
     }
   });
 });

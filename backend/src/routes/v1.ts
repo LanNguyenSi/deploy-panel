@@ -578,8 +578,9 @@ v1Router.post("/preflight", async (c) => {
     });
 
     // Merge in the panel-side required-env hard-fail check (same gate the
-    // deploy flow enforces before compose runs) — see apps.ts's GET
-    // .../preflight for the twin implementation and required-env-gate.ts.
+    // deploy flow enforces before compose runs) and the app-secrets check, see
+    // apps.ts's GET .../preflight for the twin implementation and
+    // required-env-gate.ts.
     const appRecord = await prisma.app.findUnique({
       where: { serverId_name: { serverId: srv.id, name: appName } },
       select: { id: true, requiredEnvKeys: true },
@@ -591,11 +592,12 @@ v1Router.post("/preflight", async (c) => {
         appName,
         requiredKeys: appRecord.requiredEnvKeys,
       });
-      if (envCheck.check) {
+      const added = [envCheck.check, envCheck.secretsCheck].filter((check) => check !== null);
+      if (added.length > 0) {
         return c.json({
           ...result,
-          passed: (result.passed ?? true) && envCheck.check.passed,
-          checks: [...(result.checks ?? []), envCheck.check],
+          passed: (result.passed ?? true) && added.every((check) => check.passed),
+          checks: [...(result.checks ?? []), ...added],
         });
       }
     }

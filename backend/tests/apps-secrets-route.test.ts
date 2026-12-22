@@ -228,7 +228,7 @@ describe("apps router — secrets + required-env-keys", () => {
       // — the real 409 behaviour is proven through the real gate in
       // relay-body-limit-callers.test.ts. Here the gate is a stub, so this
       // only pins the route's merge: a null check adds nothing.
-      mEvalRequiredEnv.mockResolvedValue({ requiredKeys: [], missing: [], check: null });
+      mEvalRequiredEnv.mockResolvedValue({ requiredKeys: [], missing: [], check: null, secretsCheck: null });
 
       const res = await app().request("/servers/srv-a/apps/thd/preflight");
       expect(res.status).toBe(200);
@@ -258,6 +258,7 @@ describe("apps router — secrets + required-env-keys", () => {
         requiredKeys: ["METRICS_API_TOKEN"],
         missing: ["METRICS_API_TOKEN"],
         check: { name: "required-env", passed: false, message: "Missing required env key(s): METRICS_API_TOKEN" },
+        secretsCheck: null,
       });
 
       const res = await app().request("/servers/srv-a/apps/thd/preflight");
@@ -277,6 +278,7 @@ describe("apps router — secrets + required-env-keys", () => {
         requiredKeys: ["METRICS_API_TOKEN"],
         missing: [],
         check: { name: "required-env", passed: true, message: "All 1 required env key(s) resolve" },
+        secretsCheck: null,
       });
 
       const res = await app().request("/servers/srv-a/apps/thd/preflight");
