@@ -2,6 +2,7 @@
 
 <!-- Add new entries at the top, newest first. -->
 
+- 2026-12-22T15:32:42Z, re-stamp of `schema-migrations-mechanism.md` after the base images in `backend/Dockerfile` were pinned by digest: only the two `FROM` lines changed. The doc's claims on the runtime stage's `npm ci --omit=dev`, `npx --no-install prisma generate` and the start without a network beyond the database were re-read and hold.
 - 2026-12-21T14:15:24Z, re-stamp of `app-secrets-config-footgun.md`, `auth-and-ownership-model.md`, `deploy-outcome-trust-chain.md` after both preflight routes learned to report an unreadable `.env` for apps without required keys; the docs make no claim about that check.
 - 2026-12-21T13:30:31Z, re-stamp of `app-secrets-config-footgun.md`, `deploy-outcome-trust-chain.md`, `realtime-update-strategy.md` after the streamed step list got an upper bound; the trust chain and the realtime doc state it with re-pointed line ranges, `docs/api.md` names the entry for omitted steps, which does not touch the app-secrets pointer.
 - 2026-12-20T13:20:28Z, re-stamp of `schema-migrations-mechanism.md`, `app-secrets-config-footgun.md` and `auth-and-ownership-model.md` after `backend/scripts/migrate.sh` learned to wait for a running migration, to resolve the interrupted baseline of a killed start and to refuse a finished history without the baseline. The first doc describes the three states; the other two name `docs/configuration.md`, where only the migration sections changed.
