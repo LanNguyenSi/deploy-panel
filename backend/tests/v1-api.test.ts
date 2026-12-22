@@ -1782,6 +1782,14 @@ describe.each([
   const PANEL_KEY = "the-key-the-panel-runs-with";
   const mSecretRows = (prisma as any).appSecret.findMany as ReturnType<typeof vi.fn>;
 
+  type StoredRow = { appId: string; key: string; valueCiphertext: string };
+  /** Answers like the table would: the rows `where.appId` names (every row without it), sorted only when asked. */
+  const storeRows = (rows: StoredRow[]) =>
+    mSecretRows.mockImplementation(async ({ where, orderBy }: { where?: { appId?: string }; orderBy?: { key?: string } }) => {
+      const found = rows.filter((row) => where?.appId === undefined || row.appId === where.appId);
+      return orderBy?.key === "asc" ? found.sort((a, b) => a.key.localeCompare(b.key)) : found;
+    });
+
   const useKey = (key: string) => {
     vi.stubEnv("APP_SECRETS_KEY", key);
     __resetSecretCryptoStateForTests();
@@ -1881,8 +1889,11 @@ describe.each([
     },
   ])("$name", async ({ required, stored, production, envRefused, added }) => {
     const sealed = { foreign: sealedUnder("an-earlier-key"), readable: sealedUnder(PANEL_KEY) };
-    const rows = Object.entries(stored).map(([key, kind]) => ({ key, valueCiphertext: sealed[kind] }));
-    mSecretRows.mockResolvedValue(rows);
+    // Stored in descending key order, next to an undecryptable secret of another app.
+    const rows = Object.entries(stored)
+      .reverse()
+      .map(([key, kind]) => ({ appId: "app-a", key, valueCiphertext: sealed[kind] }));
+    storeRows([...rows, { appId: "app-b", key: "OTHER_APP_TOKEN", valueCiphertext: sealed.foreign }]);
     mApp.findUnique.mockResolvedValue({ id: "app-a", requiredEnvKeys: required });
     if (envRefused) {
       vi.mocked(relayRequest).mockImplementation(async ({ path }: { path: string }) => {
