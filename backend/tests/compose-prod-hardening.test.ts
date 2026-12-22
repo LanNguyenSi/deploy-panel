@@ -31,6 +31,10 @@ import yaml from "js-yaml";
  *   5. The frontend waits for the backend's health check (the same
  *      `condition: service_healthy` gate as the dev file), which needs the
  *      backend healthcheck block the prod file was missing.
+ *   6. Every base image of the two Dockerfiles and both compose files is
+ *      pinned as name:tag@sha256:<digest>, and one tag has one digest. Only
+ *      the form is asserted, never a digest value, so a digest update stays
+ *      green without a change here.
  */
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "../..");
@@ -343,5 +347,49 @@ describe("docker-compose.prod.yml: network topology", () => {
 
   it("db publishes no ports", () => {
     expect(services.db.ports).toBeUndefined();
+  });
+});
+
+describe("base images are pinned by digest", () => {
+  const fromDockerfiles = ["backend/Dockerfile", "frontend/Dockerfile"].flatMap((file) =>
+    [...readFileSync(path.join(repoRoot, file), "utf8").matchAll(/^FROM[ \t]+(\S+)/gim)].map(
+      (m) => [file, m[1]] as const,
+    ),
+  );
+  const fromCompose = (
+    [
+      ["docker-compose.prod.yml", prod],
+      ["docker-compose.yml", dev],
+    ] as const
+  ).flatMap(([file, compose]) =>
+    Object.values(compose.services).flatMap((service) =>
+      typeof service.image === "string" ? [[file, service.image] as const] : [],
+    ),
+  );
+  const images = [...fromDockerfiles, ...fromCompose];
+
+  it("finds a base image in each of the four files", () => {
+    // Without this, a file the extraction reads nothing from passes vacuously.
+    expect([...new Set(images.map(([file]) => file))]).toEqual([
+      "backend/Dockerfile",
+      "frontend/Dockerfile",
+      "docker-compose.prod.yml",
+      "docker-compose.yml",
+    ]);
+  });
+
+  it.each(images)("%s: %s carries a tag and a full digest", (_file, image) => {
+    expect(image).toMatch(/^[^@\s]+:[^@:/\s]+@sha256:[0-9a-f]{64}$/);
+  });
+
+  it("one tag has one digest across the four files", () => {
+    const digests: Record<string, Set<string>> = {};
+    for (const [, image] of images) {
+      const [tag, digest] = image.split("@");
+      (digests[tag] ??= new Set()).add(digest);
+    }
+    for (const [tag, found] of Object.entries(digests)) {
+      expect([...found], `${tag} is pinned to different digests`).toHaveLength(1);
+    }
   });
 });

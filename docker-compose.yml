@@ -11,7 +11,7 @@ name: deploy-panel-dev
 
 services:
   db:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
     ports:
       # Publish the db to the host on 5433 (loopback only) so the documented
       # local-dev flow works: `make db-push` and `make dev` run prisma and the
