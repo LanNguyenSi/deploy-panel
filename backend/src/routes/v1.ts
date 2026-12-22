@@ -578,8 +578,8 @@ v1Router.post("/preflight", async (c) => {
     });
 
     // Merge in the panel-side required-env hard-fail check (same gate the
-    // deploy flow enforces before compose runs) and the app-secrets check —
-    // see apps.ts's GET .../preflight for the twin implementation and
+    // deploy flow enforces before compose runs) and the app-secrets check, see
+    // apps.ts's GET .../preflight for the twin implementation and
     // required-env-gate.ts.
     const appRecord = await prisma.app.findUnique({
       where: { serverId_name: { serverId: srv.id, name: appName } },
