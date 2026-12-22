@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - The audit log's action filter is one labelled native select (accessible name "Filter by action") that offers "All actions" first and every known action with the same label the row badges show, instead of 27 buttons (11 rows on a phone, 27 tab stops before the table). Choosing an action reloads the list from the first page, also when a later page was open, the select keeps showing the active choice while loading and in the empty state, and a late response for a superseded choice no longer overwrites the current list. On a phone the select takes one row with a 44px touch target and the page keeps a 320px-wide screen free of horizontal overflow. The filter buttons on the deploys and scheduled pages and the tag select on the server page are unchanged. Tests: `frontend/src/app/audit/page.test.tsx`, `frontend/src/app/globals.test.ts`.
 
+### Security
+
+- **parse5 8.1.1 in the lockfile.** Lockfile-only update from 8.0.1 for GHSA-wp8c-jm64-5g84 (high; denial of service through incorrect low-surrogate pairing), with `entities` 9.0.0, which the new release needs. parse5 is used in tests only, through jsdom. No source or dependency-range changes.
+
 ## [0.11.0] - 2026-12-19
 
 ### Upgrade notes
