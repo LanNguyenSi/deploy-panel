@@ -352,7 +352,7 @@ describe("docker-compose.prod.yml: network topology", () => {
 
 describe("base images are pinned by digest", () => {
   const fromDockerfiles = ["backend/Dockerfile", "frontend/Dockerfile"].flatMap((file) =>
-    [...readFileSync(path.join(repoRoot, file), "utf8").matchAll(/^FROM[ \t]+(\S+)/gim)].map(
+    [...readFileSync(path.join(repoRoot, file), "utf8").matchAll(/^[ \t]*FROM[ \t]+(\S+)/gim)].map(
       (m) => [file, m[1]] as const,
     ),
   );

@@ -70,7 +70,7 @@ Relay calls use per-operation timeouts: 5 seconds for connectivity and system-in
 
 A deploy builds its images once, from the pulled commit. agent-relay builds the pulled commit itself after the git pull and normally reuses the Docker build cache, which is right for normal deploys; the panel's own `.relay.yml` has no `pre_update` hook, because `pre_update` runs against the pre-pull tree and a build there would build the old commit.
 
-The base images are pinned by digest (`name:tag@sha256:...`) in `backend/Dockerfile`, `frontend/Dockerfile` and the `db` service of both compose files. A base image update therefore arrives as a commit that changes the digest, and it reaches the host with a normal deploy. `docker compose build --pull` brings no newer base image any more, because the digest names one exact image.
+The base images are pinned by digest (`name:tag@sha256:...`) in `backend/Dockerfile`, `frontend/Dockerfile` and the `db` service of both compose files. A base image update therefore arrives as a commit that changes the digest, and it reaches the host with a normal deploy. A changed `postgres` reference also recreates the database container on the next deploy: the database is briefly unavailable while that happens, and its data stays in the named volume `pgdata`. `docker compose build --pull` brings no newer base image any more, because the digest names one exact image.
 
 The pin fixes the base layers only. Packages installed during the build (`apk add` in the backend image) still come from their registries at build time, and a cached layer keeps the version it was built with. To pick up such a package update, or when a stale layer is suspected, the operator forces a full rebuild on the server, in the app directory, after a deploy:
 
