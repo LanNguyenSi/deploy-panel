@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { act } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { BULK_MAX_POLLS, BULK_POLL_MS } from "@/lib/bulk-deploy";
 import { Providers } from "@/components/Providers";
 import ServerDetailPage from "./page";
@@ -96,79 +96,41 @@ async function clickRollbackAndConfirm(user: ReturnType<typeof userEvent.setup>)
   await user.click(within(dialog).getByRole("button", { name: "Rollback" }));
 }
 
-// The three polling blocks at the end of this file own their clock: they call
-// `vi.useFakeTimers()` WITHOUT `shouldAdvanceTime`, so the fake clock stands
-// still until a test moves it and the polling walk costs the same on a loaded
-// machine as on an idle one. Two Testing Library helpers cannot be used inside
-// those blocks, because both wait on the clock they cannot see: `waitFor` and
-// `findBy` (they only recognise jest's fake timers and would wait forever), and
-// the `userEvent` API (its asyncWrapper ends with a real `setTimeout(0)` drain
-// that only jest's fake timers advance). So those blocks click with `fireEvent`
-// and move the clock themselves with `tick`/`flush`, then assert against the
-// DOM directly.
-//
-// One step of the fake clock: `advanceTimersByTime` runs every timer due at the
-// new time synchronously, then the promise chains those callbacks started are
-// drained (a poll answering, and the effect that arms the next poll, are
-// microtask work), all inside one `act` so the render and its effects land
-// before the assertion runs. `vi.advanceTimersByTimeAsync` would do the same
-// job by waiting for the real event loop after every timer, and that is what
-// stretched the 200-poll walk from a third of a second to over five on a busy
-// machine. The hop loop is deliberately generous: a chain needing more hops
-// would leave the next poll unarmed, and the poll-count assertions would say
-// so out loud rather than quietly assert stale state.
+// The polling blocks below use `vi.useFakeTimers()` without `shouldAdvanceTime`:
+// the clock moves only when a test moves it. `waitFor`, `findBy` and `userEvent`
+// hang there, because Testing Library drains through `setTimeout`, which is
+// faked, and only advances jest's clock. So those blocks use `fireEvent`, the
+// helpers below and direct assertions. The page arms each next bulk poll from an
+// effect, which runs when an `act` scope closes: one step per bulk poll.
 async function tick(ms: number) {
   await act(async () => {
     vi.advanceTimersByTime(ms);
-    for (let hop = 0; hop < 10; hop++) await Promise.resolve();
   });
 }
 
-// Everything already due, with the clock not moving on: the chain a click
-// started, a first poll scheduled at 0 ms, a queued focus timer.
 async function flush() {
   await tick(0);
 }
 
-// One step for a chain whose delays the test does not know (the deploy poll
-// doubles them after each failure): move the clock to the next scheduled timer
-// and run it. A fixed step would run each poll's answer at the END of the step,
-// so every following delay would be measured from there and the 15 minute bound
-// would be crossed at a different poll; timer by timer keeps the schedule the
-// page chose, with the clock still moving only because the test moved it.
+// Moves to the next scheduled timer, for the single deploy poll, whose delay
+// changes: a fixed step would shift every later poll.
 async function nextTimer() {
   await act(async () => {
     vi.advanceTimersToNextTimer();
-    for (let hop = 0; hop < 10; hop++) await Promise.resolve();
   });
 }
 
-// A click the polling blocks can await without the clock moving on its own: the
-// click is dispatched synchronously, and the drain right after it is where the
-// chain it started (a POST resolving, a poll arming) is allowed to run.
 async function click(node: HTMLElement) {
   fireEvent.click(node);
   await flush();
 }
 
+// Runs after a failed test too. Reset, not clear: a queued one-time answer or a
+// persistent implementation must not reach the next test.
 afterEach(() => {
-  // This runs after a failing test as well, which is what keeps one broken
-  // poll walk from taking the following tests down: unmount whatever is still
-  // mounted while its own clock is still in place, then drop that clock (a
-  // pending poll timer of the failed test must not fire inside the next one),
-  // then drop the mocks.
   cleanup();
   vi.useRealTimers();
-  vi.clearAllMocks();
-  // clearAllMocks keeps a queued mockResolvedValueOnce behind. A deploy test
-  // whose poll never ran (its own once still queued) would otherwise hand that
-  // value to the NEXT test's first poll; reset the queue so every test starts
-  // from a clean poll mock. The single-deploy and concurrent blocks also set
-  // persistent implementations (a POST that stays pending, a reload that
-  // rejects), which mockClear would keep, so those mocks are reset here too.
-  mGetDeployStatus.mockReset();
-  mDeployApp.mockReset();
-  mGetApps.mockReset();
+  vi.resetAllMocks();
 });
 
 describe("ServerDetailPage — Rollback result surfacing", () => {
@@ -604,6 +566,17 @@ describe("ServerDetailPage - blocked deploys", () => {
     await user.click(within(dialog).getByRole("button", { name: "Deploy" }));
   }
 
+  // The reload timers of a bulk deploy outlive the unmounted page and would call
+  // the mocks of a later test.
+  let timeouts: MockInstance<typeof setTimeout>;
+  beforeEach(() => {
+    timeouts = vi.spyOn(globalThis, "setTimeout");
+  });
+  afterEach(() => {
+    for (const { value } of timeouts.mock.results) clearTimeout(value);
+    timeouts.mockRestore();
+  });
+
   async function renderTwoApps() {
     mGetServer.mockResolvedValue(SERVER);
     mGetApps.mockResolvedValue({
@@ -874,7 +847,6 @@ describe("ServerDetailPage - bulk result polling", () => {
     await click(screen.getByRole("button", { name: "Deploy 2 apps" }));
     const dialog = screen.getByRole("dialog");
     await click(within(dialog).getByRole("button", { name: "Deploy 2" }));
-    // The 202 response lands and the first poll (scheduled at 0 ms) runs.
     await flush();
     expect(screen.getByRole("region", { name: "Bulk deploy result" })).toBeInTheDocument();
     return { view };
@@ -886,11 +858,6 @@ describe("ServerDetailPage - bulk result polling", () => {
     mGetDeployStatus.mockResolvedValue({ deploy: { id: "d-2", status: "running", log: null } });
     await startBulk();
 
-    // One tick per poll, over the cap and past it. The loop cannot be a single
-    // big advance: the page arms the next bulk poll from an effect, and React
-    // flushes effects only when the `act` scope closes, so each poll needs its
-    // own. Every tick moves the clock, so the walk is identical whatever the
-    // machine is doing.
     for (let i = 0; i < BULK_MAX_POLLS + 5; i++) await tick(BULK_POLL_MS);
 
     expect(pollCalls()).toBe(BULK_MAX_POLLS);
@@ -901,10 +868,7 @@ describe("ServerDetailPage - bulk result polling", () => {
     mGetDeployStatus.mockResolvedValue({ deploy: { id: "d-2", status: "running", log: null } });
     await startBulk();
 
-    // startBulk ran the first poll (scheduled at 0 ms), so the walk stops one
-    // poll short of the cap, then ticks over it one poll at a time (the page
-    // arms each next poll from an effect, which only runs once an `act` scope
-    // closes).
+    // startBulk ran the first poll: stop one short of the cap.
     while (pollCalls() < BULK_MAX_POLLS - 1) await tick(BULK_POLL_MS);
     expect(pollCalls()).toBe(BULK_MAX_POLLS - 1);
     const result = screen.getByRole("region", { name: "Bulk deploy result" });
@@ -926,7 +890,6 @@ describe("ServerDetailPage - bulk result polling", () => {
     expect(failed).toHaveTextContent("Failed");
     expect(failed).toHaveTextContent("deploy (Invalid app name)");
     expect(failed).not.toHaveTextContent("Unknown");
-    // past the bound nothing is scheduled any more
     await tick(BULK_POLL_MS);
     expect(pollCalls()).toBe(BULK_MAX_POLLS);
   });
@@ -968,9 +931,6 @@ describe("ServerDetailPage - bulk result polling", () => {
     const result = screen.getByRole("region", { name: "Bulk deploy result" });
 
     const d3Calls = () => mGetDeployStatus.mock.calls.filter((c) => c[2] === "d-3").length;
-    // The first poll (0 ms) ran during the flush above; then one tick per poll
-    // to the cap (the next bulk poll is armed from an effect, which only runs
-    // once an `act` scope closes), and one tick past it.
     expect(d3Calls()).toBe(1);
     while (d3Calls() < BULK_MAX_POLLS) await tick(BULK_POLL_MS);
     await tick(BULK_POLL_MS);
@@ -996,9 +956,6 @@ describe("ServerDetailPage - bulk result polling", () => {
     });
     await startBulk();
 
-    // One tick per poll until the 51st settles the entry (the next bulk poll is
-    // armed from an effect, so each poll needs its own `act`); once it settles
-    // nothing is scheduled and the remaining ticks change nothing.
     for (let i = 0; i < 55; i++) await tick(BULK_POLL_MS);
 
     const result = screen.getByRole("region", { name: "Bulk deploy result" });
@@ -1050,7 +1007,6 @@ describe("ServerDetailPage - bulk result polling", () => {
     let resolve!: (v: unknown) => void;
     mGetDeployStatus.mockImplementation(() => new Promise((r) => (resolve = r)));
     await startBulk();
-    // The flush in startBulk ran the first poll; its answer is still pending.
     expect(pollCalls()).toBe(1);
 
     await click(screen.getByRole("button", { name: "Dismiss" }));
@@ -1068,9 +1024,7 @@ describe("ServerDetailPage - bulk result polling", () => {
       .mockResolvedValue({ deploy: { id: "d-2", status: "success", log: null } });
     await startBulk();
 
-    // The flush in startBulk ran the first poll, and that poll rejected: the
-    // answer of a rejected poll is never the deploy's outcome, so the entry
-    // keeps its "running" state and the chain polls again.
+    // The first poll rejected, which is never the deploy's outcome.
     expect(pollCalls()).toBe(1);
     const li = () => within(screen.getByRole("region", { name: "Bulk deploy result" })).getByText("other-app").closest("li")!;
     expect(li()).toHaveTextContent("Running");
@@ -1140,7 +1094,6 @@ describe("ServerDetailPage - single deploy poll backoff", () => {
     await click(screen.getByRole("button", { name: "Deploy" }));
     const dialog = screen.getByRole("dialog");
     await click(within(dialog).getByRole("button", { name: "Deploy" }));
-    // The POST resolves and arms the first poll (at 2 s); nothing has run yet.
     await flush();
     return view;
   }
@@ -1149,9 +1102,7 @@ describe("ServerDetailPage - single deploy poll backoff", () => {
   const deployButton = (name: "Deploy" | "Deploying...") => screen.queryByRole("button", { name });
 
   it("poll errors back off (2 s, 4 s), a running answer resets to 2 s, and success settles", async () => {
-    // The clock stands still unless a test moves it, so the fake time of every
-    // poll can be read back: the times below ARE the backoff schedule, and an
-    // extra or a missing poll would show up in the same list.
+    // The times of the polls are the backoff schedule.
     const answers: Array<() => Promise<unknown>> = [
       () => Promise.reject(new Error("502 Bad Gateway")),
       () => Promise.reject(new Error("502 Bad Gateway")),
@@ -1169,24 +1120,15 @@ describe("ServerDetailPage - single deploy poll backoff", () => {
       return { deploy: { id: "deploy-1" } };
     });
 
-    // Error, error, running: a running answer must NOT settle the card. The
-    // walk is bounded by the poll count, not by the number of steps: the page
-    // has other timers in flight (a dialog focus, a panel refresh), and
-    // `nextTimer` stops at every one of them on the way.
+    const reloads = mGetApps.mock.calls.length;
+    // A running answer must not settle the card.
     for (let i = 0; i < 40 && pollAt.length < 3; i++) await nextTimer();
     expect(pollAt.length).toBe(3);
     expect(deployButton("Deploying...")).toBeInTheDocument();
     expect(deployButton("Deploy")).not.toBeInTheDocument();
 
-    // Counted from here on, not absolutely: the reloads the page's own mount
-    // fires are not this test's subject, and their total is not a stable number
-    // (an earlier test's in-flight reload can land here). What this test proves
-    // is that the terminal status causes exactly one reload.
-    const reloads = mGetApps.mock.calls.length;
     for (let i = 0; i < 40 && pollAt.length < 4; i++) await nextTimer();
     expect(pollAt.length).toBe(4);
-    // 2 s after the POST, doubled after each failed poll, and back to 2 s once
-    // a poll answered "running".
     expect(pollAt.map((t) => t - postedAt)).toEqual([2000, 4000, 8000, 10000]);
 
     expect(deployButton("Deploy")).toBeInTheDocument();
@@ -1202,15 +1144,12 @@ describe("ServerDetailPage - single deploy poll backoff", () => {
       .mockRejectedValueOnce(new Error("502 Bad Gateway"))
       .mockResolvedValueOnce({ deploy: { id: "deploy-1", status: "failed", log: null } });
     await startDeploy();
+    const reloads = mGetApps.mock.calls.length;
 
     await tick(2500);
     expect(pollCalls()).toBe(1);
-    // The error was transient: the card is still deploying, and the retry (2 s
-    // after a failed poll) reports the terminal failure. The reload count is
-    // taken from here on, not absolutely, for the reason given in the test
-    // above: what matters is that the failure causes exactly one reload.
+    // The error was transient: the card is still deploying.
     expect(deployButton("Deploying...")).toBeInTheDocument();
-    const reloads = mGetApps.mock.calls.length;
     await tick(2000);
     expect(pollCalls()).toBe(2);
 
@@ -1224,18 +1163,12 @@ describe("ServerDetailPage - single deploy poll backoff", () => {
   it("always-failing polls back off to the 15 s cap, stop at the 15 minute bound with a notice, and never poll after it", async () => {
     mGetDeployStatus.mockRejectedValue(new Error("502 Bad Gateway"));
     await startDeploy();
+    const reloads = mGetApps.mock.calls.length;
 
-    // Delays: 2 s, 2 s, 4 s, 8 s, then 15 s (the cap) every time. Cumulative
-    // poll times: 2000, 4000, 8000, 16000, 31000, 46000, ... so the 62nd poll
-    // is at 886 s and the first poll at or past the 900 s bound is the 63rd,
-    // at 901 s. Walking timer by timer keeps those times exact; stopping one
-    // poll short shows the bound was not reached early, and never advancing
-    // past the 63rd keeps the notice under its 4 s auto-dismiss.
+    // Delays: 2, 2, 4, 8, then 15 s: poll 62 is at 886 s, poll 63, the first past
+    // the 900 s bound, at 901 s. The notice is not yet auto-dismissed there.
     for (let i = 0; i < 500 && pollCalls() < 62; i++) await nextTimer();
     expect(pollCalls()).toBe(62);
-    // Same reason as the tests above: the reload the bound causes is counted as
-    // a delta, so the number of reloads the mount fired cannot make this flaky.
-    const reloads = mGetApps.mock.calls.length;
     await nextTimer();
     expect(pollCalls()).toBe(63);
 
@@ -1290,7 +1223,6 @@ describe("ServerDetailPage - single deploy poll backoff", () => {
   it("unmount while the deploy POST is in flight: resolving the POST starts no poll at all", async () => {
     let resolvePost!: (v: unknown) => void;
     const view = await startDeploy(() => new Promise((r) => (resolvePost = r)));
-    // startDeploy's flush let the click reach the POST, which stays pending.
     expect(mDeployApp).toHaveBeenCalledTimes(1);
 
     view.unmount();
@@ -1359,7 +1291,6 @@ describe("ServerDetailPage - concurrent deploys of different apps", () => {
       await click(screen.getAllByRole("button", { name: "Deploy" })[0]);
       const dialog = screen.getByRole("dialog");
       await click(within(dialog).getByRole("button", { name: "Deploy" }));
-      // The POST resolves and arms this app's first poll (at 2 s).
       await flush();
       expect(screen.getAllByRole("button", { name: "Deploying..." })).toHaveLength(index + 1);
     }
@@ -1381,7 +1312,6 @@ describe("ServerDetailPage - concurrent deploys of different apps", () => {
   it("the first app finishing leaves the second deploying with its log", async () => {
     await startTwo();
     answers["my-app"] = { status: "success", steps: [step("alpha-step")] };
-    // The poll answering inside this tick settles the first card.
     await tick(2500);
     expect(screen.getAllByRole("button", { name: "Deploying..." })).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: "Deploy" })).toHaveLength(1);
