@@ -1,7 +1,7 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { act } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { BULK_MAX_POLLS, BULK_POLL_MS } from "@/lib/bulk-deploy";
 import { Providers } from "@/components/Providers";
 import ServerDetailPage from "./page";
@@ -96,13 +96,41 @@ async function clickRollbackAndConfirm(user: ReturnType<typeof userEvent.setup>)
   await user.click(within(dialog).getByRole("button", { name: "Rollback" }));
 }
 
+// The polling blocks below use `vi.useFakeTimers()` without `shouldAdvanceTime`:
+// the clock moves only when a test moves it. `waitFor`, `findBy` and `userEvent`
+// hang there, because Testing Library drains through `setTimeout`, which is
+// faked, and only advances jest's clock. So those blocks use `fireEvent`, the
+// helpers below and direct assertions. The page arms each next bulk poll from an
+// effect, which runs when an `act` scope closes: one step per bulk poll.
+async function tick(ms: number) {
+  await act(async () => {
+    vi.advanceTimersByTime(ms);
+  });
+}
+
+async function flush() {
+  await tick(0);
+}
+
+// Moves to the next scheduled timer, for the single deploy poll, whose delay
+// changes: a fixed step would shift every later poll.
+async function nextTimer() {
+  await act(async () => {
+    vi.advanceTimersToNextTimer();
+  });
+}
+
+async function click(node: HTMLElement) {
+  fireEvent.click(node);
+  await flush();
+}
+
+// Runs after a failed test too. Reset, not clear: a queued one-time answer or a
+// persistent implementation must not reach the next test.
 afterEach(() => {
-  vi.clearAllMocks();
-  // clearAllMocks keeps a queued mockResolvedValueOnce behind. A deploy test
-  // whose poll never ran (its own once still queued) would otherwise hand that
-  // value to the NEXT test's first poll; reset the queue so every test starts
-  // from a clean poll mock.
-  mGetDeployStatus.mockReset();
+  cleanup();
+  vi.useRealTimers();
+  vi.resetAllMocks();
 });
 
 describe("ServerDetailPage — Rollback result surfacing", () => {
@@ -538,6 +566,17 @@ describe("ServerDetailPage - blocked deploys", () => {
     await user.click(within(dialog).getByRole("button", { name: "Deploy" }));
   }
 
+  // The reload timers of a bulk deploy outlive the unmounted page and would call
+  // the mocks of a later test.
+  let timeouts: MockInstance<typeof setTimeout>;
+  beforeEach(() => {
+    timeouts = vi.spyOn(globalThis, "setTimeout");
+  });
+  afterEach(() => {
+    for (const { value } of timeouts.mock.results) clearTimeout(value);
+    timeouts.mockRestore();
+  });
+
   async function renderTwoApps() {
     mGetServer.mockResolvedValue(SERVER);
     mGetApps.mockResolvedValue({
@@ -791,45 +830,35 @@ describe("ServerDetailPage - bulk result polling", () => {
   };
 
   async function startBulk() {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.useFakeTimers();
     mGetServer.mockResolvedValue(SERVER);
     mGetApps.mockResolvedValue({ apps: [APPS.apps[0], { ...APPS.apps[0], id: "app-b", name: "other-app" }] });
     mSyncServer.mockResolvedValue({ synced: true, apps: 2, created: 0, updated: 0 });
     mBulkDeploy.mockResolvedValueOnce(START);
-    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     const view = render(
       <Providers>
         <ServerDetailPage />
       </Providers>,
     );
-    await screen.findByText("other-app");
-    await user.click(screen.getByRole("checkbox", { name: "Select my-app" }));
-    await user.click(screen.getByRole("checkbox", { name: "Select other-app" }));
-    await user.click(screen.getByRole("button", { name: "Deploy 2 apps" }));
-    const dialog = await screen.findByRole("dialog");
-    await user.click(within(dialog).getByRole("button", { name: "Deploy 2" }));
-    await screen.findByRole("region", { name: "Bulk deploy result" });
-    return { user, view };
-  }
-
-  async function tick(ms = BULK_POLL_MS) {
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(ms);
-    });
+    await flush();
+    expect(screen.getByText("other-app")).toBeInTheDocument();
+    await click(screen.getByRole("checkbox", { name: "Select my-app" }));
+    await click(screen.getByRole("checkbox", { name: "Select other-app" }));
+    await click(screen.getByRole("button", { name: "Deploy 2 apps" }));
+    const dialog = screen.getByRole("dialog");
+    await click(within(dialog).getByRole("button", { name: "Deploy 2" }));
+    await flush();
+    expect(screen.getByRole("region", { name: "Bulk deploy result" })).toBeInTheDocument();
+    return { view };
   }
 
   const pollCalls = () => mGetDeployStatus.mock.calls.filter((c) => c[2] === "d-2").length;
-
-  afterEach(() => {
-    vi.useRealTimers();
-    mGetDeployStatus.mockReset();
-  });
 
   it("stops polling after BULK_MAX_POLLS and says it stopped waiting", async () => {
     mGetDeployStatus.mockResolvedValue({ deploy: { id: "d-2", status: "running", log: null } });
     await startBulk();
 
-    for (let i = 0; i < BULK_MAX_POLLS + 5; i++) await tick();
+    for (let i = 0; i < BULK_MAX_POLLS + 5; i++) await tick(BULK_POLL_MS);
 
     expect(pollCalls()).toBe(BULK_MAX_POLLS);
     expect(screen.getByRole("status")).toHaveTextContent("Stopped waiting for 1 deploy(s)");
@@ -839,7 +868,8 @@ describe("ServerDetailPage - bulk result polling", () => {
     mGetDeployStatus.mockResolvedValue({ deploy: { id: "d-2", status: "running", log: null } });
     await startBulk();
 
-    while (pollCalls() < BULK_MAX_POLLS - 1) await tick();
+    // startBulk ran the first poll: stop one short of the cap.
+    while (pollCalls() < BULK_MAX_POLLS - 1) await tick(BULK_POLL_MS);
     expect(pollCalls()).toBe(BULK_MAX_POLLS - 1);
     const result = screen.getByRole("region", { name: "Bulk deploy result" });
     const line = () => within(result).getByText("other-app").closest("li")!;
@@ -848,7 +878,7 @@ describe("ServerDetailPage - bulk result polling", () => {
     expect(line()).not.toHaveTextContent("Unknown");
     expect(line()).not.toHaveTextContent("no failure details recorded");
 
-    await tick();
+    await tick(BULK_POLL_MS);
     expect(pollCalls()).toBe(BULK_MAX_POLLS);
     expect(line()).toHaveTextContent("Unknown");
     expect(line()).not.toHaveTextContent("Running");
@@ -860,6 +890,8 @@ describe("ServerDetailPage - bulk result polling", () => {
     expect(failed).toHaveTextContent("Failed");
     expect(failed).toHaveTextContent("deploy (Invalid app name)");
     expect(failed).not.toHaveTextContent("Unknown");
+    await tick(BULK_POLL_MS);
+    expect(pollCalls()).toBe(BULK_MAX_POLLS);
   });
 
   it("an entry that settled failed during polling keeps its failure line after the cap", async () => {
@@ -869,7 +901,7 @@ describe("ServerDetailPage - bulk result polling", () => {
         ? { deploy: { id: "d-2", status: "failed", log: JSON.stringify([{ name: "build", status: "failure", durationMs: 0, output: "boom" }]) } }
         : { deploy: { id: deployId, status: "running", log: null } },
     );
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.useFakeTimers();
     mGetServer.mockResolvedValue(SERVER);
     mGetApps.mockResolvedValue({
       apps: [APPS.apps[0], { ...APPS.apps[0], id: "app-b", name: "other-app" }, { ...APPS.apps[0], id: "app-c", name: "third-app" }],
@@ -882,24 +914,26 @@ describe("ServerDetailPage - bulk result polling", () => {
         { app: "third-app", deployId: "d-3", status: "running" },
       ],
     });
-    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     render(
       <Providers>
         <ServerDetailPage />
       </Providers>,
     );
-    await screen.findByText("third-app");
-    await user.click(screen.getByRole("checkbox", { name: "Select my-app" }));
-    await user.click(screen.getByRole("checkbox", { name: "Select other-app" }));
-    await user.click(screen.getByRole("checkbox", { name: "Select third-app" }));
-    await user.click(screen.getByRole("button", { name: "Deploy 3 apps" }));
-    const dialog = await screen.findByRole("dialog");
-    await user.click(within(dialog).getByRole("button", { name: "Deploy 3" }));
-    const result = await screen.findByRole("region", { name: "Bulk deploy result" });
+    await flush();
+    expect(screen.getByText("third-app")).toBeInTheDocument();
+    await click(screen.getByRole("checkbox", { name: "Select my-app" }));
+    await click(screen.getByRole("checkbox", { name: "Select other-app" }));
+    await click(screen.getByRole("checkbox", { name: "Select third-app" }));
+    await click(screen.getByRole("button", { name: "Deploy 3 apps" }));
+    const dialog = screen.getByRole("dialog");
+    await click(within(dialog).getByRole("button", { name: "Deploy 3" }));
+    await flush();
+    const result = screen.getByRole("region", { name: "Bulk deploy result" });
 
     const d3Calls = () => mGetDeployStatus.mock.calls.filter((c) => c[2] === "d-3").length;
-    while (d3Calls() < BULK_MAX_POLLS) await tick();
-    await tick();
+    expect(d3Calls()).toBe(1);
+    while (d3Calls() < BULK_MAX_POLLS) await tick(BULK_POLL_MS);
+    await tick(BULK_POLL_MS);
 
     expect(d3Calls()).toBe(BULK_MAX_POLLS);
     expect(screen.getByRole("status")).toHaveTextContent("Stopped waiting for 1 deploy(s)");
@@ -922,7 +956,7 @@ describe("ServerDetailPage - bulk result polling", () => {
     });
     await startBulk();
 
-    for (let i = 0; i < 55; i++) await tick();
+    for (let i = 0; i < 55; i++) await tick(BULK_POLL_MS);
 
     const result = screen.getByRole("region", { name: "Bulk deploy result" });
     expect(within(result).getByText("other-app").closest("li")).toHaveTextContent("Success");
@@ -933,7 +967,7 @@ describe("ServerDetailPage - bulk result polling", () => {
   it("while polling the live region only carries the short waiting line", async () => {
     mGetDeployStatus.mockResolvedValue({ deploy: { id: "d-2", status: "running", log: null } });
     await startBulk();
-    await tick();
+    await tick(BULK_POLL_MS);
 
     expect(screen.getByRole("status")).toHaveTextContent(/^Waiting for 1 deploy\(s\)\.$/);
     expect(screen.getByRole("heading", { name: "Bulk deploy result" })).toBeVisible();
@@ -942,14 +976,14 @@ describe("ServerDetailPage - bulk result polling", () => {
 
   it("makes no getDeployStatus call after Dismiss", async () => {
     mGetDeployStatus.mockResolvedValue({ deploy: { id: "d-2", status: "running", log: null } });
-    const { user } = await startBulk();
-    await tick();
-    await tick();
+    await startBulk();
+    await tick(BULK_POLL_MS);
+    await tick(BULK_POLL_MS);
     expect(pollCalls()).toBeGreaterThan(0);
 
-    await user.click(screen.getByRole("button", { name: "Dismiss" }));
+    await click(screen.getByRole("button", { name: "Dismiss" }));
     const before = pollCalls();
-    for (let i = 0; i < 5; i++) await tick();
+    for (let i = 0; i < 5; i++) await tick(BULK_POLL_MS);
 
     expect(pollCalls()).toBe(before);
     expect(screen.queryByRole("region", { name: "Bulk deploy result" })).not.toBeInTheDocument();
@@ -958,13 +992,13 @@ describe("ServerDetailPage - bulk result polling", () => {
   it("makes no getDeployStatus call after the page unmounts", async () => {
     mGetDeployStatus.mockResolvedValue({ deploy: { id: "d-2", status: "running", log: null } });
     const { view } = await startBulk();
-    await tick();
-    await tick();
+    await tick(BULK_POLL_MS);
+    await tick(BULK_POLL_MS);
     expect(pollCalls()).toBeGreaterThan(0);
 
     view.unmount();
     const before = pollCalls();
-    for (let i = 0; i < 5; i++) await tick();
+    for (let i = 0; i < 5; i++) await tick(BULK_POLL_MS);
 
     expect(pollCalls()).toBe(before);
   });
@@ -972,15 +1006,14 @@ describe("ServerDetailPage - bulk result polling", () => {
   it("a response that arrives after Dismiss does not bring the panel back", async () => {
     let resolve!: (v: unknown) => void;
     mGetDeployStatus.mockImplementation(() => new Promise((r) => (resolve = r)));
-    const { user } = await startBulk();
-    await tick(10);
-    await waitFor(() => expect(pollCalls()).toBe(1));
+    await startBulk();
+    expect(pollCalls()).toBe(1);
 
-    await user.click(screen.getByRole("button", { name: "Dismiss" }));
+    await click(screen.getByRole("button", { name: "Dismiss" }));
     await act(async () => {
       resolve({ deploy: { id: "d-2", status: "failed", log: "not json" } });
     });
-    await tick();
+    await tick(BULK_POLL_MS);
 
     expect(screen.queryByRole("region", { name: "Bulk deploy result" })).not.toBeInTheDocument();
   });
@@ -991,15 +1024,16 @@ describe("ServerDetailPage - bulk result polling", () => {
       .mockResolvedValue({ deploy: { id: "d-2", status: "success", log: null } });
     await startBulk();
 
-    await waitFor(() => expect(pollCalls()).toBe(1));
+    // The first poll rejected, which is never the deploy's outcome.
+    expect(pollCalls()).toBe(1);
     const li = () => within(screen.getByRole("region", { name: "Bulk deploy result" })).getByText("other-app").closest("li")!;
-    await waitFor(() => expect(li()).toHaveTextContent("Running"));
+    expect(li()).toHaveTextContent("Running");
     expect(li()).not.toHaveTextContent("Failed");
 
-    await tick();
+    await tick(BULK_POLL_MS);
 
-    await waitFor(() => expect(pollCalls()).toBe(2));
-    await waitFor(() => expect(li()).toHaveTextContent("Success"));
+    expect(pollCalls()).toBe(2);
+    expect(li()).toHaveTextContent("Success");
     expect(screen.getByRole("status")).toHaveTextContent("All 2 deploys finished.");
   });
 });
@@ -1044,74 +1078,65 @@ describe("ServerDetailPage - single deploy poll backoff", () => {
   // deployAppImpl replaces the deploy POST mock (a test whose POST must stay
   // pending hands in its own deferred); the default resolves once.
   async function startDeploy(deployAppImpl?: () => Promise<unknown>) {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.useFakeTimers();
     mGetServer.mockResolvedValue(SERVER);
     mGetApps.mockResolvedValue(APPS);
     mSyncServer.mockResolvedValue({ synced: true, apps: 1, created: 0, updated: 0 });
     if (deployAppImpl) mDeployApp.mockImplementation(deployAppImpl);
     else mDeployApp.mockResolvedValueOnce({ deploy: { id: "deploy-1" } });
-    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     const view = render(
       <Providers>
         <ServerDetailPage />
       </Providers>,
     );
-    await screen.findByText("my-app");
-    await user.click(screen.getByRole("button", { name: "Deploy" }));
-    const dialog = await screen.findByRole("dialog");
-    await user.click(within(dialog).getByRole("button", { name: "Deploy" }));
+    await flush();
+    expect(screen.getByText("my-app")).toBeInTheDocument();
+    await click(screen.getByRole("button", { name: "Deploy" }));
+    const dialog = screen.getByRole("dialog");
+    await click(within(dialog).getByRole("button", { name: "Deploy" }));
+    await flush();
     return view;
-  }
-
-  async function tick(ms: number) {
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(ms);
-    });
   }
 
   const pollCalls = () => mGetDeployStatus.mock.calls.filter((c) => c[2] === "deploy-1").length;
   const deployButton = (name: "Deploy" | "Deploying...") => screen.queryByRole("button", { name });
 
-  afterEach(() => {
-    vi.useRealTimers();
-    mGetDeployStatus.mockReset();
-    // The POST-deferred test sets a persistent deployApp implementation and
-    // the failed-reload test a persistent getApps rejection: mockClear keeps
-    // implementations, so drop them here instead of leaking them downstream.
-    mDeployApp.mockReset();
-    mGetApps.mockReset();
-  });
-
   it("poll errors back off (2 s, 4 s), a running answer resets to 2 s, and success settles", async () => {
-    mGetDeployStatus
-      .mockRejectedValueOnce(new Error("502 Bad Gateway"))
-      .mockRejectedValueOnce(new Error("502 Bad Gateway"))
-      .mockResolvedValueOnce({ deploy: { id: "deploy-1", status: "running", log: null } })
-      .mockResolvedValueOnce({ deploy: { id: "deploy-1", status: "success", log: null } });
-    await startDeploy();
+    // The times of the polls are the backoff schedule.
+    const answers: Array<() => Promise<unknown>> = [
+      () => Promise.reject(new Error("502 Bad Gateway")),
+      () => Promise.reject(new Error("502 Bad Gateway")),
+      () => Promise.resolve({ deploy: { id: "deploy-1", status: "running", log: null } }),
+      () => Promise.resolve({ deploy: { id: "deploy-1", status: "success", log: null } }),
+    ];
+    const pollAt: number[] = [];
+    mGetDeployStatus.mockImplementation(async () => {
+      pollAt.push(Date.now());
+      return answers[Math.min(pollAt.length, answers.length) - 1]();
+    });
+    let postedAt = 0;
+    await startDeploy(async () => {
+      postedAt = Date.now();
+      return { deploy: { id: "deploy-1" } };
+    });
 
-    // First poll at 2 s; the next is 2 s after a failed poll -> not yet at 2.5 s.
-    await tick(2500);
-    expect(pollCalls()).toBe(1);
-    // Failed once: second poll at ~4 s; a doubled 4 s wait means not before ~8 s.
-    await tick(2000);
-    expect(pollCalls()).toBe(2);
-    // Failed twice: third poll at ~8 s; a running answer must NOT settle the card.
-    await tick(4000);
-    expect(pollCalls()).toBe(3);
+    const reloads = mGetApps.mock.calls.length;
+    // A running answer must not settle the card.
+    for (let i = 0; i < 40 && pollAt.length < 3; i++) await nextTimer();
+    expect(pollAt.length).toBe(3);
     expect(deployButton("Deploying...")).toBeInTheDocument();
     expect(deployButton("Deploy")).not.toBeInTheDocument();
-    // Running reset the backoff: the next poll is 2 s later, and it succeeds.
-    await tick(2000);
-    expect(pollCalls()).toBe(4);
 
-    await waitFor(() => expect(deployButton("Deploy")).toBeInTheDocument());
+    for (let i = 0; i < 40 && pollAt.length < 4; i++) await nextTimer();
+    expect(pollAt.length).toBe(4);
+    expect(pollAt.map((t) => t - postedAt)).toEqual([2000, 4000, 8000, 10000]);
+
+    expect(deployButton("Deploy")).toBeInTheDocument();
     expect(deployButton("Deploying...")).not.toBeInTheDocument();
-    // load() ran only now, after the terminal status (2 initial getApps: load + autoSync).
-    await waitFor(() => expect(mGetApps).toHaveBeenCalledTimes(3));
+    expect(mGetApps.mock.calls.length).toBe(reloads + 1);
     // A settled deploy schedules no further poll.
     await tick(30000);
-    expect(pollCalls()).toBe(4);
+    expect(pollAt.length).toBe(4);
   });
 
   it("a poll error then a terminal failure settles the card with the failure, like today", async () => {
@@ -1119,17 +1144,17 @@ describe("ServerDetailPage - single deploy poll backoff", () => {
       .mockRejectedValueOnce(new Error("502 Bad Gateway"))
       .mockResolvedValueOnce({ deploy: { id: "deploy-1", status: "failed", log: null } });
     await startDeploy();
+    const reloads = mGetApps.mock.calls.length;
 
     await tick(2500);
     expect(pollCalls()).toBe(1);
-    // The error was transient: the card is still deploying, and the retry (2 s
-    // after a failed poll) reports the terminal failure.
+    // The error was transient: the card is still deploying.
     expect(deployButton("Deploying...")).toBeInTheDocument();
     await tick(2000);
     expect(pollCalls()).toBe(2);
 
-    await waitFor(() => expect(deployButton("Deploy")).toBeInTheDocument());
-    await waitFor(() => expect(mGetApps).toHaveBeenCalledTimes(3));
+    expect(deployButton("Deploy")).toBeInTheDocument();
+    expect(mGetApps.mock.calls.length).toBe(reloads + 1);
     expect(screen.getByText("Deploy Progress")).toBeInTheDocument();
     await tick(30000);
     expect(pollCalls()).toBe(2);
@@ -1138,18 +1163,16 @@ describe("ServerDetailPage - single deploy poll backoff", () => {
   it("always-failing polls back off to the 15 s cap, stop at the 15 minute bound with a notice, and never poll after it", async () => {
     mGetDeployStatus.mockRejectedValue(new Error("502 Bad Gateway"));
     await startDeploy();
+    const reloads = mGetApps.mock.calls.length;
 
-    // Delays: 2 s, 2 s, 4 s, 8 s, then 15 s (the cap) every time. Cumulative
-    // poll times: 2000, 4000, 8000, 16000, 31000, 46000, ... so the first poll
-    // at or past the 900 s bound is the 63rd, at 901 s. Steps stay below the
-    // notice's 4 s auto-dismiss so the advance that surfaces a poll cannot
-    // also fire that poll's dismissal.
-    for (let i = 0; i < 260 && pollCalls() < 62; i++) await tick(4000);
+    // Delays: 2, 2, 4, 8, then 15 s: poll 62 is at 886 s, poll 63, the first past
+    // the 900 s bound, at 901 s. The notice is not yet auto-dismissed there.
+    for (let i = 0; i < 500 && pollCalls() < 62; i++) await nextTimer();
     expect(pollCalls()).toBe(62);
-    for (let i = 0; i < 40 && pollCalls() < 63; i++) await tick(500);
+    await nextTimer();
     expect(pollCalls()).toBe(63);
 
-    const alert = await screen.findByRole("alert");
+    const alert = screen.getByRole("alert");
     expect(alert).toHaveTextContent("Deploy status unknown");
     expect(alert).toHaveTextContent("Reload");
     // Optimistic state cleared: the button is live again and the running
@@ -1157,7 +1180,7 @@ describe("ServerDetailPage - single deploy poll backoff", () => {
     expect(deployButton("Deploy")).toBeInTheDocument();
     expect(deployButton("Deploying...")).not.toBeInTheDocument();
     expect(screen.queryByText("Waiting for steps...")).not.toBeInTheDocument();
-    await waitFor(() => expect(mGetApps).toHaveBeenCalledTimes(3));
+    expect(mGetApps.mock.calls.length).toBe(reloads + 1);
 
     await tick(30000);
     expect(pollCalls()).toBe(63);
@@ -1200,7 +1223,7 @@ describe("ServerDetailPage - single deploy poll backoff", () => {
   it("unmount while the deploy POST is in flight: resolving the POST starts no poll at all", async () => {
     let resolvePost!: (v: unknown) => void;
     const view = await startDeploy(() => new Promise((r) => (resolvePost = r)));
-    await waitFor(() => expect(mDeployApp).toHaveBeenCalledTimes(1));
+    expect(mDeployApp).toHaveBeenCalledTimes(1);
 
     view.unmount();
     await act(async () => {
@@ -1220,14 +1243,15 @@ describe("ServerDetailPage - single deploy poll backoff", () => {
     // bound's own setApps can take the optimistic "deploying" off the badge.
     mGetApps.mockRejectedValue(new Error("backend down"));
 
-    // Same walk to the bound as the always-failing-polls test: cumulative
-    // poll times 2000, 4000, 8000, 16000, 31000, 46000, ... 63rd poll at 901 s.
-    for (let i = 0; i < 260 && pollCalls() < 62; i++) await tick(4000);
-    for (let i = 0; i < 40 && pollCalls() < 63; i++) await tick(500);
+    // Same walk to the bound as the always-failing-polls test: the 62nd poll is
+    // at 886 s, the 63rd (the first past the 900 s bound) at 901 s.
+    for (let i = 0; i < 500 && pollCalls() < 62; i++) await nextTimer();
+    expect(pollCalls()).toBe(62);
+    await nextTimer();
     expect(pollCalls()).toBe(63);
 
-    await screen.findByRole("alert");
-    const badge = await screen.findByText("unknown", { selector: ".badge" });
+    expect(screen.getByRole("alert")).toHaveTextContent("Deploy status unknown");
+    const badge = screen.getByText("unknown", { selector: ".badge" });
     expect(badge).toHaveClass("badge-neutral");
     expect(screen.queryByText("deploying", { selector: ".badge" })).not.toBeInTheDocument();
   });
@@ -1240,15 +1264,8 @@ describe("ServerDetailPage - concurrent deploys of different apps", () => {
   const answers: Record<string, Answer> = {};
   const step = (name: string, status = "success") => ({ name, status, durationMs: 1 });
 
-  afterEach(() => {
-    vi.useRealTimers();
-    mGetDeployStatus.mockReset();
-    mDeployApp.mockReset();
-    mGetApps.mockReset();
-  });
-
   async function setupTwo() {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.useFakeTimers();
     answers["my-app"] = { status: "running", steps: [step("alpha-step", "running")] };
     answers["other-app"] = { status: "running", steps: [step("beta-step", "running")] };
     mGetServer.mockResolvedValue(SERVER);
@@ -1258,32 +1275,28 @@ describe("ServerDetailPage - concurrent deploys of different apps", () => {
     mGetDeployStatus.mockImplementation(async (_s: string, name: string) => ({
       deploy: { id: `deploy-${name}`, status: answers[name].status, log: JSON.stringify(answers[name].steps) },
     }));
-    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     const view = render(
       <Providers>
         <ServerDetailPage />
       </Providers>,
     );
-    await screen.findByText("other-app");
-    return { view, user };
+    await flush();
+    expect(screen.getByText("other-app")).toBeInTheDocument();
+    return view;
   }
 
   async function startTwo() {
-    const { view, user } = await setupTwo();
+    const view = await setupTwo();
     for (const index of [0, 1]) {
-      await user.click(screen.getAllByRole("button", { name: "Deploy" })[0]);
-      const dialog = await screen.findByRole("dialog");
-      await user.click(within(dialog).getByRole("button", { name: "Deploy" }));
-      await waitFor(() => expect(screen.getAllByRole("button", { name: "Deploying..." })).toHaveLength(index + 1));
+      await click(screen.getAllByRole("button", { name: "Deploy" })[0]);
+      const dialog = screen.getByRole("dialog");
+      await click(within(dialog).getByRole("button", { name: "Deploy" }));
+      await flush();
+      expect(screen.getAllByRole("button", { name: "Deploying..." })).toHaveLength(index + 1);
     }
-    return { view, user };
+    return view;
   }
 
-  async function tick(ms: number) {
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(ms);
-    });
-  }
   const polls = (name: string) => mGetDeployStatus.mock.calls.filter((c) => c[1] === name).length;
 
   it("both buttons show their own state; the panel shows the app opened last", async () => {
@@ -1300,7 +1313,7 @@ describe("ServerDetailPage - concurrent deploys of different apps", () => {
     await startTwo();
     answers["my-app"] = { status: "success", steps: [step("alpha-step")] };
     await tick(2500);
-    await waitFor(() => expect(screen.getAllByRole("button", { name: "Deploying..." })).toHaveLength(1));
+    expect(screen.getAllByRole("button", { name: "Deploying..." })).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: "Deploy" })).toHaveLength(1);
     expect(screen.getByText("beta-step")).toBeInTheDocument();
     // The second chain keeps polling.
@@ -1313,7 +1326,7 @@ describe("ServerDetailPage - concurrent deploys of different apps", () => {
     await startTwo();
     answers["other-app"] = { status: "success", steps: [step("beta-step")] };
     await tick(2500);
-    await waitFor(() => expect(screen.getAllByRole("button", { name: "Deploying..." })).toHaveLength(1));
+    expect(screen.getAllByRole("button", { name: "Deploying..." })).toHaveLength(1);
     // The panel still belongs to the second app and shows its final state.
     expect(screen.getByText("beta-step")).toBeInTheDocument();
     expect(screen.getByText("success", { selector: ".badge" })).toBeInTheDocument();
@@ -1323,8 +1336,8 @@ describe("ServerDetailPage - concurrent deploys of different apps", () => {
   });
 
   it("closing the panel keeps the other app's chain and its button state", async () => {
-    const { user } = await startTwo();
-    await user.click(screen.getByRole("button", { name: "Close" }));
+    await startTwo();
+    await click(screen.getByRole("button", { name: "Close" }));
     expect(screen.queryByText("Deploy Progress")).not.toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "Deploying..." })).toHaveLength(2);
     const a = polls("my-app");
@@ -1335,7 +1348,7 @@ describe("ServerDetailPage - concurrent deploys of different apps", () => {
     // A chain that finishes while the panel is closed leaves the other running.
     answers["my-app"] = { status: "success", steps: [step("alpha-step")] };
     await tick(2500);
-    await waitFor(() => expect(screen.getAllByRole("button", { name: "Deploying..." })).toHaveLength(1));
+    expect(screen.getAllByRole("button", { name: "Deploying..." })).toHaveLength(1);
   });
 
   it("a running app's Deploy button stays disabled", async () => {
@@ -1344,7 +1357,7 @@ describe("ServerDetailPage - concurrent deploys of different apps", () => {
   });
 
   it("unmount stops both poll chains", async () => {
-    const { view } = await startTwo();
+    const view = await startTwo();
     await tick(2500);
     const a = polls("my-app");
     const b = polls("other-app");
@@ -1355,14 +1368,14 @@ describe("ServerDetailPage - concurrent deploys of different apps", () => {
   });
 
   it("View progress reopens the first app's own log after the panel moved to the second app", async () => {
-    const { user } = await startTwo();
+    await startTwo();
     await tick(2500);
     // The panel belongs to the second app now.
     expect(screen.getByText("beta-step")).toBeInTheDocument();
     expect(screen.queryByText("alpha-step")).not.toBeInTheDocument();
     const buttons = screen.getAllByRole("button", { name: "View progress" });
     expect(buttons).toHaveLength(2);
-    await user.click(buttons[0]);
+    await click(buttons[0]);
     expect(screen.getByText("Deploy Progress")).toBeInTheDocument();
     expect(screen.getByText("alpha-step")).toBeInTheDocument();
     expect(screen.queryByText("beta-step")).not.toBeInTheDocument();
@@ -1372,54 +1385,54 @@ describe("ServerDetailPage - concurrent deploys of different apps", () => {
   });
 
   it("View progress after Close shows the running log again", async () => {
-    const { user } = await startTwo();
+    await startTwo();
     await tick(2500);
     // Reopen the first app's log and Close it: Close deletes the shown log.
-    await user.click(screen.getAllByRole("button", { name: "View progress" })[0]);
+    await click(screen.getAllByRole("button", { name: "View progress" })[0]);
     expect(screen.getByText("alpha-step")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Close" }));
+    await click(screen.getByRole("button", { name: "Close" }));
     expect(screen.queryByText("Deploy Progress")).not.toBeInTheDocument();
     // Reopening before the deploy's next poll shows a placeholder at once,
     // and the app's own poll chain restores its real log on the next poll.
-    await user.click(screen.getAllByRole("button", { name: "View progress" })[0]);
+    await click(screen.getAllByRole("button", { name: "View progress" })[0]);
     expect(screen.getByText("Waiting for steps...")).toBeInTheDocument();
     await tick(2500);
     expect(screen.getByText("alpha-step")).toBeInTheDocument();
   });
 
   it("View progress on the app whose panel is already open keeps it open", async () => {
-    const { user } = await startTwo();
+    await startTwo();
     await tick(2500);
     // The panel shows the second app; its own View progress must not close it.
     const second = screen.getAllByRole("button", { name: "View progress" })[1];
     for (let i = 0; i < 2; i++) {
-      await user.click(second);
+      await click(second);
       expect(screen.getByText("Deploy Progress")).toBeInTheDocument();
       expect(screen.getByText("beta-step")).toBeInTheDocument();
     }
   });
 
   it("View progress never starts a deploy", async () => {
-    const { user } = await startTwo();
-    await user.click(screen.getAllByRole("button", { name: "View progress" })[0]);
+    await startTwo();
+    await click(screen.getAllByRole("button", { name: "View progress" })[0]);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(mDeployApp).toHaveBeenCalledTimes(2);
     for (const b of screen.getAllByRole("button", { name: "Deploying..." })) expect(b).toBeDisabled();
   });
 
   it("View progress is absent for an app that is not deploying", async () => {
-    const { user } = await setupTwo();
+    await setupTwo();
     expect(screen.queryByRole("button", { name: "View progress" })).not.toBeInTheDocument();
     // Only my-app deploys, so only its row shows the button.
-    await user.click(screen.getAllByRole("button", { name: "Deploy" })[0]);
-    const dialog = await screen.findByRole("dialog");
-    await user.click(within(dialog).getByRole("button", { name: "Deploy" }));
-    await waitFor(() => expect(screen.getAllByRole("button", { name: "Deploying..." })).toHaveLength(1));
+    await click(screen.getAllByRole("button", { name: "Deploy" })[0]);
+    const dialog = screen.getByRole("dialog");
+    await click(within(dialog).getByRole("button", { name: "Deploy" }));
+    expect(screen.getAllByRole("button", { name: "Deploying..." })).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: "View progress" })).toHaveLength(1);
     // When that deploy finishes, its button disappears with the deploying flag.
     answers["my-app"] = { status: "success", steps: [step("alpha-step")] };
     await tick(2500);
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Deploying..." })).not.toBeInTheDocument());
+    expect(screen.queryByRole("button", { name: "Deploying..." })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "View progress" })).not.toBeInTheDocument();
   });
 });
