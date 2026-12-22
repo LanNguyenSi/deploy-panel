@@ -9,11 +9,13 @@ import { decryptSecretValue, encryptSecretValue } from "./secret-crypto.js";
  * so a secret survives `git clean -fdx` / re-clone of the app's working
  * tree on the VPS.
  *
- * Write-only by design: nothing in this module ever returns a decrypted
- * value to a route handler except getDecryptedAppSecrets, which is reserved
- * for the provisioning path (server-to-relay, never serialized into an API
- * response). Every other read here — masked listing, key-presence checks —
- * deliberately avoids touching the plaintext at all.
+ * Write-only by design: getDecryptedAppSecrets is the only function here
+ * that returns values, and it stays reserved for the provisioning path
+ * (server-to-relay, never serialized into an API response).
+ * listUndecryptableAppSecretKeys decrypts for verification only: the
+ * plaintext is dropped inside this module and only key names leave it. Every
+ * other read here (masked listing, key-presence checks) deliberately avoids
+ * touching the plaintext at all.
  */
 
 export interface MaskedAppSecret {
@@ -36,6 +38,31 @@ export async function listMaskedAppSecrets(appId: string): Promise<MaskedAppSecr
 export async function listAppSecretKeys(appId: string): Promise<Set<string>> {
   const rows = await prisma.appSecret.findMany({ where: { appId }, select: { key: true } });
   return new Set(rows.map((r) => r.key));
+}
+
+/**
+ * Names of the app's stored secrets that do not decrypt (stored under another
+ * key, damaged ciphertext, or no key to decrypt with), for the preflight
+ * check. Decrypts for verification only and drops each plaintext at once. The
+ * decryption error is dropped too, so nothing but key names can leave. Only
+ * the decryption is inside the catch: a failing query rejects and is never
+ * reported as an undecryptable key.
+ */
+export async function listUndecryptableAppSecretKeys(appId: string): Promise<string[]> {
+  const rows = await prisma.appSecret.findMany({
+    where: { appId },
+    orderBy: { key: "asc" },
+    select: { key: true, valueCiphertext: true },
+  });
+  const undecryptable: string[] = [];
+  for (const row of rows) {
+    try {
+      decryptSecretValue(row.valueCiphertext);
+    } catch {
+      undecryptable.push(row.key);
+    }
+  }
+  return undecryptable;
 }
 
 /**

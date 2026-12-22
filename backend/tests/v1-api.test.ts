@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, beforeEach } from "vitest";
+import { afterEach, describe, expect, it, vi, beforeEach } from "vitest";
 
 vi.mock("../src/lib/prisma.js", () => ({
   prisma: {
@@ -23,6 +23,9 @@ vi.mock("../src/lib/prisma.js", () => ({
     },
     auditLog: {
       create: vi.fn().mockResolvedValue({}),
+    },
+    appSecret: {
+      findMany: vi.fn().mockResolvedValue([]),
     },
   },
 }));
@@ -99,6 +102,8 @@ import {
 } from "../src/lib/deploy-recovery.js";
 import { recoverStuckDeploys } from "../src/lib/startup.js";
 import { v1Router } from "../src/routes/v1.js";
+import { appsRouter } from "../src/routes/apps.js";
+import { __resetSecretCryptoStateForTests, encryptSecretValue } from "../src/lib/secret-crypto.js";
 import { Hono } from "hono";
 
 type ActorVars = {
@@ -1743,3 +1748,180 @@ describe("v1 POST /preflight for an app without required keys", () => {
   });
 });
 
+// ── Preflight with stored app secrets, both preflight routes ──────────────────
+//
+// Real gate, real app-secrets store and real cipher: an undecryptable secret is
+// a ciphertext that was really made under another key.
+describe.each([
+  {
+    route: "GET /api/servers/:serverId/apps/:name/preflight",
+    request: async () => {
+      const app = new Hono<ActorVars>();
+      app.use("/*", async (c, next) => {
+        c.set("userId", "user-a");
+        c.set("isAdmin", false);
+        c.set("authType", "panel");
+        await next();
+      });
+      app.route("/servers/:serverId/apps", appsRouter as any);
+      return app.request("/servers/srv-a/apps/my-app/preflight");
+    },
+  },
+  {
+    route: "POST /api/v1/preflight",
+    request: async () =>
+      appFor({ userId: "user-a", isAdmin: false }).request("/preflight", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ server: "my-server", app: "my-app" }),
+      }),
+  },
+])("$route with stored app secrets", ({ request }) => {
+  const DISK = { name: "disk", passed: true, message: "ok" };
+  const PLAINTEXT = "plain-value-5f1c9a";
+  const PANEL_KEY = "the-key-the-panel-runs-with";
+  const mSecretRows = (prisma as any).appSecret.findMany as ReturnType<typeof vi.fn>;
+
+  const useKey = (key: string) => {
+    vi.stubEnv("APP_SECRETS_KEY", key);
+    __resetSecretCryptoStateForTests();
+  };
+  const sealedUnder = (key: string) => {
+    useKey(key);
+    return encryptSecretValue(PLAINTEXT);
+  };
+
+  const undecryptable = (keys: string) => ({
+    name: "app-secrets",
+    passed: false,
+    message:
+      `Cannot decrypt stored secret(s): ${keys}. Restore the APP_SECRETS_KEY they were stored under, ` +
+      "or set each value again (production needs APP_SECRETS_KEY to be set).",
+  });
+  const resolved = { name: "required-env", passed: true, message: "All 1 required env key(s) resolve" };
+  const missing = { name: "required-env", passed: false, message: "Missing required env key(s): SESSION_KEY" };
+  const REFUSAL = JSON.stringify({ error: "env_unreadable", message: ".env is a symlink" });
+  const refused = { name: "required-env", passed: false, message: expect.stringContaining("symlink") };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mServer.findFirst.mockResolvedValue(ownedServer);
+    mServer.findUnique.mockResolvedValue(ownedServer);
+    vi.mocked(relayRequest).mockImplementation(async ({ path }: { path: string }) =>
+      path.endsWith("/preflight") ? { passed: true, checks: [DISK] } : { entries: [] },
+    );
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    __resetSecretCryptoStateForTests();
+    mSecretRows.mockResolvedValue([]);
+  });
+
+  it.each<{
+    name: string;
+    required: string[];
+    stored: Record<string, "readable" | "foreign">;
+    production?: boolean;
+    envRefused?: boolean;
+    added: Array<{ name: string; passed: boolean; message: string }>;
+  }>([
+    { name: "none stored", required: [], stored: {}, added: [] },
+    {
+      name: "all stored secrets decrypt",
+      required: ["API_TOKEN"],
+      stored: { API_TOKEN: "readable", DB_PASSWORD: "readable" },
+      added: [resolved],
+    },
+    {
+      name: "one of several does not decrypt, no required keys",
+      required: [],
+      stored: { API_TOKEN: "readable", DB_PASSWORD: "foreign", SMTP_PASSWORD: "readable" },
+      added: [undecryptable("DB_PASSWORD")],
+    },
+    {
+      name: "none decrypts, no required keys",
+      required: [],
+      stored: { API_TOKEN: "foreign", DB_PASSWORD: "foreign" },
+      added: [undecryptable("API_TOKEN, DB_PASSWORD")],
+    },
+    {
+      name: "an undecryptable required key still counts as present",
+      required: ["API_TOKEN"],
+      stored: { API_TOKEN: "foreign" },
+      added: [resolved, undecryptable("API_TOKEN")],
+    },
+    {
+      name: "undecryptable next to a missing required key",
+      required: ["SESSION_KEY"],
+      stored: { DB_PASSWORD: "foreign" },
+      added: [missing, undecryptable("DB_PASSWORD")],
+    },
+    {
+      name: "undecryptable next to a refused env file, no required keys",
+      required: [],
+      stored: { DB_PASSWORD: "foreign" },
+      envRefused: true,
+      added: [refused, undecryptable("DB_PASSWORD")],
+    },
+    {
+      name: "undecryptable next to a refused env file, with required keys",
+      required: ["SESSION_KEY"],
+      stored: { DB_PASSWORD: "foreign" },
+      envRefused: true,
+      added: [refused, undecryptable("DB_PASSWORD")],
+    },
+    {
+      name: "production without APP_SECRETS_KEY names every stored key",
+      required: [],
+      stored: { API_TOKEN: "readable", DB_PASSWORD: "readable" },
+      production: true,
+      added: [undecryptable("API_TOKEN, DB_PASSWORD")],
+    },
+  ])("$name", async ({ required, stored, production, envRefused, added }) => {
+    const sealed = { foreign: sealedUnder("an-earlier-key"), readable: sealedUnder(PANEL_KEY) };
+    const rows = Object.entries(stored).map(([key, kind]) => ({ key, valueCiphertext: sealed[kind] }));
+    mSecretRows.mockResolvedValue(rows);
+    mApp.findUnique.mockResolvedValue({ id: "app-a", requiredEnvKeys: required });
+    if (envRefused) {
+      vi.mocked(relayRequest).mockImplementation(async ({ path }: { path: string }) => {
+        if (path.endsWith("/preflight")) return { passed: true, checks: [DISK] };
+        throw new RelayError(`Relay error (409): ${REFUSAL}`, 409, REFUSAL);
+      });
+    }
+    if (production) {
+      vi.stubEnv("NODE_ENV", "production");
+      useKey("");
+    }
+    const logs = (["log", "info", "warn", "error", "debug"] as const).map((level) =>
+      vi.spyOn(console, level).mockImplementation(() => {}),
+    );
+
+    const res = await request();
+
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(JSON.parse(text)).toEqual({ passed: added.every((c) => c.passed), checks: [DISK, ...added] });
+    const seen = text + logs.flatMap((spy) => spy.mock.calls.flat()).map(String).join("\n");
+    for (const secret of [
+      PLAINTEXT,
+      ...rows.flatMap((row) => row.valueCiphertext.split(":").slice(1)),
+      "unable to authenticate",
+      "must be set in production",
+    ]) {
+      expect(seen).not.toContain(secret);
+    }
+  });
+
+  it("answers 500, naming no key as undecryptable, when the secret lookup itself fails", async () => {
+    mSecretRows.mockRejectedValue(new Error("connection reset"));
+    mApp.findUnique.mockResolvedValue({ id: "app-a", requiredEnvKeys: [] });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const res = await request();
+
+    expect(res.status).toBe(500);
+    expect(await res.text()).not.toContain("app-secrets");
+  });
+});

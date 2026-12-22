@@ -65,6 +65,7 @@ vi.mock("../src/lib/stream-deploy.js", () => ({ streamDeploy: vi.fn() }));
 vi.mock("../src/lib/app-secrets.js", () => ({
   getDecryptedAppSecrets: vi.fn().mockResolvedValue([]),
   listAppSecretKeys: vi.fn().mockResolvedValue([]),
+  listUndecryptableAppSecretKeys: vi.fn().mockResolvedValue([]),
   listMaskedAppSecrets: vi.fn().mockResolvedValue([]),
   setAppSecret: vi.fn(),
   deleteAppSecret: vi.fn(),

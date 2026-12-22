@@ -28,6 +28,7 @@ vi.mock("../src/lib/prisma.js", () => ({
     },
     deploy: { create: vi.fn(), update: vi.fn().mockResolvedValue({}), findUnique: vi.fn() },
     auditLog: { create: vi.fn().mockResolvedValue({}) },
+    appSecret: { findMany: vi.fn().mockResolvedValue([]) },
   },
 }));
 

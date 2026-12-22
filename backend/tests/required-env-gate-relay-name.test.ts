@@ -14,10 +14,12 @@ vi.mock("../src/lib/relay.js", async () => {
 
 vi.mock("../src/lib/app-secrets.js", () => ({
   listAppSecretKeys: vi.fn().mockResolvedValue([]),
+  listUndecryptableAppSecretKeys: vi.fn().mockResolvedValue([]),
 }));
 
 import { relayRequest } from "../src/lib/relay.js";
 import { evaluateRequiredEnv } from "../src/lib/required-env-gate.js";
+import { listUndecryptableAppSecretKeys } from "../src/lib/app-secrets.js";
 
 const mRelay = relayRequest as unknown as ReturnType<typeof vi.fn>;
 
@@ -25,6 +27,7 @@ describe("evaluateRequiredEnv with a name the relay path guard refuses", () => {
   beforeEach(() => vi.clearAllMocks());
 
   it.each(["../x", "a.b"])("fails the check naming the refusal for %j and never calls the relay", async (appName) => {
+    vi.mocked(listUndecryptableAppSecretKeys).mockResolvedValueOnce(["DB_PASSWORD"]);
     const out = await evaluateRequiredEnv({
       serverId: "srv-a",
       appId: "app-1",
@@ -39,6 +42,8 @@ describe("evaluateRequiredEnv with a name the relay path guard refuses", () => {
     expect(out.check!.message).toContain("refusing to build a relay app path");
     // Nothing was confirmed to resolve empty, so `missing` stays honest.
     expect(out.missing).toEqual([]);
+    // The stored secrets are judged all the same: no relay call is involved.
+    expect(out.secretsCheck).toMatchObject({ name: "app-secrets", passed: false });
   });
 
   it("still reads the relay env for an accepted name (contrast)", async () => {

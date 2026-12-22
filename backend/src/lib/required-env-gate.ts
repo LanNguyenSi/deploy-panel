@@ -1,6 +1,6 @@
 import { relayRequest, RelayError, envUnreadableRelayMessage } from "./relay.js";
 import { RELAY_ENV_MAX_BYTES } from "./relay-body.js";
-import { listAppSecretKeys } from "./app-secrets.js";
+import { listAppSecretKeys, listUndecryptableAppSecretKeys } from "./app-secrets.js";
 import { relayAppPath, InvalidAppNameError } from "./relay-path.js";
 
 /**
@@ -18,6 +18,8 @@ export function computeMissingRequiredKeys(
   return requiredKeys.filter((key) => !resolved.get(key)?.trim());
 }
 
+type PreflightCheck = { name: string; passed: boolean; message: string };
+
 export interface RequiredEnvCheck {
   requiredKeys: string[];
   missing: string[];
@@ -27,7 +29,13 @@ export interface RequiredEnvCheck {
    * no requiredEnvKeys declared, unless the relay refuses to read its .env
    * (see `unreadableEnvCheck`): no synthetic "passed" check nobody asked for.
    */
-  check: { name: string; passed: boolean; message: string } | null;
+  check: PreflightCheck | null;
+  /**
+   * A failing `app-secrets` check naming the stored secrets that do not
+   * decrypt, with or without required keys: a deploy has to decrypt every one
+   * of them. Null when the app stores none or all of them decrypt.
+   */
+  secretsCheck: PreflightCheck | null;
 }
 
 /**
@@ -37,7 +45,8 @@ export interface RequiredEnvCheck {
  * guarantees non-blank without this code ever touching the plaintext. A key
  * not stored as a panel secret is resolved from the relay's current .env
  * contents instead — the same file the deploy-time provisioning step would
- * leave untouched for that key.
+ * leave untouched for that key. Whether the stored secrets still decrypt is a
+ * verdict of its own (`secretsCheck`); this code sees only key names.
  */
 export async function evaluateRequiredEnv(opts: {
   serverId: string;
@@ -46,14 +55,15 @@ export async function evaluateRequiredEnv(opts: {
   requiredKeys: string[];
 }): Promise<RequiredEnvCheck> {
   const { serverId, appId, appName, requiredKeys } = opts;
+  const secretsCheck = await undecryptableSecretsCheck(appId);
   if (requiredKeys.length === 0) {
-    return { requiredKeys, missing: [], check: await unreadableEnvCheck(serverId, appName) };
+    return { requiredKeys, missing: [], check: await unreadableEnvCheck(serverId, appName), secretsCheck };
   }
 
   const secretKeys = await listAppSecretKeys(appId);
   const resolved = new Map<string, string>();
   // Sentinel non-empty marker — presence is all that matters here; the real
-  // value is never read in this read-only path.
+  // value is never seen by this resolution.
   for (const key of secretKeys) resolved.set(key, "<panel-managed-secret>");
 
   try {
@@ -67,7 +77,8 @@ export async function evaluateRequiredEnv(opts: {
     // preflight, and an unvalidated name is exactly the state it exists to
     // catch. `missing` stays empty (nothing was confirmed to resolve empty).
     if (err instanceof InvalidAppNameError) {
-      return { requiredKeys, missing: [], check: { name: "required-env", passed: false, message: err.message } };
+      const check = { name: "required-env", passed: false, message: err.message };
+      return { requiredKeys, missing: [], check, secretsCheck };
     }
     if (!(err instanceof RelayError)) throw err;
     // A relay 409 says the app's .env file is unreadable on the relay (e.g.
@@ -77,7 +88,8 @@ export async function evaluateRequiredEnv(opts: {
     // empty, and nothing here was confirmed.
     const unreadable = envUnreadableRelayMessage(err);
     if (unreadable) {
-      return { requiredKeys, missing: [], check: { name: "required-env", passed: false, message: unreadable } };
+      const check = { name: "required-env", passed: false, message: unreadable };
+      return { requiredKeys, missing: [], check, secretsCheck };
     }
     // Relay unreachable / app not yet deployed / no .env yet — degrade to
     // "resolved from panel secrets only" rather than throwing. The relay's
@@ -94,7 +106,20 @@ export async function evaluateRequiredEnv(opts: {
         ? `All ${requiredKeys.length} required env key(s) resolve`
         : `Missing required env key(s): ${missing.join(", ")}`,
   };
-  return { requiredKeys, missing, check };
+  return { requiredKeys, missing, check, secretsCheck };
+}
+
+/** The `app-secrets` check, or null when there is nothing to report. */
+async function undecryptableSecretsCheck(appId: string): Promise<PreflightCheck | null> {
+  const keys = await listUndecryptableAppSecretKeys(appId);
+  if (keys.length === 0) return null;
+  return {
+    name: "app-secrets",
+    passed: false,
+    message:
+      `Cannot decrypt stored secret(s): ${keys.join(", ")}. Restore the APP_SECRETS_KEY they were stored under, ` +
+      `or set each value again (production needs APP_SECRETS_KEY to be set).`,
+  };
 }
 
 /**
