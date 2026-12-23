@@ -2,6 +2,7 @@
 
 <!-- Add new entries at the top, newest first. -->
 
+- 2026-12-23T16:46:11Z, re-stamp of `realtime-update-strategy.md` after the server page stopped syncing and reloading once it was left; the polling and reload timers the doc names are unchanged.
 - 2026-12-23T12:45:09Z, re-stamp of `realtime-update-strategy.md` after the server page ends its delayed reloads with the page and `stream-deploy.ts` bounds the step list; the polling row names the reload timers, line ranges re-pointed.
 - 2026-12-22T15:56:23Z, re-stamp of `app-secrets-config-footgun.md`, `auth-and-ownership-model.md`, `deploy-outcome-trust-chain.md` after preflight got a check that names stored app secrets the panel cannot decrypt; read against the change, no statement of these docs changes.
 - 2026-12-22T15:32:42Z, re-stamp of `schema-migrations-mechanism.md` after the base images in `backend/Dockerfile` were pinned by digest: only the two `FROM` lines changed. The doc's claims on the runtime stage's `npm ci --omit=dev`, `npx --no-install prisma generate` and the start without a network beyond the database were re-read and hold.
