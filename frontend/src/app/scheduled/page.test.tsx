@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Providers } from "@/components/Providers";
 import ScheduledPage from "./page";
@@ -73,6 +73,12 @@ describe("ScheduledPage - mobile column marking", () => {
     // When, Server, App stay; the Actions cell stays visible and stacks.
     for (const i of [0, 1, 2, 5]) expect(cells[i]).not.toHaveClass("col-hide-mobile");
     expect(cells[5]).toHaveClass("col-actions-mobile");
+    // The gap between the buttons comes from the stylesheet: an inline side
+    // margin would also shift the stacked buttons apart on a phone.
+    for (const button of within(cells[5] as HTMLElement).getAllByRole("button")) {
+      expect(button.style.margin).toBe("");
+      expect(button.style.marginRight).toBe("");
+    }
   });
 
   // The stacked actions still left the mono When date as one unbreakable

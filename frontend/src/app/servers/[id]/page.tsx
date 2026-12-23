@@ -54,6 +54,8 @@ export default function ServerDetailPage() {
   // scheduled and no state is updated after the page unmounts.
   const deployPollTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const deployPollCancelled = useRef(false);
+  // The pending reloads that follow bulk deploys, three per deploy.
+  const reloadTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
   // Upstream requests still in flight (a stale one may outlive a newer one), so an app the current map does not cover yet shows "Checking".
   const [upstreamInFlight, setUpstreamInFlight] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -105,14 +107,21 @@ export default function ServerDetailPage() {
       setBulkResult({ entries: initialBulkEntries(result.deploys), polls: 0 });
       setSelected(new Set());
       // Start polling for completion
-      setTimeout(() => load(), 5000);
-      setTimeout(() => load(), 15000);
-      setTimeout(() => load(), 30000);
+      reloadLater(5000);
+      reloadLater(15000);
+      reloadLater(30000);
     } catch (err: any) {
       toast(`Bulk deploy failed: ${err.message}`, "error");
     } finally {
       setBulkDeploying(false);
     }
+  }
+
+  // A page that is already gone, left while the bulk deploy request was still
+  // running, starts no reload: the unmount cleanup has run and cannot clear it.
+  function reloadLater(ms: number) {
+    if (deployPollCancelled.current) return;
+    reloadTimers.current.push(setTimeout(() => load(), ms));
   }
 
   // Bulk deploys answer 202 before the relay has judged them, so a deploy that
@@ -200,6 +209,8 @@ export default function ServerDetailPage() {
       setServerRelayDir(serverData.server.relayDir ?? null);
       setServerRelayComposeFile(serverData.server.relayComposeFile ?? null);
       setApps(appsData.apps);
+      // A page left while this load was running sends no follow-up request.
+      if (deployPollCancelled.current) return;
       void loadUpstream();
       void loadRelayStatus();
     } catch (err) {
@@ -227,12 +238,13 @@ export default function ServerDetailPage() {
     load().then(() => autoSync());
   }, [id]);
 
-  // Unmount: cancel every deploy poll chain. The flag also stops a poll already
-  // in flight from touching state after the page is gone.
+  // Unmount: cancel every deploy poll chain and pending reload. The flag also
+  // stops a poll already in flight from touching state after the page is gone.
   function cancelDeployPoll() {
     deployPollCancelled.current = true;
     deployPollTimers.current.forEach((t) => clearTimeout(t));
     deployPollTimers.current.clear();
+    reloadTimers.current.forEach((t) => clearTimeout(t));
   }
 
   function markDeploying(name: string, on: boolean) {
@@ -857,7 +869,7 @@ export default function ServerDetailPage() {
                             <span style={{ color: check.passed ? "var(--success)" : "var(--danger)", flexShrink: 0, marginTop: 2 }}>
                               {check.passed ? "✓" : "✗"}
                             </span>
-                            <div>
+                            <div style={{ overflowWrap: "anywhere" }}>
                               <span style={{ fontWeight: 500, color: "var(--text)" }}>{check.name}</span>
                               <span style={{ color: "var(--muted)", marginLeft: "var(--space-2)" }}>{check.message}</span>
                             </div>
