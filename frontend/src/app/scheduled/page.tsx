@@ -271,7 +271,7 @@ export default function ScheduledPage() {
         </div>
       ) : (
         <div className="card" style={{ overflowX: "auto" }}>
-          <table className="table">
+          <table className="table table-compact-mobile">
             <thead>
               <tr>
                 <th>When</th>
@@ -298,8 +298,8 @@ export default function ScheduledPage() {
                       {relativeLabel(item.scheduledFor)}
                     </div>
                   </td>
-                  <td style={{ fontWeight: 500 }}>{item.server.name}</td>
-                  <td style={{ fontFamily: "var(--font-mono-stack, monospace)" }}>
+                  <td className="col-wrap-mobile" style={{ fontWeight: 500 }}>{item.server.name}</td>
+                  <td className="col-wrap-mobile" style={{ fontFamily: "var(--font-mono-stack, monospace)" }}>
                     {item.appName}
                   </td>
                   <td className="col-hide-mobile">

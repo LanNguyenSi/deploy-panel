@@ -26,6 +26,7 @@ const mGetDeployStatus = vi.fn();
 const mGetServerRelayStatus = vi.fn();
 const mSelfUpdateServerRelay = vi.fn();
 const mBulkDeploy = vi.fn();
+const mGetAppsUpstream = vi.fn();
 
 vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
@@ -40,6 +41,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
     getServerRelayStatus: (...args: unknown[]) => mGetServerRelayStatus(...args),
     selfUpdateServerRelay: (...args: unknown[]) => mSelfUpdateServerRelay(...args),
     bulkDeploy: (...args: unknown[]) => mBulkDeploy(...args),
+    getAppsUpstream: (...args: unknown[]) => mGetAppsUpstream(...args),
   };
 });
 
@@ -497,6 +499,7 @@ describe("ServerDetailPage — relay outdated badge, one-click Update relay, and
     );
 
     expect(await screen.findByTestId("relay-outdated-badge")).toBeInTheDocument();
+    await waitFor(() => expect(mSyncServer).toHaveBeenCalled());
   });
 
   it("renders '▲ Relay outdated (89b3f8b → 6b2c7bb)' when relayOutdated is true and updates via one click", async () => {
@@ -925,6 +928,108 @@ describe("ServerDetailPage - bulk result polling", () => {
     });
 
     expect(mGetServerRelayStatus.mock.calls.length).toBe(before);
+  });
+
+  const renderServerPage = () =>
+    render(
+      <Providers>
+        <ServerDetailPage />
+      </Providers>,
+    );
+
+  it("starts no sync when the page unmounts before the first load has answered", async () => {
+    let resolve!: (v: unknown) => void;
+    mGetServer.mockReturnValueOnce(new Promise((r) => (resolve = r)));
+    mGetApps.mockResolvedValue(APPS);
+    const view = renderServerPage();
+
+    view.unmount();
+    await act(async () => {
+      resolve(SERVER);
+    });
+
+    expect(mSyncServer).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { held: "sync request", listReads: 1 },
+    { held: "app list read after the sync", listReads: 2 },
+  ])("sends nothing more when the page unmounts while the $held is running", async ({ held, listReads }) => {
+    let resolve!: (v: unknown) => void;
+    const pending = new Promise((r) => (resolve = r));
+    mGetServer.mockResolvedValue(SERVER);
+    mGetApps.mockResolvedValueOnce(APPS);
+    if (held === "sync request") mSyncServer.mockReturnValueOnce(pending);
+    else mGetApps.mockReturnValueOnce(pending);
+    const view = renderServerPage();
+    await act(async () => {});
+    expect(mGetApps).toHaveBeenCalledTimes(listReads);
+
+    view.unmount();
+    await act(async () => {
+      resolve(APPS);
+    });
+
+    expect(mGetApps).toHaveBeenCalledTimes(listReads);
+    // The one upstream request is the first load's.
+    expect(mGetAppsUpstream).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { load: "succeeds", failed: false },
+    { load: "fails", failed: true },
+  ])("syncs once when the first load $load and the page stays open", async ({ failed }) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    if (failed) mGetServer.mockRejectedValueOnce(new Error("down"));
+    else mGetServer.mockResolvedValue(SERVER);
+    mGetApps.mockResolvedValue(APPS);
+    mSyncServer.mockResolvedValue({ synced: true, apps: 1, created: 0, updated: 0 });
+    renderServerPage();
+    await act(async () => {});
+
+    expect(mSyncServer).toHaveBeenCalledTimes(1);
+  });
+
+  it("requests nothing more when the page unmounts while a manual sync is running", async () => {
+    let resolve!: (v: unknown) => void;
+    mGetServer.mockResolvedValue(SERVER);
+    mGetApps.mockResolvedValue(APPS);
+    mSyncServer.mockResolvedValue({ synced: true, apps: 1, created: 0, updated: 0 });
+    const view = renderServerPage();
+    await act(async () => {});
+    mSyncServer.mockReturnValueOnce(new Promise((r) => (resolve = r)));
+    await act(async () => {
+      screen.getByRole("button", { name: "Sync from Relay" }).click();
+    });
+    const before = [mGetServer.mock.calls.length, mGetApps.mock.calls.length];
+
+    view.unmount();
+    await act(async () => {
+      resolve({ synced: true, apps: 1, created: 0, updated: 0 });
+    });
+
+    expect([mGetServer.mock.calls.length, mGetApps.mock.calls.length]).toEqual(before);
+  });
+
+  it("reloads after a manual sync on a page that stays open, under StrictMode too", async () => {
+    mGetServer.mockResolvedValue(SERVER);
+    mGetApps.mockResolvedValue(APPS);
+    mSyncServer.mockResolvedValue({ synced: true, apps: 1, created: 0, updated: 0 });
+    render(
+      <StrictMode>
+        <Providers>
+          <ServerDetailPage />
+        </Providers>
+      </StrictMode>,
+    );
+    await act(async () => {});
+    const before = mGetServer.mock.calls.length;
+
+    await act(async () => {
+      screen.getByRole("button", { name: "Sync from Relay" }).click();
+    });
+
+    expect(mGetServer).toHaveBeenCalledTimes(before + 1);
   });
 
   it("starts no reload when the page unmounts while the bulk deploy request is running", async () => {

@@ -139,10 +139,12 @@ runs:
         done
 
         # Panel text is data: control characters (line breaks included) become
-        # spaces, the older `##[` opener is broken and each field is cut, so
-        # every line starts with its own symbol and none can start a workflow
-        # command. An unreadable body gets a fixed line, never the body itself.
-        printf '%s\n' "$RESULT" | jq -r 'def clean: tostring | gsub("[[:cntrl:]]"; " ") | gsub("##\\["; "## [") | .[0:200]; .checks[]? | "\(if .passed then "✅" else "❌" end) \(.name | clean): \(.message | clean)"' 2>/dev/null || echo "preflight response could not be read"
+        # spaces and the older `##[` opener is broken, so every line starts
+        # with its own symbol and none can start a workflow command. The cut
+        # only bounds the log: 200 for a name, 2000 for a message, so the
+        # remedy at the end of a failed check stays readable. An unreadable
+        # body gets a fixed line, never the body itself.
+        printf '%s\n' "$RESULT" | jq -r 'def clean: tostring | gsub("[[:cntrl:]]"; " ") | gsub("##\\["; "## ["); .checks[]? | "\(if .passed then "✅" else "❌" end) \(.name | clean | .[0:200]): \(.message | clean | .[0:2000])"' 2>/dev/null || echo "preflight response could not be read"
 
         # Only exactly one JSON object is a readable answer; an empty body,
         # null, an array, a scalar or several values end the step with a fixed
