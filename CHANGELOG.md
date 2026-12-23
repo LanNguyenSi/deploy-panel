@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Security
 
 - **parse5 8.1.1 in the lockfile.** Lockfile-only update from 8.0.1 for GHSA-wp8c-jm64-5g84 (high; denial of service through incorrect low-surrogate pairing), with `entities` 9.0.0, which the new release needs. parse5 is used in tests only, through jsdom. No source or dependency-range changes.
+- **hono 4.13.28 in the backend and in `mcp/`.** The `hono` range of `backend/package.json` and the root lockfile move from 4.13.26, the lockfile of `mcp/` from 4.13.18, for GHSA-fchq-xxfc-3c5m (low; the AWS Lambda adapters put the `Host` header into the request URL without a check), GHSA-mw99-gmf7-9h45 (high; the response body of a `HEAD` request is not cancelled, so its handler keeps running) and six medium advisories (GHSA-35wx-x9pq-979x, GHSA-4g8q-x826-x59j, GHSA-c3fr-c59r-vjqg, GHSA-j3r2-rrfw-mq2r, GHSA-w7f3-43qv-6mx9, GHSA-wc4m-2pcm-27j4).
 
 ## [0.11.0] - 2026-12-19
 
