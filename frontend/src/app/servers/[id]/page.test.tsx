@@ -883,6 +883,22 @@ describe("ServerDetailPage - bulk result polling", () => {
     expect(serverReads() - before).toBe(2);
   });
 
+  it("sends no follow-up request for a reload that is running when the page unmounts", async () => {
+    mGetDeployStatus.mockResolvedValue({ deploy: { id: "d-2", status: "running", log: null } });
+    const { view } = await startBulk();
+    let resolve!: (v: unknown) => void;
+    mGetServer.mockReturnValueOnce(new Promise((r) => (resolve = r)));
+    await tick(5000);
+    const before = mGetServerRelayStatus.mock.calls.length;
+
+    view.unmount();
+    await act(async () => {
+      resolve(SERVER);
+    });
+
+    expect(mGetServerRelayStatus.mock.calls.length).toBe(before);
+  });
+
   it("starts no reload when the page unmounts while the bulk deploy request is running", async () => {
     let resolve!: (v: unknown) => void;
     const { view } = await confirmBulk(new Promise((r) => (resolve = r)));

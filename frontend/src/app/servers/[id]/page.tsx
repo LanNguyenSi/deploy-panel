@@ -209,6 +209,8 @@ export default function ServerDetailPage() {
       setServerRelayDir(serverData.server.relayDir ?? null);
       setServerRelayComposeFile(serverData.server.relayComposeFile ?? null);
       setApps(appsData.apps);
+      // A page left while this load was running sends no follow-up request.
+      if (deployPollCancelled.current) return;
       void loadUpstream();
       void loadRelayStatus();
     } catch (err) {
