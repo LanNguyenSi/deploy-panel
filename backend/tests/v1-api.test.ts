@@ -103,6 +103,7 @@ import {
 import { recoverStuckDeploys } from "../src/lib/startup.js";
 import { v1Router } from "../src/routes/v1.js";
 import { appsRouter } from "../src/routes/apps.js";
+import { provisionAndCheckAppSecrets } from "../src/lib/provision-secrets.js";
 import { __resetSecretCryptoStateForTests, encryptSecretValue } from "../src/lib/secret-crypto.js";
 import { Hono } from "hono";
 
@@ -180,6 +181,33 @@ const appRecord = {
   liveUrl: null,
   createdAt: new Date(),
   updatedAt: new Date(),
+};
+
+// ── Shared app-secrets harness ────────────────────────────────────────────────
+//
+// The tests that run the REAL lib/app-secrets.ts (the preflight blocks, the
+// masked-listing and provisioning blocks below) share this: the store is the
+// prisma.appSecret.findMany stand-in above, the cipher is the real one, and
+// nothing here looks at the arguments findMany was called with — the scope of
+// each read is proven by what the caller gets back, not by the query it sent.
+const PANEL_KEY = "the-key-the-panel-runs-with";
+const mSecretRows = (prisma as any).appSecret.findMany as ReturnType<typeof vi.fn>;
+
+type StoredRow = { appId: string; key: string; valueCiphertext: string; updatedAt?: Date };
+/** Answers like the table would: the rows `where.appId` names (every row without it), sorted only when asked. */
+const storeRows = (rows: StoredRow[]) =>
+  mSecretRows.mockImplementation(async ({ where, orderBy }: { where?: { appId?: string }; orderBy?: { key?: string } }) => {
+    const found = rows.filter((row) => where?.appId === undefined || row.appId === where.appId);
+    return orderBy?.key === "asc" ? found.sort((a, b) => a.key.localeCompare(b.key)) : found;
+  });
+
+const useKey = (key: string) => {
+  vi.stubEnv("APP_SECRETS_KEY", key);
+  __resetSecretCryptoStateForTests();
+};
+const sealedUnder = (plaintext: string, key: string) => {
+  useKey(key);
+  return encryptSecretValue(plaintext);
 };
 
 // ── GET /servers ownership ────────────────────────────────────────────────────
@@ -1779,25 +1807,6 @@ describe.each([
 ])("$route with stored app secrets", ({ request }) => {
   const DISK = { name: "disk", passed: true, message: "ok" };
   const PLAINTEXT = "plain-value-5f1c9a";
-  const PANEL_KEY = "the-key-the-panel-runs-with";
-  const mSecretRows = (prisma as any).appSecret.findMany as ReturnType<typeof vi.fn>;
-
-  type StoredRow = { appId: string; key: string; valueCiphertext: string };
-  /** Answers like the table would: the rows `where.appId` names (every row without it), sorted only when asked. */
-  const storeRows = (rows: StoredRow[]) =>
-    mSecretRows.mockImplementation(async ({ where, orderBy }: { where?: { appId?: string }; orderBy?: { key?: string } }) => {
-      const found = rows.filter((row) => where?.appId === undefined || row.appId === where.appId);
-      return orderBy?.key === "asc" ? found.sort((a, b) => a.key.localeCompare(b.key)) : found;
-    });
-
-  const useKey = (key: string) => {
-    vi.stubEnv("APP_SECRETS_KEY", key);
-    __resetSecretCryptoStateForTests();
-  };
-  const sealedUnder = (key: string) => {
-    useKey(key);
-    return encryptSecretValue(PLAINTEXT);
-  };
 
   const undecryptable = (keys: string) => ({
     name: "app-secrets",
@@ -1831,6 +1840,8 @@ describe.each([
     name: string;
     required: string[];
     stored: Record<string, "readable" | "foreign">;
+    /** Secrets of ANOTHER app (app-b), which this app's read must never see. */
+    otherAppStored?: Record<string, "readable" | "foreign">;
     production?: boolean;
     envRefused?: boolean;
     added: Array<{ name: string; passed: boolean; message: string }>;
@@ -1841,6 +1852,13 @@ describe.each([
       required: ["API_TOKEN"],
       stored: { API_TOKEN: "readable", DB_PASSWORD: "readable" },
       added: [resolved],
+    },
+    {
+      name: "a required key only another app has stored is still missing",
+      required: ["SESSION_KEY"],
+      stored: {},
+      otherAppStored: { SESSION_KEY: "readable" },
+      added: [missing],
     },
     {
       name: "one of several does not decrypt, no required keys",
@@ -1887,13 +1905,23 @@ describe.each([
       production: true,
       added: [undecryptable("API_TOKEN, DB_PASSWORD")],
     },
-  ])("$name", async ({ required, stored, production, envRefused, added }) => {
-    const sealed = { foreign: sealedUnder("an-earlier-key"), readable: sealedUnder(PANEL_KEY) };
-    // Stored in descending key order, next to an undecryptable secret of another app.
+  ])("$name", async ({ required, stored, otherAppStored, production, envRefused, added }) => {
+    const sealed = {
+      foreign: sealedUnder(PLAINTEXT, "an-earlier-key"),
+      readable: sealedUnder(PLAINTEXT, PANEL_KEY),
+    };
+    // Stored in descending key order, next to another app's secrets: an
+    // undecryptable one, plus (in one row) a key this app itself requires.
     const rows = Object.entries(stored)
       .reverse()
       .map(([key, kind]) => ({ appId: "app-a", key, valueCiphertext: sealed[kind] }));
-    storeRows([...rows, { appId: "app-b", key: "OTHER_APP_TOKEN", valueCiphertext: sealed.foreign }]);
+    const other: Record<string, "readable" | "foreign"> = { OTHER_APP_TOKEN: "foreign", ...otherAppStored };
+    const otherRows = Object.entries(other).map(([key, kind]) => ({
+      appId: "app-b",
+      key,
+      valueCiphertext: sealed[kind],
+    }));
+    storeRows([...rows, ...otherRows]);
     mApp.findUnique.mockResolvedValue({ id: "app-a", requiredEnvKeys: required });
     if (envRefused) {
       vi.mocked(relayRequest).mockImplementation(async ({ path }: { path: string }) => {
@@ -1917,7 +1945,7 @@ describe.each([
     const seen = text + logs.flatMap((spy) => spy.mock.calls.flat()).map(String).join("\n");
     for (const secret of [
       PLAINTEXT,
-      ...rows.flatMap((row) => row.valueCiphertext.split(":").slice(1)),
+      ...[...rows, ...otherRows].flatMap((row) => row.valueCiphertext.split(":").slice(1)),
       "unable to authenticate",
       "must be set in production",
     ]) {
@@ -1934,5 +1962,106 @@ describe.each([
 
     expect(res.status).toBe(500);
     expect(await res.text()).not.toContain("app-secrets");
+  });
+});
+
+// ── The masked listing is scoped to its own app ───────────────────────────────
+//
+// Same harness as above: real app-secrets module, real cipher, the store
+// stand-in answers for every app at once. What the route puts in the response
+// is the only thing observed, so a read that stopped filtering by app shows up
+// here as a foreign key name in the body.
+describe("GET /servers/:serverId/apps/:name/secrets — app scope of the masked read", () => {
+  const APP_SECRET = "app-a-secret-value-2b8d";
+  const FOREIGN_SECRET = "app-b-secret-value-7c41";
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mServer.findFirst.mockResolvedValue(ownedServer);
+    mServer.findUnique.mockResolvedValue(ownedServer);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    __resetSecretCryptoStateForTests();
+    mSecretRows.mockResolvedValue([]);
+  });
+
+  it("names only the requested app's keys, though another app stores the same key it requires", async () => {
+    storeRows([
+      { appId: "app-b", key: "SESSION_KEY", valueCiphertext: sealedUnder(FOREIGN_SECRET, PANEL_KEY) },
+      {
+        appId: "app-a",
+        key: "DB_PASSWORD",
+        valueCiphertext: sealedUnder(APP_SECRET, PANEL_KEY),
+        updatedAt: new Date("2026-06-01T00:00:00.000Z"),
+      },
+    ]);
+    mApp.findUnique.mockResolvedValue({ id: "app-a", requiredEnvKeys: ["SESSION_KEY"] });
+
+    const app = new Hono<ActorVars>();
+    app.use("/*", async (c, next) => {
+      c.set("userId", "user-a");
+      c.set("isAdmin", false);
+      c.set("authType", "panel");
+      await next();
+    });
+    app.route("/servers/:serverId/apps", appsRouter as any);
+    const res = await app.request("/servers/srv-a/apps/my-app/secrets");
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    // Exact: the stand-in answers with whole rows, so a stored value or a foreign key would show up here.
+    expect(body).toEqual({
+      secrets: [{ key: "DB_PASSWORD", set: true, updatedAt: "2026-06-01T00:00:00.000Z" }],
+      requiredEnvKeys: ["SESSION_KEY"],
+    });
+  });
+});
+
+// ── The provisioning read decrypts only the deployed app's rows ───────────────
+//
+// provisionAndCheckAppSecrets is what a deploy runs (streamDeploy is stubbed
+// in this file, so the provisioning step is called directly). The write at the
+// relay mock is the outer boundary: the entries it receives, and the key names
+// the result reports, must hold the deployed app's secrets and nothing else.
+describe("provisionAndCheckAppSecrets — app scope of the decrypted read", () => {
+  const APP_SECRET = "app-a-secret-value-2b8d";
+  const FOREIGN_SECRET = "app-b-secret-value-7c41";
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(relayRequest).mockImplementation(async ({ method }: { method?: string }) =>
+      method === "PUT" ? {} : { entries: [] },
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    __resetSecretCryptoStateForTests();
+    mSecretRows.mockResolvedValue([]);
+  });
+
+  it("provisions and reports only the deployed app's secrets, and still calls the other app's key missing", async () => {
+    storeRows([
+      { appId: "app-a", key: "DB_PASSWORD", valueCiphertext: sealedUnder(APP_SECRET, PANEL_KEY) },
+      { appId: "app-b", key: "SESSION_KEY", valueCiphertext: sealedUnder(FOREIGN_SECRET, PANEL_KEY) },
+    ]);
+
+    const result = await provisionAndCheckAppSecrets({
+      serverId: "srv-a",
+      appId: "app-a",
+      appName: "my-app",
+      requiredKeys: ["DB_PASSWORD", "SESSION_KEY"],
+    });
+
+    expect(result).toEqual({
+      provisionedKeys: ["DB_PASSWORD"],
+      wrote: true,
+      missing: ["SESSION_KEY"],
+    });
+    const put = vi.mocked(relayRequest).mock.calls.find((c) => c[0].method === "PUT")?.[0];
+    expect(put?.path).toBe("/api/apps/my-app/env");
+    expect(put?.body).toEqual({ entries: [{ key: "DB_PASSWORD", value: APP_SECRET }] });
   });
 });
