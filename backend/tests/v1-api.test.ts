@@ -1988,14 +1988,12 @@ describe("GET /servers/:serverId/apps/:name/secrets — app scope of the masked 
   });
 
   it("names only the requested app's keys, though another app stores the same key it requires", async () => {
-    const appCiphertext = sealedUnder(APP_SECRET, PANEL_KEY);
-    const foreignCiphertext = sealedUnder(FOREIGN_SECRET, PANEL_KEY);
     storeRows([
-      { appId: "app-b", key: "SESSION_KEY", valueCiphertext: foreignCiphertext },
+      { appId: "app-b", key: "SESSION_KEY", valueCiphertext: sealedUnder(FOREIGN_SECRET, PANEL_KEY) },
       {
         appId: "app-a",
         key: "DB_PASSWORD",
-        valueCiphertext: appCiphertext,
+        valueCiphertext: sealedUnder(APP_SECRET, PANEL_KEY),
         updatedAt: new Date("2026-06-01T00:00:00.000Z"),
       },
     ]);
@@ -2013,17 +2011,11 @@ describe("GET /servers/:serverId/apps/:name/secrets — app scope of the masked 
 
     expect(res.status).toBe(200);
     const body = await res.json();
+    // Exact: the stand-in answers with whole rows, so a stored value or a foreign key would show up here.
     expect(body).toEqual({
       secrets: [{ key: "DB_PASSWORD", set: true, updatedAt: "2026-06-01T00:00:00.000Z" }],
       requiredEnvKeys: ["SESSION_KEY"],
     });
-    const text = JSON.stringify(body);
-    expect(JSON.stringify(body.secrets)).not.toContain("SESSION_KEY");
-    // The stand-in answers with whole rows, ciphertext included, so a masked
-    // read that ever mapped a stored value into its result would show up here.
-    for (const secret of [APP_SECRET, FOREIGN_SECRET, appCiphertext, foreignCiphertext]) {
-      expect(text).not.toContain(secret);
-    }
   });
 });
 
