@@ -123,8 +123,10 @@ describe("globals.css", () => {
   // step name widened the deploy panel past a phone screen.
   it("lets a long deploy step name wrap inside its row", () => {
     const name = rule(".deploy-step-name");
-    expect(name).toContain("min-width: 3em;");
+    expect(name).toContain("min-width: 0;");
     expect(name).toContain("overflow-wrap: anywhere;");
+    // The floor would move the label after a short name on a wide screen.
+    expect(mediaBlock("(max-width: 768px)")).toMatch(/\.deploy-step-name\s*{\s*min-width:\s*3em;/);
   });
 
   // The audit action filter is one native select that carries both
