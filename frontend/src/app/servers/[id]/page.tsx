@@ -540,7 +540,7 @@ export default function ServerDetailPage() {
           <button
             onClick={async () => {
               setSyncing(true);
-              try { await syncServer(id); await load(); toast("Synced successfully", "success"); }
+              try { await syncServer(id); if (!deployPollCancelled.current) await load(); toast("Synced successfully", "success"); }
               catch (err: any) { toast(`Sync failed: ${err.message}`, "error"); }
               finally { setSyncing(false); }
             }}

@@ -271,7 +271,7 @@ export default function ScheduledPage() {
         </div>
       ) : (
         <div className="card" style={{ overflowX: "auto" }}>
-          <table className="table">
+          <table className="table table-compact-mobile">
             <thead>
               <tr>
                 <th>When</th>

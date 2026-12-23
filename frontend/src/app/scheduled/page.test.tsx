@@ -88,6 +88,9 @@ describe("ScheduledPage - mobile column marking", () => {
   it("marks only the When, Server and App cells as wrap-able", async () => {
     await renderPage();
 
+    // The stylesheet narrows this table's side padding on a phone.
+    expect(screen.getByRole("table")).toHaveClass("table-compact-mobile");
+
     const heads = [...document.querySelectorAll("thead th")];
     expect(heads[0]).not.toHaveClass("col-wrap-mobile");
 

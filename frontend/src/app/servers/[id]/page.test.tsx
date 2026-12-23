@@ -990,6 +990,48 @@ describe("ServerDetailPage - bulk result polling", () => {
     expect(mSyncServer).toHaveBeenCalledTimes(1);
   });
 
+  it("requests nothing more when the page unmounts while a manual sync is running", async () => {
+    let resolve!: (v: unknown) => void;
+    mGetServer.mockResolvedValue(SERVER);
+    mGetApps.mockResolvedValue(APPS);
+    mSyncServer.mockResolvedValue({ synced: true, apps: 1, created: 0, updated: 0 });
+    const view = renderServerPage();
+    await act(async () => {});
+    mSyncServer.mockReturnValueOnce(new Promise((r) => (resolve = r)));
+    await act(async () => {
+      screen.getByRole("button", { name: "Sync from Relay" }).click();
+    });
+    const before = [mGetServer.mock.calls.length, mGetApps.mock.calls.length];
+
+    view.unmount();
+    await act(async () => {
+      resolve({ synced: true, apps: 1, created: 0, updated: 0 });
+    });
+
+    expect([mGetServer.mock.calls.length, mGetApps.mock.calls.length]).toEqual(before);
+  });
+
+  it("reloads after a manual sync on a page that stays open, under StrictMode too", async () => {
+    mGetServer.mockResolvedValue(SERVER);
+    mGetApps.mockResolvedValue(APPS);
+    mSyncServer.mockResolvedValue({ synced: true, apps: 1, created: 0, updated: 0 });
+    render(
+      <StrictMode>
+        <Providers>
+          <ServerDetailPage />
+        </Providers>
+      </StrictMode>,
+    );
+    await act(async () => {});
+    const before = mGetServer.mock.calls.length;
+
+    await act(async () => {
+      screen.getByRole("button", { name: "Sync from Relay" }).click();
+    });
+
+    expect(mGetServer).toHaveBeenCalledTimes(before + 1);
+  });
+
   it("starts no reload when the page unmounts while the bulk deploy request is running", async () => {
     let resolve!: (v: unknown) => void;
     const { view } = await confirmBulk(new Promise((r) => (resolve = r)));

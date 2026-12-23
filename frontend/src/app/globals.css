@@ -1056,11 +1056,12 @@ a.status-row:hover .status-row-subject {
   color: var(--warning-fg);
 }
 
-/* A long step name wraps inside the panel: without `min-width: 0` a flex item
-   keeps the width of its longest unbreakable run. */
+/* A long step name wraps inside the panel: a flex item otherwise keeps the
+   width of its longest unbreakable run. The 3em floor keeps a short name's
+   words whole next to a label and a duration. */
 .deploy-step-name {
   color: var(--text);
-  min-width: 0;
+  min-width: 3em;
   overflow-wrap: anywhere;
 }
 
@@ -1372,14 +1373,21 @@ a.status-row:hover .status-row-subject {
     margin-top: var(--space-1);
   }
 
-  /* One unbreakable chunk (the scheduled page's mono When date, a long
-     audit Target or Actor id) is enough to push a table past a phone
-     screen. `anywhere` (not
-     `break-word`) also shrinks the column's min-content contribution,
+  /* One unbreakable chunk (the scheduled page's mono When date, server
+     name and app name, a long audit Target or Actor id) is enough to push a
+     table past a phone screen. `anywhere` (not `break-word`) also shrinks the column's min-content contribution,
      which is what actually relieves the overflow. Opt-in per cell. */
   .col-wrap-mobile {
     white-space: normal;
     overflow-wrap: anywhere;
+  }
+
+  /* Narrower side padding for a table with several wrapping columns, so
+     ordinary names keep the width to stay whole on a phone. */
+  .table-compact-mobile th,
+  .table-compact-mobile td {
+    padding-left: var(--space-2);
+    padding-right: var(--space-2);
   }
 
   .action-group-secondary {

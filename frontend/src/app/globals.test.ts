@@ -110,11 +110,20 @@ describe("globals.css", () => {
     expect(css.match(/\.col-wrap-mobile\s*{/g)).toHaveLength(1);
   });
 
+  // With the default padding the wrapping name columns of the scheduled table
+  // get so little width on a phone that ordinary names break inside a word.
+  it("narrows a compact table's side padding inside the 768px block only", () => {
+    expect(mediaBlock("(max-width: 768px)")).toMatch(
+      /\.table-compact-mobile th,\s*\.table-compact-mobile td\s*{\s*padding-left:\s*var\(--space-2\);\s*padding-right:\s*var\(--space-2\);\s*}/,
+    );
+    expect(css.match(/\.table-compact-mobile/g)).toHaveLength(2);
+  });
+
   // A flex item does not shrink below its longest unbreakable run, so a long
   // step name widened the deploy panel past a phone screen.
   it("lets a long deploy step name wrap inside its row", () => {
     const name = rule(".deploy-step-name");
-    expect(name).toContain("min-width: 0;");
+    expect(name).toContain("min-width: 3em;");
     expect(name).toContain("overflow-wrap: anywhere;");
   });
 
