@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { act } from "react";
+import { act, StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BULK_MAX_POLLS, BULK_POLL_MS } from "@/lib/bulk-deploy";
 import { Providers } from "@/components/Providers";
@@ -475,6 +475,30 @@ describe("ServerDetailPage — relay outdated badge, one-click Update relay, and
   const OLD_SHA = "89b3f8b920be3ae58617395fddb4d73fe5138f72";
   const NEW_SHA = "6b2c7bb27d0db0f37b7abb9e3e8286cf44baa4a6";
 
+  // StrictMode mounts, unmounts and mounts again: the first unmount must not
+  // leave the page marked as left, or it never asks for the relay status.
+  it("asks for the relay status in StrictMode too", async () => {
+    mGetServer.mockResolvedValue(SERVER);
+    mGetApps.mockResolvedValue(APPS);
+    mSyncServer.mockResolvedValue({ synced: true, apps: 1, created: 0, updated: 0 });
+    mGetServerRelayStatus.mockResolvedValue({
+      relayRevision: OLD_SHA,
+      latestRevision: NEW_SHA,
+      relayOutdated: true,
+      state: "outdated",
+    });
+
+    render(
+      <StrictMode>
+        <Providers>
+          <ServerDetailPage />
+        </Providers>
+      </StrictMode>,
+    );
+
+    expect(await screen.findByTestId("relay-outdated-badge")).toBeInTheDocument();
+  });
+
   it("renders '▲ Relay outdated (89b3f8b → 6b2c7bb)' when relayOutdated is true and updates via one click", async () => {
     mGetServerRelayStatus.mockResolvedValue({
       relayRevision: OLD_SHA,
@@ -811,6 +835,10 @@ describe("ServerDetailPage - blocked deploys", () => {
   });
 });
 
+// These tests render the page once per poll, 200 times: more than the default
+// five seconds on a busy machine.
+const ALL_POLLS_TIMEOUT_MS = 30_000;
+
 describe("ServerDetailPage - bulk result polling", () => {
   // One app is already settled (failed to start), one is pending, so every poll tick makes exactly one call.
   const START = {
@@ -923,7 +951,7 @@ describe("ServerDetailPage - bulk result polling", () => {
 
     expect(pollCalls()).toBe(BULK_MAX_POLLS);
     expect(screen.getByRole("status")).toHaveTextContent("Stopped waiting for 1 deploy(s)");
-  });
+  }, ALL_POLLS_TIMEOUT_MS);
 
   it("after giving up, a still-running entry shows Unknown with a hint instead of a stale Running", async () => {
     mGetDeployStatus.mockResolvedValue({ deploy: { id: "d-2", status: "running", log: null } });
@@ -953,7 +981,7 @@ describe("ServerDetailPage - bulk result polling", () => {
     expect(failed).not.toHaveTextContent("Unknown");
     await tick(BULK_POLL_MS);
     expect(pollCalls()).toBe(BULK_MAX_POLLS);
-  });
+  }, ALL_POLLS_TIMEOUT_MS);
 
   it("an entry that settled failed during polling keeps its failure line after the cap", async () => {
     // other-app (d-2) fails on its first poll, third-app (d-3) stays running until the cap
@@ -1006,7 +1034,7 @@ describe("ServerDetailPage - bulk result polling", () => {
     const unknownLine = within(result).getByText("third-app").closest("li")!;
     expect(unknownLine).toHaveTextContent("Unknown");
     expect(unknownLine).not.toHaveTextContent("build (boom)");
-  });
+  }, ALL_POLLS_TIMEOUT_MS);
 
   it("a deploy that takes longer than two minutes still settles to Success", async () => {
     // depsight-like: about 150 s until the relay reports success (old cap was ~2 min)
