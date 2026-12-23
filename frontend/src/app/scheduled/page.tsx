@@ -316,7 +316,6 @@ export default function ScheduledPage() {
                     <button
                       onClick={() => handleReschedule(item)}
                       className="btn btn-sm btn-secondary"
-                      style={{ marginRight: "var(--space-2)" }}
                     >
                       Reschedule
                     </button>

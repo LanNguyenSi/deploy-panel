@@ -88,7 +88,12 @@ describe("globals.css", () => {
   it("stacks a marked actions cell's buttons inside the 768px block only", () => {
     const mobile = mediaBlock("(max-width: 768px)");
     expect(mobile).toMatch(/\.col-actions-mobile > \*\s*{\s*display:\s*block;/);
-    expect(css.match(/\.col-actions-mobile/g)).toHaveLength(2);
+    expect(mobile).toMatch(/\.col-actions-mobile > \* \+ \*\s*{\s*margin-top:\s*var\(--space-1\);\s*}/);
+    expect(mediaBlock("(min-width: 769px)")).toMatch(
+      /\.col-actions-mobile > \* \+ \*\s*{\s*margin-left:\s*var\(--space-2\);\s*}/,
+    );
+    // The three rules above and no other: none applies at every width.
+    expect(css.match(/\.col-actions-mobile/g)).toHaveLength(3);
   });
 
   // The scheduled page's mono When date is one unbreakable chunk that kept

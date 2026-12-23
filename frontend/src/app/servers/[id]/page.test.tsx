@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { act } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BULK_MAX_POLLS, BULK_POLL_MS } from "@/lib/bulk-deploy";
 import { Providers } from "@/components/Providers";
 import ServerDetailPage from "./page";
@@ -186,6 +186,8 @@ describe("ServerDetailPage — Rollback result surfacing", () => {
     await screen.findByText("Preflight Checks");
     expect(screen.getByText("compose_bind_mount_sources_exist")).toBeInTheDocument();
     expect(screen.getByText("bind mount source missing: /data/foo")).toBeInTheDocument();
+    // A long key in a name or message wraps instead of widening the list.
+    expect(screen.getByText("compose_bind_mount_sources_exist").parentElement).toHaveStyle({ overflowWrap: "anywhere" });
   });
 
   it("blocked:true still calls load() afterward (list refresh is not skipped)", async () => {
@@ -445,7 +447,7 @@ describe("ServerDetailPage - accessible names", () => {
     );
     await screen.findByText("other-app");
     const selectAll = screen.getByRole("checkbox", { name: "Select all" });
-    expect(selectAll).toHaveStyle({ width: "24px", height: "24px", margin: "0px" });
+    expect(selectAll).toHaveStyle({ width: "24px", height: "24px", margin: "0px", flexShrink: "0" });
   });
 
   it("gives the pin and URL glyph buttons aria-labels matching their titles and aria-pressed on the pin button", async () => {
@@ -565,17 +567,6 @@ describe("ServerDetailPage - blocked deploys", () => {
     const dialog = await screen.findByRole("dialog");
     await user.click(within(dialog).getByRole("button", { name: "Deploy" }));
   }
-
-  // The reload timers of a bulk deploy outlive the unmounted page and would call
-  // the mocks of a later test.
-  let timeouts: MockInstance<typeof setTimeout>;
-  beforeEach(() => {
-    timeouts = vi.spyOn(globalThis, "setTimeout");
-  });
-  afterEach(() => {
-    for (const { value } of timeouts.mock.results) clearTimeout(value);
-    timeouts.mockRestore();
-  });
 
   async function renderTwoApps() {
     mGetServer.mockResolvedValue(SERVER);
@@ -829,12 +820,12 @@ describe("ServerDetailPage - bulk result polling", () => {
     ],
   };
 
-  async function startBulk() {
+  async function confirmBulk(answer: Promise<unknown>) {
     vi.useFakeTimers();
     mGetServer.mockResolvedValue(SERVER);
     mGetApps.mockResolvedValue({ apps: [APPS.apps[0], { ...APPS.apps[0], id: "app-b", name: "other-app" }] });
     mSyncServer.mockResolvedValue({ synced: true, apps: 2, created: 0, updated: 0 });
-    mBulkDeploy.mockResolvedValueOnce(START);
+    mBulkDeploy.mockReturnValueOnce(answer);
     const view = render(
       <Providers>
         <ServerDetailPage />
@@ -848,9 +839,63 @@ describe("ServerDetailPage - bulk result polling", () => {
     const dialog = screen.getByRole("dialog");
     await click(within(dialog).getByRole("button", { name: "Deploy 2" }));
     await flush();
-    expect(screen.getByRole("region", { name: "Bulk deploy result" })).toBeInTheDocument();
     return { view };
   }
+
+  async function startBulk() {
+    const started = await confirmBulk(Promise.resolve(START));
+    expect(screen.getByRole("region", { name: "Bulk deploy result" })).toBeInTheDocument();
+    return started;
+  }
+
+  // Every reload of the page asks for its server once.
+  const serverReads = () => mGetServer.mock.calls.length;
+
+  it("reloads the page data 5, 15 and 30 seconds after a bulk deploy", async () => {
+    mGetDeployStatus.mockResolvedValue({ deploy: { id: "d-2", status: "running", log: null } });
+    await startBulk();
+    const before = serverReads();
+
+    let now = 0;
+    for (const [at, reloads] of [[4999, 0], [5000, 1], [14999, 1], [15000, 2], [29999, 2], [30000, 3], [90000, 3]]) {
+      await tick(at - now);
+      now = at;
+      expect(serverReads() - before, `reloads after ${at} ms`).toBe(reloads);
+    }
+  });
+
+  it("sends no pending reload of either of two bulk deploys after the page unmounts", async () => {
+    mGetDeployStatus.mockResolvedValue({ deploy: { id: "d-2", status: "running", log: null } });
+    const { view } = await startBulk();
+    mBulkDeploy.mockResolvedValueOnce(START);
+    await click(screen.getByRole("checkbox", { name: "Select my-app" }));
+    await click(screen.getByRole("checkbox", { name: "Select other-app" }));
+    await click(screen.getByRole("button", { name: "Deploy 2 apps" }));
+    await click(within(screen.getByRole("dialog")).getByRole("button", { name: "Deploy 2" }));
+    const before = serverReads();
+    // A second bulk deploy adds its own reloads and leaves the first ones.
+    await tick(5000);
+    expect(serverReads() - before).toBe(2);
+
+    view.unmount();
+    await tick(60000);
+
+    expect(serverReads() - before).toBe(2);
+  });
+
+  it("starts no reload when the page unmounts while the bulk deploy request is running", async () => {
+    let resolve!: (v: unknown) => void;
+    const { view } = await confirmBulk(new Promise((r) => (resolve = r)));
+    const before = serverReads();
+
+    view.unmount();
+    await act(async () => {
+      resolve(START);
+    });
+    await tick(60000);
+
+    expect(serverReads()).toBe(before);
+  });
 
   const pollCalls = () => mGetDeployStatus.mock.calls.filter((c) => c[2] === "d-2").length;
 

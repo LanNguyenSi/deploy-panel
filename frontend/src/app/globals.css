@@ -614,6 +614,14 @@ a:hover { color: var(--primary-hover); }
   border-bottom: none;
 }
 
+/* The buttons of a marked actions cell side by side; on a phone they stack
+   instead (see the 768px block) and need no side gap. */
+@media (min-width: 769px) {
+  .col-actions-mobile > * + * {
+    margin-left: var(--space-2);
+  }
+}
+
 /* ── Code / Log Panel ───────────────────────────────────────────── */
 
 .log-panel {
