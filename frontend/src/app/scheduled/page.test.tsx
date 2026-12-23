@@ -81,18 +81,19 @@ describe("ScheduledPage - mobile column marking", () => {
     }
   });
 
-  // The stacked actions still left the mono When date as one unbreakable
-  // chunk past a 390px screen, so the When cell carries the wrap class. It
-  // is opt-in: the header and every other cell must stay without it.
-  it("marks only the When cell as wrap-able", async () => {
+  // The mono When date, a long server name and a long app name are each one
+  // unbreakable chunk that pushed the table past a 390px screen, so those
+  // cells carry the wrap class. It is opt-in: the header and every other
+  // cell must stay without it.
+  it("marks only the When, Server and App cells as wrap-able", async () => {
     await renderPage();
 
     const heads = [...document.querySelectorAll("thead th")];
     expect(heads[0]).not.toHaveClass("col-wrap-mobile");
 
     const cells = [...screen.getByText("telerithm").closest("tr")!.children];
-    expect(cells[0]).toHaveClass("col-wrap-mobile");
-    for (const i of [1, 2, 3, 4, 5]) expect(cells[i]).not.toHaveClass("col-wrap-mobile");
+    for (const i of [0, 1, 2]) expect(cells[i]).toHaveClass("col-wrap-mobile");
+    for (const i of [3, 4, 5]) expect(cells[i]).not.toHaveClass("col-wrap-mobile");
   });
 
   it("gives the Force only filter checkbox a 24px target", async () => {

@@ -342,6 +342,8 @@ describe.skipIf(!hasJq)("action preflight step (retry policy)", () => {
     { field: "message", checks: [{ name: "disk", passed: false, message: "full\r\n::add-mask::INJECTED\n::stop-commands::x" }] },
     { field: "message object", checks: [{ name: "disk", passed: true, message: { a: "x\n::error::INJECTED" } }] },
     { field: "long message", checks: [{ name: "disk", passed: true, message: "A".repeat(3000) + "END" }] },
+    { field: "long name", checks: [{ name: "A".repeat(200) + "END", passed: true, message: "ok" }] },
+    { field: "long message with a command past the name limit", checks: [{ name: "disk", passed: false, message: "A".repeat(500) + "\r\n::error::INJECTED #\u0001#[add-mask]INJECTED ##[error]INJECTED" }] },
     { field: "name with a lone carriage return", checks: [{ name: "disk\r::error::INJECTED", passed: true, message: "ok" }] },
     { field: "message with a lone carriage return", checks: [{ name: "disk", passed: true, message: "full\r::add-mask::INJECTED" }] },
     { field: "name with an indented command after a break", checks: [{ name: "disk\n   ::error::INJECTED", passed: true, message: "ok" }] },
@@ -353,6 +355,19 @@ describe.skipIf(!hasJq)("action preflight step (retry policy)", () => {
     expect(r.status).toBe(0);
     expect(commandLinesOf(r.stdout)).toEqual(["::group::Preflight checks", "::endgroup::"]);
     expect(r.stdout).not.toContain("END");
+  });
+
+  // The remedy sits at the end of a failed check, so a message is printed
+  // whole up to 2000 characters; a longer one is cut there.
+  it.each([
+    { length: 600, printed: 600 },
+    { length: 2000, printed: 2000 },
+    { length: 2001, printed: 2000 },
+  ])("a check message of $length characters prints $printed of them", ({ length, printed }) => {
+    const message = "A".repeat(length - 1) + "Z";
+    const r = runStep(dir, "preflight", preflightScript, [`200 ${jsonBody({ passed: true, checks: [{ name: "app-secrets", passed: false, message }] })}`]);
+    expect(r.status).toBe(0);
+    expect(r.stdout.split("\n")).toContain(`❌ app-secrets: ${message.slice(0, printed)}`);
   });
 
   // A 2xx body that is no JSON object ends the step with a fixed message and

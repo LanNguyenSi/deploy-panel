@@ -224,7 +224,10 @@ export default function ServerDetailPage() {
     setSyncing(true);
     try {
       await syncServer(id);
+      // A page left while the sync was running sends no follow-up request.
+      if (deployPollCancelled.current) return;
       const appsData = await getApps(id);
+      if (deployPollCancelled.current) return;
       setApps(appsData.apps);
       void loadUpstream();
     } catch {
@@ -235,7 +238,10 @@ export default function ServerDetailPage() {
   }
 
   useEffect(() => {
-    load().then(() => autoSync());
+    load().then(() => {
+      // A page left while the first load was running starts no sync.
+      if (!deployPollCancelled.current) void autoSync();
+    });
   }, [id]);
 
   // Unmount: cancel every deploy poll chain and pending reload. The flag also

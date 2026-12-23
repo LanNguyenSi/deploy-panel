@@ -46,6 +46,12 @@ describe("isBlockedSteps", () => {
 });
 
 describe("DeployStepList", () => {
+  // The stylesheet lets this class wrap a long name inside the panel.
+  it("puts the wrap class on the step name", () => {
+    render(<DeployStepList steps={[{ name: "migrate_the_database", status: "success", durationMs: 0 }]} />);
+    expect(screen.getByText("migrate_the_database")).toHaveClass("deploy-step-name");
+  });
+
   it("marks a critical check in text and leaves other steps unmarked", () => {
     render(
       <DeployStepList

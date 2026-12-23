@@ -110,6 +110,14 @@ describe("globals.css", () => {
     expect(css.match(/\.col-wrap-mobile\s*{/g)).toHaveLength(1);
   });
 
+  // A flex item does not shrink below its longest unbreakable run, so a long
+  // step name widened the deploy panel past a phone screen.
+  it("lets a long deploy step name wrap inside its row", () => {
+    const name = rule(".deploy-step-name");
+    expect(name).toContain("min-width: 0;");
+    expect(name).toContain("overflow-wrap: anywhere;");
+  });
+
   // The audit action filter is one native select that carries both
   // .select-native (shared with the server page's tag select) and
   // .select-filter. The 44px touch target and the width cap live on

@@ -1056,6 +1056,14 @@ a.status-row:hover .status-row-subject {
   color: var(--warning-fg);
 }
 
+/* A long step name wraps inside the panel: without `min-width: 0` a flex item
+   keeps the width of its longest unbreakable run. */
+.deploy-step-name {
+  color: var(--text);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .deploy-step-duration {
   color: var(--muted);
   font-size: var(--text-xs);

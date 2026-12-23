@@ -130,7 +130,7 @@ export function DeployStepRow({ step }: { step: DeployStep }) {
     <div>
       <div className={`deploy-step deploy-step-${modifier}`}>
         <span className="deploy-step-icon">{icon}</span>
-        <span style={{ color: "var(--text)" }}>{step.name}</span>
+        <span className="deploy-step-name">{step.name}</span>
         {bestEffort && (
           <span data-testid="best-effort-label" style={{ color: "var(--warning-fg)", fontSize: "var(--text-xs)" }}>(best effort)</span>
         )}
