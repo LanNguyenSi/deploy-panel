@@ -63,6 +63,8 @@ import { appsRouter } from "../src/routes/apps.js";
 import { syncRouter } from "../src/routes/sync.js";
 import { guardedFetch } from "../src/lib/guarded-fetch.js";
 import { v1Router } from "../src/routes/v1.js";
+import { provisionAndCheckAppSecrets } from "../src/lib/provision-secrets.js";
+import { ConnectDeniedError } from "../src/lib/connect-guard.js";
 
 const mServer = prisma.server as unknown as {
   findUnique: ReturnType<typeof vi.fn>;
@@ -86,6 +88,15 @@ function appFor(actor: { userId: string | null; isAdmin: boolean }) {
   app.route("/servers", syncRouter as unknown as Hono<any>);
   app.route("/v1", v1Router as unknown as Hono<any>);
   return app;
+}
+
+async function useRealGuardedFetch() {
+  const actual = await vi.importActual<typeof import("../src/lib/guarded-fetch.js")>("../src/lib/guarded-fetch.js");
+  vi.mocked(guardedFetch).mockImplementation(actual.guardedFetch);
+}
+
+function restoreGuardedFetchForwarding() {
+  vi.mocked(guardedFetch).mockImplementation((url: string, init?: RequestInit) => globalThis.fetch(url, init));
 }
 
 const json = (method: string, body?: unknown) => ({
@@ -370,8 +381,7 @@ describe("preflight with the real guarded transport", () => {
       await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
       try {
         const port = (server.address() as AddressInfo).port;
-        const actual = await vi.importActual<typeof import("../src/lib/guarded-fetch.js")>("../src/lib/guarded-fetch.js");
-        vi.mocked(guardedFetch).mockImplementation(actual.guardedFetch);
+        await useRealGuardedFetch();
         mServer.findUnique.mockResolvedValue(row({ relayUrl: `http://127.0.0.1:${port}` }));
         mServer.findFirst.mockResolvedValue(row({ relayUrl: `http://127.0.0.1:${port}` }));
         mApp.findUnique.mockResolvedValue({ id: "app-1", name: "myapp", status: "healthy", requiredEnvKeys });
@@ -392,9 +402,60 @@ describe("preflight with the real guarded transport", () => {
         expect(fetchMock).toHaveBeenCalledTimes(1);
         expect(hits).toBe(0);
       } finally {
+        restoreGuardedFetchForwarding();
         server.closeAllConnections();
         await new Promise<void>((r) => server.close(() => r()));
       }
     },
   );
+});
+
+// A deploy's first relay call is the same actor-less .env read preflight
+// makes, through the real provisioning: an administrator's deploy on an
+// owned, unlisted row with a loopback relayUrl never reaches the relay,
+// while a listed row and an ownerless row do. The plain fetch is the real
+// one here, so a request that gets through is counted on the loopback
+// server; a guarded one is refused before any socket is opened.
+describe("deploy provisioning with the real guarded transport (administrator)", () => {
+  it.each([
+    { label: "owned unlisted row", userId: "user-a", trusted: [] as string[], reaches: false },
+    { label: "listed row", userId: "user-a", trusted: ["srv-a"], reaches: true },
+    { label: "ownerless row", userId: null, trusted: [] as string[], reaches: true },
+  ])("$label: the .env read $reaches the relay", async ({ userId, trusted, reaches }) => {
+    let hits = 0;
+    const server = createServer((_req, res) => {
+      hits += 1;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ entries: [] }));
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const port = (server.address() as AddressInfo).port;
+      await useRealGuardedFetch();
+      vi.unstubAllGlobals();
+      config.TRUSTED_RELAY_SERVER_IDS.push(...trusted);
+      mServer.findUnique.mockResolvedValue(row({ userId, relayUrl: `http://127.0.0.1:${port}` }));
+
+      const run = () => provisionAndCheckAppSecrets({ serverId: "srv-a", appId: "app-1", appName: "myapp", requiredKeys: [] });
+      if (reaches) {
+        await expect(run()).resolves.toEqual({ provisionedKeys: [], wrote: false, missing: [] });
+        expect(hits).toBeGreaterThan(0);
+      } else {
+        let caught: unknown;
+        try {
+          await run();
+        } catch (err) {
+          caught = err;
+        }
+        expect(caught).toBeInstanceOf(TypeError);
+        expect((caught as TypeError).message).toBe("fetch failed");
+        expect((caught as TypeError).cause).toBeInstanceOf(ConnectDeniedError);
+        expect(hits).toBe(0);
+      }
+    } finally {
+      restoreGuardedFetchForwarding();
+      server.closeAllConnections();
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
 });

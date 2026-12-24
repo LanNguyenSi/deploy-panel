@@ -1828,16 +1828,14 @@ describe.each([
     mSecretRows.mockResolvedValue([]);
   });
 
-  it.each([
-    { required: [] as string[], reason: "literal" as const, text: /private or loopback/, allowList: true },
-    { required: ["SESSION_KEY"], reason: "literal" as const, text: /private or loopback/, allowList: true },
-    { required: ["SESSION_KEY"], reason: "resolved_private" as const, text: /resolves to a private or loopback/, allowList: true },
-    { required: [], reason: "lookup_failed" as const, text: /could not be resolved/, allowList: false },
-  ])("fails required-env for requiredKeys=$required, reason $reason", async ({ required, reason, text, allowList }) => {
-    mApp.findUnique.mockResolvedValue({ id: "app-a", requiredEnvKeys: required });
+  // The full reason table lives in required-env-gate.test.ts; one row per
+  // route proves the route wiring (with-keys refusal is covered by the
+  // panel-secret test below).
+  it("fails required-env when the .env read is refused (literal, no required keys)", async () => {
+    mApp.findUnique.mockResolvedValue({ id: "app-a", requiredEnvKeys: [] });
     vi.mocked(relayRequest).mockImplementation(async ({ path }: { path: string }) => {
       if (path.endsWith("/preflight")) return { passed: true, checks: [DISK] };
-      throw denied(reason);
+      throw denied("literal");
     });
 
     const res = await request();
@@ -1848,9 +1846,9 @@ describe.each([
     expect(json.checks[1]).toMatchObject({ name: "required-env", passed: false });
     expect(json.checks[1].message).toContain("refused the connection for the .env read");
     expect(json.checks[1].message).toContain("A deploy will be refused too.");
-    expect(json.checks[1].message).toMatch(text);
-    expect(json.checks[1].message).toContain(allowList ? "TRUSTED_RELAY_SERVER_IDS" : "retry");
-    if (!allowList) expect(json.checks[1].message).not.toContain("TRUSTED_RELAY_SERVER_IDS");
+    expect(json.checks[1].message).toContain("the relay address is a private or loopback address");
+    expect(json.checks[1].message).toContain("Use a public relay address");
+    expect(json.checks[1].message).toContain("TRUSTED_RELAY_SERVER_IDS");
     expect(json.checks[1].message).not.toContain("127.0.0.1");
     expect(json.checks[1].message).not.toContain("Missing required env key(s)");
   });

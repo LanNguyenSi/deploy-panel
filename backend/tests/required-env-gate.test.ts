@@ -142,10 +142,10 @@ describe("evaluateRequiredEnv", () => {
   });
 
   it.each([
-    ["literal", /private or loopback/, true],
-    ["resolved_private", /resolves to a private or loopback/, true],
-    ["lookup_failed", /could not be resolved/, false],
-  ] as const)("a connect-guard refusal (%s) fails the check, reports no key missing, and names no address or secret", async (reason, privateText, allowListAdvice) => {
+    ["literal", "the relay address is a private or loopback address", true],
+    ["resolved_private", "the relay name resolves to a private or loopback address", true],
+    ["lookup_failed", "the relay name could not be resolved", false],
+  ] as const)("a connect-guard refusal (%s) fails the check, reports no key missing, and names no address or secret", async (reason, detailText, allowListAdvice) => {
     mSecretKeys.mockResolvedValue(new Set(["METRICS_API_TOKEN"]));
     mRelay.mockRejectedValue(
       denied(reason, "lookup failed: 10.9.8.7 http://127.0.0.1:8222/ secret-value-9f1c"),
@@ -162,9 +162,13 @@ describe("evaluateRequiredEnv", () => {
     expect(result.check).toMatchObject({ name: "required-env", passed: false });
     expect(result.check?.message).toContain("refused the connection for the .env read");
     expect(result.check?.message).toContain("A deploy will be refused too.");
-    expect(result.check?.message).toMatch(privateText);
+    expect(result.check?.message).toContain(detailText);
     expect(result.check?.message).toContain(allowListAdvice ? "TRUSTED_RELAY_SERVER_IDS" : "retry");
-    if (!allowListAdvice) expect(result.check?.message).not.toContain("TRUSTED_RELAY_SERVER_IDS");
+    if (allowListAdvice) expect(result.check?.message).toContain("Use a public relay address");
+    if (!allowListAdvice) {
+      expect(result.check?.message).not.toContain("TRUSTED_RELAY_SERVER_IDS");
+      expect(result.check?.message).not.toContain("Use a public relay address");
+    }
     for (const leaked of ["10.9.8.7", "127.0.0.1", "secret-value-9f1c", "Missing required env key(s)"]) {
       expect(result.check?.message).not.toContain(leaked);
     }
@@ -314,12 +318,10 @@ describe("evaluateRequiredEnv for an app without required keys", () => {
     expect(result.check?.message).toContain("symlink");
   });
 
-  it.each([
-    ["literal", /private or loopback/, true],
-    ["resolved_private", /resolves to a private or loopback/, true],
-    ["lookup_failed", /could not be resolved/, false],
-  ] as const)("a connect-guard refusal (%s) is a failing required-env check, never null", async (reason, privateText, allowListAdvice) => {
-    mRelay.mockRejectedValue(denied(reason, "lookup failed: 10.9.8.7 http://127.0.0.1:8222/ secret-value-9f1c"));
+  // The full reason table lives with required keys above; this path only
+  // needs one refusal to prove a refused read is a check, never null.
+  it("a connect-guard refusal (literal) is a failing required-env check, never null", async () => {
+    mRelay.mockRejectedValue(denied("literal", "lookup failed: 10.9.8.7 http://127.0.0.1:8222/ secret-value-9f1c"));
 
     const result = await run();
 
@@ -327,9 +329,9 @@ describe("evaluateRequiredEnv for an app without required keys", () => {
     expect(result.check).toMatchObject({ name: "required-env", passed: false });
     expect(result.check?.message).toContain("refused the connection for the .env read");
     expect(result.check?.message).toContain("A deploy will be refused too.");
-    expect(result.check?.message).toMatch(privateText);
-    expect(result.check?.message).toContain(allowListAdvice ? "TRUSTED_RELAY_SERVER_IDS" : "retry");
-    if (!allowListAdvice) expect(result.check?.message).not.toContain("TRUSTED_RELAY_SERVER_IDS");
+    expect(result.check?.message).toContain("the relay address is a private or loopback address");
+    expect(result.check?.message).toContain("Use a public relay address");
+    expect(result.check?.message).toContain("TRUSTED_RELAY_SERVER_IDS");
     for (const leaked of ["10.9.8.7", "127.0.0.1", "secret-value-9f1c"]) {
       expect(result.check?.message).not.toContain(leaked);
     }
