@@ -205,7 +205,7 @@ describe("the relay entry as evidence, and the noEntry flag", () => {
 
   it("noEntry is not set when an entry exists and disqualifies the deploy (failed, wrong HEAD, ambiguous)", () => {
     expect(assessTargetReached(deploy, detail([entry({ deployId: OWN_ID, status: "failed" })]))).not.toHaveProperty("noEntry");
-    expect(assessTargetReached(deploy, detail([entry({ deployId: OWN_ID, commitAfter: "zzzzzzz" })]))).not.toHaveProperty("noEntry");
+    expect(assessTargetReached(deploy, detail([entry({ deployId: OWN_ID, commitAfter: "fedcba9" })]))).not.toHaveProperty("noEntry");
     expect(assessTargetReached(deploy, detail([entry(), entry()]))).not.toHaveProperty("noEntry");
   });
 
@@ -239,7 +239,7 @@ describe("the relay entry as evidence, and the noEntry flag", () => {
     // a failed entry found by timing correlation is not attributed with certainty
     expect(assessTargetReached(deploy, detail([entry({ status: "failed" })]))).not.toHaveProperty("entryFailed");
     // an id-matched entry that succeeded but misses HEAD is not a relay failure
-    expect(assessTargetReached(deploy, detail([entry({ deployId: OWN_ID, commitAfter: "zzzzzzz" })]))).not.toHaveProperty("entryFailed");
+    expect(assessTargetReached(deploy, detail([entry({ deployId: OWN_ID, commitAfter: "fedcba9" })]))).not.toHaveProperty("entryFailed");
   });
 
   it("idMatched: set only when the entry was chosen by the deploy id, not by timing correlation", async () => {
