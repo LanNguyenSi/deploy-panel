@@ -107,7 +107,8 @@ describe("POST /auth/login rate limit", () => {
   it("does not count blocked attempts: the block ends when the first failures expire", async () => {
     await failMany(LOGIN_RATE_MAX);
     vi.advanceTimersByTime(LOGIN_RATE_WINDOW_MS - 1_000);
-    expect((await login(BAD)).status).toBe(429);
+    // A full budget of blocked attempts: counted, they would keep the block up.
+    for (let i = 0; i < LOGIN_RATE_MAX; i++) expect((await login(BAD)).status).toBe(429);
     vi.advanceTimersByTime(2_000);
     expect((await login(BAD)).status).toBe(401);
   });

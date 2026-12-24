@@ -8,8 +8,8 @@
  * the flow through the app: login, use of the cookie, logout, expiry, the
  * refusal of the raw PANEL_TOKEN as a cookie and of a session token as a
  * Bearer. The failure-budget rules for failed presentations are pinned in
- * auth-presentation-rate-limit.test.ts. The last block pins that no auth
- * route turns a caller's GitHub token into a session or an API key.
+ * auth-presentation-rate-limit.test.ts. The last block pins that the former
+ * identity-broker path is answered like an unknown path and writes nothing.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -54,6 +54,7 @@ vi.mock("../src/config/index.js", () => ({
 
 import { config } from "../src/config/index.js";
 import { prisma } from "../src/lib/prisma.js";
+import { fetchGitHubUser } from "../src/lib/github.js";
 import { createApp } from "../src/app.js";
 import {
   LOGIN_RATE_MAX,
@@ -440,7 +441,7 @@ describe("admin session flow through the app", () => {
   });
 });
 
-describe("no auth route takes a GitHub token from the caller", () => {
+describe("the former broker path is answered like an unknown path and writes nothing", () => {
   const post = async (path: string, body: string | undefined) => {
     const res = await createApp("http://localhost:3000").request(path, {
       method: "POST",
@@ -459,6 +460,7 @@ describe("no auth route takes a GitHub token from the caller", () => {
     const unknown = await post("/api/auth/no-such-route", body);
     const former = await post("/api/auth/register-from-project-pilot", body);
     expect(former).toEqual(unknown);
+    expect(fetchGitHubUser).not.toHaveBeenCalled();
     for (const write of [
       prisma.apiKey.create,
       prisma.apiKey.update,

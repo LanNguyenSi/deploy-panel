@@ -259,7 +259,7 @@ let probeCallCount = 0;
 /**
  * Drop entries from `probeHistory` whose newest timestamp has fallen
  * outside the rate window. Keeps the Map from growing unboundedly when
- * the userId space churns (CI test runs, broker token rotation).
+ * the userId space churns (CI test runs).
  */
 function pruneProbeHistory(now: number): void {
   const cutoff = now - PROBE_RATE_WINDOW_MS;
