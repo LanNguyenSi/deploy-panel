@@ -27,6 +27,9 @@ const mGetServerRelayStatus = vi.fn();
 const mSelfUpdateServerRelay = vi.fn();
 const mBulkDeploy = vi.fn();
 const mGetAppsUpstream = vi.fn();
+const mTagApp = vi.fn();
+const mHideApp = vi.fn();
+const mSetAppLiveUrl = vi.fn();
 
 vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
@@ -42,8 +45,37 @@ vi.mock("@/lib/api", async (importOriginal) => {
     selfUpdateServerRelay: (...args: unknown[]) => mSelfUpdateServerRelay(...args),
     bulkDeploy: (...args: unknown[]) => mBulkDeploy(...args),
     getAppsUpstream: (...args: unknown[]) => mGetAppsUpstream(...args),
+    tagApp: (...args: unknown[]) => mTagApp(...args),
+    hideApp: (...args: unknown[]) => mHideApp(...args),
+    setAppLiveUrl: (...args: unknown[]) => mSetAppLiveUrl(...args),
   };
 });
+
+vi.mock("@/components/ServerUpdateImageDialog", () => ({
+  ServerUpdateImageDialog: (props: any) => {
+    (globalThis as any).__updateImageProps = props;
+    return (
+      <div role="dialog" aria-label={`Update relay image on ${props.serverName}`}>
+        <button type="button" onClick={() => props.onUpdated()}>
+          Simulate updated
+        </button>
+      </div>
+    );
+  },
+}));
+
+vi.mock("@/components/ServerReinstallDialog", () => ({
+  ServerReinstallDialog: (props: any) => {
+    (globalThis as any).__reinstallProps = props;
+    return (
+      <div role="dialog" aria-label={`Re-install relay on ${props.serverName}`}>
+        <button type="button" onClick={() => props.onReinstalled()}>
+          Simulate reinstalled
+        </button>
+      </div>
+    );
+  },
+}));
 
 const SERVER = {
   server: {
@@ -1628,5 +1660,186 @@ describe("ServerDetailPage - concurrent deploys of different apps", () => {
     await tick(2500);
     expect(screen.queryByRole("button", { name: "Deploying..." })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "View progress" })).not.toBeInTheDocument();
+  });
+});
+
+describe("ServerDetailPage — no reload after leaving", () => {
+  const reads = () => [mGetServer.mock.calls.length, mGetApps.mock.calls.length];
+
+  async function start() {
+    mGetServer.mockResolvedValue(SERVER);
+    mGetApps.mockResolvedValue(APPS);
+    mSyncServer.mockResolvedValue({ synced: true, apps: 1, created: 0, updated: 0 });
+    const user = userEvent.setup();
+    const view = render(
+      <Providers>
+        <ServerDetailPage />
+      </Providers>,
+    );
+    await screen.findByText("my-app");
+    return { user, view };
+  }
+
+  function deferred() {
+    let resolve!: (v: unknown) => void;
+    const pending = new Promise((r) => (resolve = r));
+    return { pending, resolve };
+  }
+
+  async function expectNoReloadAfterLeaving(setup: (user: ReturnType<typeof userEvent.setup>) => Promise<void>, resolveWith: unknown, mock: ReturnType<typeof vi.fn>) {
+    const { user, view } = await start();
+    const d = deferred();
+    mock.mockReturnValueOnce(d.pending);
+    await setup(user);
+    await act(async () => {});
+    const before = reads();
+    view.unmount();
+    await act(async () => {
+      d.resolve(resolveWith);
+    });
+    expect(reads()).toEqual(before);
+  }
+
+  it("rollback ending after leaving starts no reload", async () => {
+    await expectNoReloadAfterLeaving(clickRollbackAndConfirm, { deploy: { id: "d-1", success: true } }, mRollbackApp);
+  });
+
+  it("rollback on a page that stays open reloads", async () => {
+    const { user } = await start();
+    mRollbackApp.mockResolvedValueOnce({ deploy: { id: "d-1", success: true } });
+    const before = reads();
+    await clickRollbackAndConfirm(user);
+    await act(async () => {});
+    expect(reads()[0]).toBe(before[0] + 1);
+  });
+
+  it.each([
+    ["updated", { status: "online", previousRevision: "a".repeat(40), relayRevision: "b".repeat(40) }],
+    ["pending", { status: "pending", message: "still running" }],
+  ])("relay self-update (%s) ending after leaving starts no reload", async (_label, answer) => {
+    await expectNoReloadAfterLeaving(
+      async (user) => {
+        await user.click(screen.getByRole("button", { name: "Update relay" }));
+      },
+      answer,
+      mSelfUpdateServerRelay,
+    );
+  });
+
+  it("relay self-update on a page that stays open reloads", async () => {
+    const { user } = await start();
+    mSelfUpdateServerRelay.mockResolvedValueOnce({ status: "online", previousRevision: "a".repeat(40), relayRevision: "b".repeat(40) });
+    const before = reads();
+    await user.click(screen.getByRole("button", { name: "Update relay" }));
+    await act(async () => {});
+    expect(reads()[0]).toBe(before[0] + 1);
+  });
+
+  it("live URL ending after leaving starts no reload", async () => {
+    await expectNoReloadAfterLeaving(
+      async (user) => {
+        await user.click(screen.getByRole("button", { name: "Set live URL" }));
+        const dialog = await screen.findByRole("dialog");
+        await user.type(screen.getByPlaceholderText("https://example.com"), "https://example.com");
+        await user.click(within(dialog).getByRole("button", { name: "Save" }));
+      },
+      {},
+      mSetAppLiveUrl,
+    );
+  });
+
+  it("live URL on a page that stays open reloads", async () => {
+    const { user } = await start();
+    mSetAppLiveUrl.mockResolvedValueOnce({});
+    const before = reads();
+    await user.click(screen.getByRole("button", { name: "Set live URL" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(screen.getByPlaceholderText("https://example.com"), "https://example.com");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await act(async () => {});
+    expect(reads()[0]).toBe(before[0] + 1);
+  });
+
+  it("tag ending after leaving starts no reload", async () => {
+    await expectNoReloadAfterLeaving(
+      async () => {
+        fireEvent.change(screen.getByRole("combobox", { name: "Deployment tag for my-app" }), {
+          target: { value: "production" },
+        });
+        await act(async () => {});
+      },
+      {},
+      mTagApp,
+    );
+  });
+
+  it("tag on a page that stays open reloads", async () => {
+    await start();
+    mTagApp.mockResolvedValueOnce({});
+    const before = reads();
+    fireEvent.change(screen.getByRole("combobox", { name: "Deployment tag for my-app" }), {
+      target: { value: "production" },
+    });
+    await act(async () => {});
+    expect(reads()[0]).toBe(before[0] + 1);
+  });
+
+  it("hide ending after leaving starts no reload", async () => {
+    await expectNoReloadAfterLeaving(
+      async (user) => {
+        await user.click(screen.getByRole("button", { name: "Hide" }));
+        const dialog = await screen.findByRole("dialog");
+        await user.click(within(dialog).getByRole("button", { name: "Hide" }));
+      },
+      {},
+      mHideApp,
+    );
+  });
+
+  it("hide on a page that stays open reloads", async () => {
+    const { user } = await start();
+    mHideApp.mockResolvedValueOnce({});
+    const before = reads();
+    await user.click(screen.getByRole("button", { name: "Hide" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Hide" }));
+    await act(async () => {});
+    expect(reads()[0]).toBe(before[0] + 1);
+  });
+
+  it("relay image dialog callback after leaving starts no reload, and reloads while open", async () => {
+    const { user, view } = await start();
+    await user.click(screen.getByRole("button", { name: "Update via SSH (fallback)" }));
+    const before = reads();
+    await act(async () => {
+      screen.getByRole("button", { name: "Simulate updated" }).click();
+    });
+    expect(reads()[0]).toBe(before[0] + 1);
+
+    const props = (globalThis as any).__updateImageProps;
+    view.unmount();
+    const afterUnmount = reads();
+    await act(async () => {
+      props.onUpdated();
+    });
+    expect(reads()).toEqual(afterUnmount);
+  });
+
+  it("re-install dialog callback after leaving starts no reload, and reloads while open", async () => {
+    const { user, view } = await start();
+    await user.click(screen.getByRole("button", { name: "Re-install Relay" }));
+    const before = reads();
+    await act(async () => {
+      screen.getByRole("button", { name: "Simulate reinstalled" }).click();
+    });
+    expect(reads()[0]).toBe(before[0] + 1);
+
+    const props = (globalThis as any).__reinstallProps;
+    view.unmount();
+    const afterUnmount = reads();
+    await act(async () => {
+      props.onReinstalled();
+    });
+    expect(reads()).toEqual(afterUnmount);
   });
 });

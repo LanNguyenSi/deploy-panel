@@ -197,6 +197,11 @@ export default function ServerDetailPage() {
   }
 
   async function load() {
+    // One check for every reload: an action whose request ends after the
+    // page was left starts no reload at all. The flag starts as "not left"
+    // and the arm effect below re-arms it on every mount, so the first
+    // load under StrictMode still runs.
+    if (deployPollCancelled.current) return;
     try {
       const [serverData, appsData] = await Promise.all([
         getServer(id),
@@ -540,7 +545,7 @@ export default function ServerDetailPage() {
           <button
             onClick={async () => {
               setSyncing(true);
-              try { await syncServer(id); if (!deployPollCancelled.current) await load(); toast("Synced successfully", "success"); }
+              try { await syncServer(id); await load(); toast("Synced successfully", "success"); }
               catch (err: any) { toast(`Sync failed: ${err.message}`, "error"); }
               finally { setSyncing(false); }
             }}

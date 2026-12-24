@@ -110,8 +110,8 @@ const DEPLOY_START = new Date("2026-01-01T00:00:00Z");
 const relayDeployAfterStart = (over: Record<string, unknown> = {}) => ({
   id: "d-1",
   status: "success",
-  commitBefore: "oldsha1111111",
-  commitAfter: "newsha2222222",
+  commitBefore: "aaaa1111111",
+  commitAfter: "bbbb2222222",
   durationMs: 60_000,
   triggeredBy: "api",
   createdAt: "2026-01-01T00:03:00.000Z",
@@ -215,7 +215,7 @@ describe("recoverStuckDeploys", () => {
     // "healthy" pins that the newer (later-processed) verdict is the one
     // left standing.
     mockRelay({
-      detail: { commit: "newsha2", recentDeploys: [relayDeployAfterStart({ createdAt: "2026-01-01T00:06:00.000Z" })] },
+      detail: { commit: "bbbb222", recentDeploys: [relayDeployAfterStart({ createdAt: "2026-01-01T00:06:00.000Z" })] },
     });
 
     await recoverStuckDeploys();
@@ -230,7 +230,7 @@ describe("recoverStuckDeploys", () => {
       makeStuckDeploy({ id: "d2", appId: "a2", app: { name: "thd2" }, server: { id: "srv-a", relayUrl: "http://relay.example", relayToken: null } }),
     ]);
     mockRelay({
-      detail: { commit: "newsha2", recentDeploys: [relayDeployAfterStart()] },
+      detail: { commit: "bbbb222", recentDeploys: [relayDeployAfterStart()] },
     });
 
     await recoverStuckDeploys();
@@ -260,10 +260,10 @@ describe("recoverStuckDeploys", () => {
       mockRelay({
         passed: true,
         detail: {
-          commit: "oldsha1",
+          commit: "aaaa111",
           // The only relay record predates this deploy's start and ended on
           // the old commit: the deploy was cut off before it changed anything.
-          recentDeploys: [relayDeployAfterStart({ createdAt: "2025-12-31T23:00:00.000Z", commitAfter: "oldsha1111111" })],
+          recentDeploys: [relayDeployAfterStart({ createdAt: "2025-12-31T23:00:00.000Z", commitAfter: "aaaa1111111" })],
         },
       });
 
@@ -279,7 +279,7 @@ describe("recoverStuckDeploys", () => {
 
     it("finalizes as interrupted when the relay has no deploy history at all", async () => {
       setStuck([relayDeploy()]);
-      mockRelay({ detail: { commit: "oldsha1", recentDeploys: [] } });
+      mockRelay({ detail: { commit: "aaaa111", recentDeploys: [] } });
 
       await recoverStuckDeploys();
 
@@ -297,9 +297,9 @@ describe("recoverStuckDeploys", () => {
     });
 
     it("finalizes as interrupted when the repo HEAD does not match the target commit, even though a deploy was recorded after the start", async () => {
-      setStuck([relayDeploy({ commitAfter: "newsha2222222" })]);
+      setStuck([relayDeploy({ commitAfter: "bbbb2222222" })]);
       mockRelay({
-        detail: { commit: "oldsha1", recentDeploys: [relayDeployAfterStart({ commitAfter: "newsha2222222" })] },
+        detail: { commit: "aaaa111", recentDeploys: [relayDeployAfterStart({ commitAfter: "bbbb2222222" })] },
       });
 
       await recoverStuckDeploys();
@@ -311,7 +311,7 @@ describe("recoverStuckDeploys", () => {
     it("finalizes as interrupted when the relay's deploy after the start did not succeed", async () => {
       setStuck([relayDeploy()]);
       mockRelay({
-        detail: { commit: "newsha2", recentDeploys: [relayDeployAfterStart({ status: "failed" })] },
+        detail: { commit: "bbbb222", recentDeploys: [relayDeployAfterStart({ status: "failed" })] },
       });
 
       await recoverStuckDeploys();
@@ -323,9 +323,9 @@ describe("recoverStuckDeploys", () => {
     it("takes the target from the relay entry, never from the deploy record: a record-side commitAfter that disagrees with HEAD does not decide the verdict", async () => {
       // A running row never carries commitAfter, so the record is not a target
       // source. If it were consulted, this stale value would wrongly reject.
-      setStuck([relayDeploy({ commitAfter: "stale0000000" })]);
+      setStuck([relayDeploy({ commitAfter: "dddd0000000" })]);
       mockRelay({
-        detail: { commit: "newsha2", recentDeploys: [relayDeployAfterStart()] },
+        detail: { commit: "bbbb222", recentDeploys: [relayDeployAfterStart()] },
       });
 
       await recoverStuckDeploys();
@@ -337,7 +337,7 @@ describe("recoverStuckDeploys", () => {
       setStuck([relayDeploy()]);
       mockRelay({
         detail: {
-          commit: "newsha2",
+          commit: "bbbb222",
           recentDeploys: [
             relayDeployAfterStart({ id: "d-2", createdAt: "2026-01-01T00:04:00.000Z" }),
             relayDeployAfterStart({ id: "d-1", createdAt: "2026-01-01T00:03:00.000Z" }),
@@ -358,9 +358,9 @@ describe("recoverStuckDeploys", () => {
       // HEAD, so without the guards this would read as this deploy's success.
       mockRelay({
         detail: {
-          commit: "rollbk3",
+          commit: "cccc333",
           recentDeploys: [
-            relayDeployAfterStart({ id: "d-9", commitBefore: "oldsha1111111", commitAfter: "rollbk3333333", durationMs: 0 }),
+            relayDeployAfterStart({ id: "d-9", commitBefore: "aaaa1111111", commitAfter: "cccc3333333", durationMs: 0 }),
           ],
         },
       });
@@ -380,8 +380,8 @@ describe("recoverStuckDeploys", () => {
         mockRelay({
           health: { status: "ok", version: "0.6.0" },
           detail: {
-            commit: "rollbk3",
-            recentDeploys: [idEntry({ commitAfter: "rollbk3333333", durationMs: 0, triggeredBy: "api" })],
+            commit: "cccc333",
+            recentDeploys: [idEntry({ commitAfter: "cccc3333333", durationMs: 0, triggeredBy: "api" })],
           },
         });
 
@@ -396,7 +396,7 @@ describe("recoverStuckDeploys", () => {
         // A lone non-panel deploy that the timing correlation would accept.
         mockRelay({
           health: { status: "ok", version: "0.6.0" },
-          detail: { commit: "newsha2", recentDeploys: [relayDeployAfterStart()] },
+          detail: { commit: "bbbb222", recentDeploys: [relayDeployAfterStart()] },
         });
 
         await recoverStuckDeploys();
@@ -409,7 +409,7 @@ describe("recoverStuckDeploys", () => {
         setStuck([relayDeploy()]);
         mockRelay({
           health: { status: "ok", version: "0.5.0" },
-          detail: { commit: "newsha2", recentDeploys: [relayDeployAfterStart()] },
+          detail: { commit: "bbbb222", recentDeploys: [relayDeployAfterStart()] },
         });
 
         await recoverStuckDeploys();
@@ -419,7 +419,7 @@ describe("recoverStuckDeploys", () => {
 
       it("an unreadable /api/health falls back to the history inference (no ids in history: timing correlation)", async () => {
         setStuck([relayDeploy()]);
-        mockRelay({ detail: { commit: "newsha2", recentDeploys: [relayDeployAfterStart()] } });
+        mockRelay({ detail: { commit: "bbbb222", recentDeploys: [relayDeployAfterStart()] } });
         const base = mRelay.getMockImplementation()!;
         mRelay.mockImplementation(async (o: { path: string }) => {
           if (o.path === "/api/health") throw new Error("ECONNREFUSED");
@@ -435,7 +435,7 @@ describe("recoverStuckDeploys", () => {
     it("finalizes as interrupted when the relay entry since the start has no durationMs field at all", async () => {
       setStuck([relayDeploy()]);
       mockRelay({
-        detail: { commit: "newsha2", recentDeploys: [relayDeployAfterStart({ durationMs: undefined })] },
+        detail: { commit: "bbbb222", recentDeploys: [relayDeployAfterStart({ durationMs: undefined })] },
       });
 
       await recoverStuckDeploys();
@@ -446,7 +446,7 @@ describe("recoverStuckDeploys", () => {
     it("finalizes as interrupted when the entry since the start was triggered by something other than the panel's HTTP deploy call", async () => {
       setStuck([relayDeploy()]);
       mockRelay({
-        detail: { commit: "newsha2", recentDeploys: [relayDeployAfterStart({ triggeredBy: "mcp" })] },
+        detail: { commit: "bbbb222", recentDeploys: [relayDeployAfterStart({ triggeredBy: "mcp" })] },
       });
 
       await recoverStuckDeploys();
@@ -459,7 +459,7 @@ describe("recoverStuckDeploys", () => {
       setStuck([relayDeploy()]);
       const entry = relayDeployAfterStart();
       delete (entry as Record<string, unknown>).triggeredBy;
-      mockRelay({ detail: { commit: "newsha2", recentDeploys: [entry] } });
+      mockRelay({ detail: { commit: "bbbb222", recentDeploys: [entry] } });
 
       await recoverStuckDeploys();
 
@@ -472,7 +472,7 @@ describe("recoverStuckDeploys", () => {
       // Recorded at 00:03 but ran 4 minutes: it began at 23:59, before 00:00.
       mockRelay({
         detail: {
-          commit: "newsha2",
+          commit: "bbbb222",
           recentDeploys: [relayDeployAfterStart({ durationMs: 4 * 60_000 })],
         },
       });
@@ -489,7 +489,7 @@ describe("recoverStuckDeploys", () => {
       setStuck([relayDeploy()]);
       mockRelay({
         detail: {
-          commit: "newsha2",
+          commit: "bbbb222",
           recentDeploys: [relayDeployAfterStart({ durationMs: 180_000 + RELAY_CLOCK_TOLERANCE_MS })],
         },
       });
@@ -502,7 +502,7 @@ describe("recoverStuckDeploys", () => {
       setStuck([relayDeploy()]);
       mockRelay({
         detail: {
-          commit: "newsha2",
+          commit: "bbbb222",
           recentDeploys: [relayDeployAfterStart({ durationMs: 180_000 + RELAY_CLOCK_TOLERANCE_MS + 1 })],
         },
       });
@@ -514,7 +514,7 @@ describe("recoverStuckDeploys", () => {
       setStuck([relayDeploy()]);
       mockRelay({
         detail: {
-          commit: "newsha2",
+          commit: "bbbb222",
           recentDeploys: [relayDeployAfterStart({ createdAt: DEPLOY_START.toISOString(), durationMs: 5_000 })],
         },
       });
@@ -527,7 +527,7 @@ describe("recoverStuckDeploys", () => {
       setStuck([relayDeploy()]);
       mockRelay({
         detail: {
-          commit: "newsha2",
+          commit: "bbbb222",
           recentDeploys: [
             relayDeployAfterStart({ createdAt: new Date(DEPLOY_START.getTime() - 1).toISOString(), durationMs: 5_000 }),
           ],
@@ -544,7 +544,7 @@ describe("recoverStuckDeploys", () => {
         args.where.createdAt?.gt ? { id: "later-rollback" } : null,
       );
       // Relay history that would otherwise read as a clean success.
-      mockRelay({ detail: { commit: "newsha2", recentDeploys: [relayDeployAfterStart()] } });
+      mockRelay({ detail: { commit: "bbbb222", recentDeploys: [relayDeployAfterStart()] } });
 
       await recoverStuckDeploys();
 
@@ -577,7 +577,7 @@ describe("recoverStuckDeploys", () => {
     it("accepts a short HEAD against a full target sha (prefix match)", async () => {
       setStuck([relayDeploy()]);
       mockRelay({
-        detail: { commit: "newsha2", recentDeploys: [relayDeployAfterStart({ commitAfter: "newsha2222222abcdef" })] },
+        detail: { commit: "bbbb222", recentDeploys: [relayDeployAfterStart({ commitAfter: "bbbb2222222abcdef" })] },
       });
 
       await recoverStuckDeploys();
@@ -649,14 +649,14 @@ describe("recoverStuckDeploys", () => {
 
       it("is success only on the relay's proof, and takes commits and duration from the relay entry", async () => {
         setStuck([selfDeploy(3 * MIN)]);
-        mockRelay({ passed: true, detail: { commit: "newsha2", recentDeploys: [selfEntry(3 * MIN)] } });
+        mockRelay({ passed: true, detail: { commit: "bbbb222", recentDeploys: [selfEntry(3 * MIN)] } });
 
         await recoverStuckDeploys();
 
         const data = lastCall(mUpdateMany).data;
         expect(data.status).toBe("success");
-        expect(data.commitBefore).toBe("oldsha1111111");
-        expect(data.commitAfter).toBe("newsha2222222");
+        expect(data.commitBefore).toBe("aaaa1111111");
+        expect(data.commitAfter).toBe("bbbb2222222");
         expect(data.duration).toBe(20_000);
         expect(lastCall(mAppUpdate).data.status).toBe("healthy");
         expect(mRelay.mock.calls.map((c) => c[0].path)).toContain("/api/apps/deploy-panel");
@@ -664,7 +664,7 @@ describe("recoverStuckDeploys", () => {
 
       it("stays running, with no write at all, while the relay has no entry for it and it is inside the grace window", async () => {
         setStuck([selfDeploy(3 * MIN)]);
-        mockRelay({ passed: true, detail: { commit: "oldsha1", recentDeploys: [] } });
+        mockRelay({ passed: true, detail: { commit: "aaaa111", recentDeploys: [] } });
 
         await recoverStuckDeploys();
 
@@ -676,7 +676,7 @@ describe("recoverStuckDeploys", () => {
         mockRelay({
           passed: true,
           health: { status: "ok", version: "0.6.0" },
-          detail: { commit: "oldsha1", recentDeploys: [relayDeployAfterStart({ deployId: "someone-else" })] },
+          detail: { commit: "aaaa111", recentDeploys: [relayDeployAfterStart({ deployId: "someone-else" })] },
         });
 
         await recoverStuckDeploys();
@@ -686,7 +686,7 @@ describe("recoverStuckDeploys", () => {
 
       it("ends interrupted (unverified, distinct message) once the grace window is over and the relay still has no entry", async () => {
         setStuck([selfDeploy(11 * MIN)]);
-        mockRelay({ passed: true, detail: { commit: "oldsha1", recentDeploys: [] } });
+        mockRelay({ passed: true, detail: { commit: "aaaa111", recentDeploys: [] } });
 
         await recoverStuckDeploys();
 
@@ -703,7 +703,7 @@ describe("recoverStuckDeploys", () => {
         mFindMany.mockResolvedValue([selfDeploy(3 * MIN)]);
         mockRelay({
           passed: true,
-          detail: { commit: "newsha2", recentDeploys: [selfEntry(3 * MIN, { status: "failed" })] },
+          detail: { commit: "bbbb222", recentDeploys: [selfEntry(3 * MIN, { status: "failed" })] },
         });
 
         await recoverStuckDeploys();
@@ -718,7 +718,7 @@ describe("recoverStuckDeploys", () => {
         mFindMany.mockResolvedValue([selfDeploy(3 * MIN)]);
         const entry = selfEntry(3 * MIN, { status: "failed" });
         delete (entry as Record<string, unknown>).deployId;
-        mockRelay({ passed: true, detail: { commit: "newsha2", recentDeploys: [entry] } });
+        mockRelay({ passed: true, detail: { commit: "bbbb222", recentDeploys: [entry] } });
 
         await recoverStuckDeploys();
 
@@ -728,7 +728,7 @@ describe("recoverStuckDeploys", () => {
       it("counts the grace window from this process's start when that is later than the row's: an old row in a freshly started panel keeps waiting", async () => {
         bootedAgo(2 * MIN);
         mFindMany.mockResolvedValue([selfDeploy(30 * MIN)]);
-        mockRelay({ passed: true, detail: { commit: "oldsha1", recentDeploys: [] } });
+        mockRelay({ passed: true, detail: { commit: "aaaa111", recentDeploys: [] } });
 
         await recoverStuckDeploys();
 
@@ -738,7 +738,7 @@ describe("recoverStuckDeploys", () => {
       it("a panel started long ago does not extend the window: the row's start anchors it", async () => {
         bootedAgo(5 * 60 * MIN);
         mFindMany.mockResolvedValue([selfDeploy(30 * MIN)]);
-        mockRelay({ passed: true, detail: { commit: "oldsha1", recentDeploys: [] } });
+        mockRelay({ passed: true, detail: { commit: "aaaa111", recentDeploys: [] } });
 
         await recoverStuckDeploys();
 
@@ -748,7 +748,7 @@ describe("recoverStuckDeploys", () => {
       it("pins the grace edge: waits one second inside the window, ends interrupted exactly at it", async () => {
         const now = Date.now();
         const spy = vi.spyOn(Date, "now").mockReturnValue(now);
-        mockRelay({ passed: true, detail: { commit: "oldsha1", recentDeploys: [] } });
+        mockRelay({ passed: true, detail: { commit: "aaaa111", recentDeploys: [] } });
 
         mFindMany.mockResolvedValue([relayDeploy({ id: "self1", createdAt: new Date(now - 10 * MIN + 1000), app: { name: "deploy-panel" } })]);
         await recoverStuckDeploys();
@@ -774,7 +774,7 @@ describe("recoverStuckDeploys", () => {
 
       it("never waits for any other app: no entry yet is interrupted inside the same window", async () => {
         setStuck([relayDeploy({ id: "other1", createdAt: ago(3 * MIN) })]);
-        mockRelay({ passed: true, detail: { commit: "oldsha1", recentDeploys: [] } });
+        mockRelay({ passed: true, detail: { commit: "aaaa111", recentDeploys: [] } });
 
         await recoverStuckDeploys();
 
@@ -785,7 +785,7 @@ describe("recoverStuckDeploys", () => {
       it("honours PANEL_SELF_APP_NAME: the configured name waits, the default name no longer does", async () => {
         vi.stubEnv("PANEL_SELF_APP_NAME", "my-panel");
         try {
-          mockRelay({ passed: true, detail: { commit: "oldsha1", recentDeploys: [] } });
+          mockRelay({ passed: true, detail: { commit: "aaaa111", recentDeploys: [] } });
 
           setStuck([selfDeploy(3 * MIN, "my-panel")]);
           await recoverStuckDeploys();
@@ -801,31 +801,31 @@ describe("recoverStuckDeploys", () => {
 
       it("a self-deploy entry without a positive duration still proves the deploy; the record just gets no duration", async () => {
         setStuck([selfDeploy(3 * MIN)]);
-        mockRelay({ passed: true, detail: { commit: "newsha2", recentDeploys: [selfEntry(3 * MIN, { durationMs: 0 })] } });
+        mockRelay({ passed: true, detail: { commit: "bbbb222", recentDeploys: [selfEntry(3 * MIN, { durationMs: 0 })] } });
         // Id-capable via the history entry's deployId, so the timing rules are not applied.
 
         await recoverStuckDeploys();
 
         const data = lastCall(mUpdateMany).data;
         expect(data.status).toBe("success");
-        expect(data.commitAfter).toBe("newsha2222222");
+        expect(data.commitAfter).toBe("bbbb2222222");
         expect(data.duration).toBeUndefined();
       });
     });
 
     it("a non-panel app's success also carries the relay entry's commits and duration", async () => {
       setStuck([relayDeploy()]);
-      mockRelay({ detail: { commit: "newsha2", recentDeploys: [relayDeployAfterStart()] } });
+      mockRelay({ detail: { commit: "bbbb222", recentDeploys: [relayDeployAfterStart()] } });
 
       await recoverStuckDeploys();
 
       const data = lastCall(mUpdateMany).data;
-      expect(data).toMatchObject({ status: "success", commitBefore: "oldsha1111111", commitAfter: "newsha2222222", duration: 60_000 });
+      expect(data).toMatchObject({ status: "success", commitBefore: "aaaa1111111", commitAfter: "bbbb2222222", duration: 60_000 });
     });
 
     it("an interrupted record carries no commit or duration fields", async () => {
       setStuck([relayDeploy()]);
-      mockRelay({ detail: { commit: "oldsha1", recentDeploys: [] } });
+      mockRelay({ detail: { commit: "aaaa111", recentDeploys: [] } });
 
       await recoverStuckDeploys();
 
@@ -866,7 +866,7 @@ describe("recoverStuckDeploys", () => {
 
     it("a settled success writes lastDeployAt (a Date) together with the healthy status", async () => {
       setStuck([targetDeploy()]);
-      mockRelay({ detail: { commit: "newsha2", recentDeploys: [relayDeployAfterStart()] } });
+      mockRelay({ detail: { commit: "bbbb222", recentDeploys: [relayDeployAfterStart()] } });
 
       await recoverStuckDeploys();
 
@@ -877,7 +877,7 @@ describe("recoverStuckDeploys", () => {
 
     it("an interrupted settle does not carry the lastDeployAt key", async () => {
       setStuck([targetDeploy()]);
-      mockRelay({ detail: { commit: "oldsha1", recentDeploys: [] } });
+      mockRelay({ detail: { commit: "aaaa111", recentDeploys: [] } });
 
       await recoverStuckDeploys();
 
@@ -891,7 +891,7 @@ describe("recoverStuckDeploys", () => {
       mockRelay({
         passed: true,
         detail: {
-          commit: "newsha2",
+          commit: "bbbb222",
           recentDeploys: [relayDeployAfterStart({ deployId: "t1", status: "failed" })],
         },
       });
@@ -1019,7 +1019,7 @@ describe("recoverStuckDeploys", () => {
       ...over,
     });
     const relayWith = (startedMsAgo: number, rows: Array<Record<string, unknown>>) =>
-      mockRelay({ passed: true, detail: { commit: "newsha2", recentDeploys: [entry(startedMsAgo)], containers: JSON.stringify(rows) } });
+      mockRelay({ passed: true, detail: { commit: "bbbb222", recentDeploys: [entry(startedMsAgo)], containers: JSON.stringify(rows) } });
     const restartingFrontend = svc("frontend", { State: "restarting", ExitCode: 1, Status: "Restarting (1) 3 seconds ago" });
     const startingFrontend = svc("frontend", { Health: "starting" });
     const written = () => lastCall(mUpdateMany).data;
@@ -1067,7 +1067,7 @@ describe("recoverStuckDeploys", () => {
 
     it("never runs the gate for a deploy the target check did not prove", async () => {
       setStuck([row(11 * MIN)]);
-      mockRelay({ passed: true, detail: { commit: "oldsha1", recentDeploys: [], containers: JSON.stringify([restartingFrontend]) } });
+      mockRelay({ passed: true, detail: { commit: "aaaa111", recentDeploys: [], containers: JSON.stringify([restartingFrontend]) } });
 
       await recoverStuckDeploys();
 
@@ -1083,7 +1083,7 @@ describe("recoverStuckDeploys", () => {
 
       expect(written().status).toBe("failed");
       // The relay's entry still proved the target: its facts are kept.
-      expect(written().commitAfter).toBe("newsha2222222");
+      expect(written().commitAfter).toBe("bbbb2222222");
       expect(written().duration).toBe(20_000);
       expect(lastCall(mAppUpdate).data).toEqual({ status: "unhealthy", lastDeployAt: expect.any(Date) });
       const steps = writtenSteps();
@@ -1168,7 +1168,7 @@ describe("recoverStuckDeploys", () => {
         if (path.endsWith("/preflight")) return { app: "x", passed: true };
         if (path === "/api/health") return { status: "ok" };
         if (++detailCalls > 1) throw new Error("relay unreachable");
-        return { app: { name: "x", containers: "[]", commit: "newsha2", recentDeploys: [entry(3 * MIN)] } };
+        return { app: { name: "x", containers: "[]", commit: "bbbb222", recentDeploys: [entry(3 * MIN)] } };
       });
 
       await recoverStuckDeploys();
@@ -1200,7 +1200,7 @@ describe("recoverStuckDeploys", () => {
     it("counts the panel's grace from this process's start when that is later than the row's, and never does so for another app", async () => {
       bootedAgo(1 * MIN);
       setStuck([row(60 * MIN)]);
-      mockRelay({ passed: true, detail: { commit: "newsha2", recentDeploys: [entry(60 * MIN)], containers: JSON.stringify([restartingFrontend]) } });
+      mockRelay({ passed: true, detail: { commit: "bbbb222", recentDeploys: [entry(60 * MIN)], containers: JSON.stringify([restartingFrontend]) } });
       await recoverStuckDeploys();
       noWrites();
 
@@ -1295,7 +1295,7 @@ describe("recoverStuckDeploys", () => {
         if (path.endsWith("/preflight")) return { app: "x", passed: true };
         if (path === "/api/health") return { status: "ok" };
         const n = ++detailCalls;
-        if (n === 1) return { app: { name: "x", containers: "[]", commit: "newsha2", recentDeploys: [entry(11 * MIN)] } };
+        if (n === 1) return { app: { name: "x", containers: "[]", commit: "bbbb222", recentDeploys: [entry(11 * MIN)] } };
         await new Promise((resolve) => setTimeout(resolve, 6_000));
         return { app: { name: "x", containers: JSON.stringify([svc("backend"), n - 1 <= 4 ? startingFrontend : restartingFrontend]) } };
       });
@@ -1324,7 +1324,7 @@ describe("recoverStuckDeploys", () => {
         if (path === "/api/health") return { status: "ok" };
         polls.push(Date.now());
         // The first request is the target check; the rest are gate polls.
-        if (polls.length === 1) return { app: { name: "x", containers: "[]", commit: "newsha2", recentDeploys: [entry(11 * MIN)] } };
+        if (polls.length === 1) return { app: { name: "x", containers: "[]", commit: "bbbb222", recentDeploys: [entry(11 * MIN)] } };
         return { app: { name: "x", containers: JSON.stringify([svc("backend"), restartingFrontend]) } };
       });
 
@@ -1548,7 +1548,7 @@ describe("recoverStuckDeploys", () => {
 
         const call = lastCall(mUpdateMany);
         expect(call.where).toEqual({ id: "g1", status: "interrupted", log: { contains: "this self-deploy is not verified" } });
-        expect(call.data).toMatchObject({ status: "success", commitBefore: "oldsha1111111", commitAfter: "newsha2222222", duration: 20_000 });
+        expect(call.data).toMatchObject({ status: "success", commitBefore: "aaaa1111111", commitAfter: "bbbb2222222", duration: 20_000 });
         const steps = JSON.parse(call.data.log);
         expect(steps.at(-2)).toMatchObject({ name: "post-deploy health gate", status: "success" });
         expect(steps.at(-1)).toMatchObject({ name: "startup-recovery", status: "success" });
@@ -1561,7 +1561,7 @@ describe("recoverStuckDeploys", () => {
         upgradeRows = [settled];
         const entryNoId = entry(11 * MIN);
         delete (entryNoId as Record<string, unknown>).deployId;
-        mockRelay({ detail: { commit: "newsha2", recentDeploys: [entryNoId] } });
+        mockRelay({ detail: { commit: "bbbb222", recentDeploys: [entryNoId] } });
 
         await recoverStuckDeploys();
 
@@ -1761,13 +1761,13 @@ describe("recoverStuckDeploys", () => {
 
     it("upgrades the row to success with the entry's commits and duration once the id-matched success entry is there, appending a step", async () => {
       upgradeRows = [unverified()];
-      mockRelay({ detail: { commit: "newsha2", recentDeploys: [entryFor()] } });
+      mockRelay({ detail: { commit: "bbbb222", recentDeploys: [entryFor()] } });
 
       await recoverStuckDeploys();
 
       const call = lastCall(mUpdateMany);
       expect(call.where).toEqual({ id: "self1", status: "interrupted", log: { contains: "this self-deploy is not verified" } });
-      expect(call.data).toMatchObject({ status: "success", commitBefore: "oldsha1111111", commitAfter: "newsha2222222", duration: 90_000 });
+      expect(call.data).toMatchObject({ status: "success", commitBefore: "aaaa1111111", commitAfter: "bbbb2222222", duration: 90_000 });
       const steps = JSON.parse(call.data.log);
       expect(steps).toHaveLength(4);
       expect(steps.at(-2)).toMatchObject({ name: "post-deploy health gate", status: "success" });
@@ -1780,11 +1780,11 @@ describe("recoverStuckDeploys", () => {
 
     it("leaves the row alone while the relay still has no proving entry (no entry, failed entry, later deploy row)", async () => {
       upgradeRows = [unverified()];
-      mockRelay({ detail: { commit: "oldsha1", recentDeploys: [] } });
+      mockRelay({ detail: { commit: "aaaa111", recentDeploys: [] } });
       await recoverStuckDeploys();
-      mockRelay({ detail: { commit: "newsha2", recentDeploys: [entryFor({ status: "failed" })] } });
+      mockRelay({ detail: { commit: "bbbb222", recentDeploys: [entryFor({ status: "failed" })] } });
       await recoverStuckDeploys();
-      mockRelay({ detail: { commit: "newsha2", recentDeploys: [entryFor()] } });
+      mockRelay({ detail: { commit: "bbbb222", recentDeploys: [entryFor()] } });
       mDeployFindFirst.mockImplementation(async (args: any) => (args.where.createdAt?.gt ? { id: "later" } : null));
       await recoverStuckDeploys();
 
@@ -1794,7 +1794,7 @@ describe("recoverStuckDeploys", () => {
 
     it("compare-and-set: a row another path already moved is not followed by an app write", async () => {
       upgradeRows = [unverified()];
-      mockRelay({ detail: { commit: "newsha2", recentDeploys: [entryFor()] } });
+      mockRelay({ detail: { commit: "bbbb222", recentDeploys: [entryFor()] } });
       mUpdateMany.mockResolvedValue({ count: 0 });
 
       await recoverStuckDeploys();
@@ -1806,7 +1806,7 @@ describe("recoverStuckDeploys", () => {
       upgradeRows = [unverified()];
       const entry = entryFor();
       delete (entry as Record<string, unknown>).deployId;
-      mockRelay({ detail: { commit: "newsha2", recentDeploys: [entry] } });
+      mockRelay({ detail: { commit: "bbbb222", recentDeploys: [entry] } });
 
       await recoverStuckDeploys();
 
@@ -1822,7 +1822,7 @@ describe("recoverStuckDeploys", () => {
         unverified({ id: "c", log: "not json " + MARK }),
         unverified({ id: "d", log: JSON.stringify([note(MARK), note("Marked as interrupted; check failed: relay preflight did not pass")]) }),
       ];
-      mockRelay({ detail: { commit: "newsha2", recentDeploys: [entryFor()] } });
+      mockRelay({ detail: { commit: "bbbb222", recentDeploys: [entryFor()] } });
 
       await recoverStuckDeploys();
 
@@ -1832,7 +1832,7 @@ describe("recoverStuckDeploys", () => {
 
     it("never asks the relay for a row of another app, or a server without a relay", async () => {
       upgradeRows = [unverified({ app: { name: "other-app" } }), unverified({ id: "self2", server: { id: "s", relayUrl: null, relayToken: null } })];
-      mockRelay({ detail: { commit: "newsha2", recentDeploys: [entryFor()] } });
+      mockRelay({ detail: { commit: "bbbb222", recentDeploys: [entryFor()] } });
 
       await recoverStuckDeploys();
 

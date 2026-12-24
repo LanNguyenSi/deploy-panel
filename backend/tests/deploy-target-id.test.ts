@@ -12,6 +12,7 @@ vi.mock("../src/lib/relay.js", () => ({
 
 import { relayRequest } from "../src/lib/relay.js";
 import {
+  assessRollbackReached,
   assessTargetReached,
   assessTargetReachedWithEntry,
   checkDeployTarget,
@@ -301,5 +302,68 @@ describe("an interrupted entry the relay wrote at startup (startup-reconcile)", 
     const verdict = assessTargetReached(deploy, detail([interrupted(beforeStart)]));
     expect(verdict).toMatchObject({ reached: false, noEntry: true });
     if (!verdict.reached) expect(verdict.reason).not.toMatch(RESTART);
+  });
+});
+
+describe("unread commits prove nothing, hex commits still match", () => {
+  it.each([
+    ["unknown", "unknown"],
+    ["zzzzzzz", "zzzzzzz"],
+    [HEAD, "unknown"],
+    ["unknown", HEAD],
+    ["abc1234z", HEAD],
+    [HEAD, "abc1234z"],
+  ])("deploy: HEAD %s against entry %s is not reached", (head, commitAfter) => {
+    const verdict = assessTargetReached(deploy, detail([entry({ deployId: OWN_ID, commitAfter })], head));
+    expect(verdict.reached).toBe(false);
+    if (!verdict.reached) expect(verdict.reason).toBeTruthy();
+    expect(assessTargetReached(deploy, detail([entry({ commitAfter })], head)).reached).toBe(false);
+  });
+
+  it.each([
+    [HEAD, "abc1234" + "d".repeat(33)],
+    ["ABC1234", "abc1234" + "d".repeat(33)],
+    ["  abc1234  ", " abc1234" + "d".repeat(33) + " "],
+    [HEAD, "abc1234" + "e".repeat(57)],
+    ["abc1234" + "e".repeat(57), HEAD],
+  ])("deploy: hex HEAD %s against entry %s is reached", (head, commitAfter) => {
+    expect(assessTargetReached(deploy, detail([entry({ deployId: OWN_ID, commitAfter })], head))).toEqual({ reached: true });
+  });
+
+  it("deploy: a six-character hex value is too short to prove a match", () => {
+    expect(assessTargetReached(deploy, detail([entry({ deployId: OWN_ID, commitAfter: "abc123" })], "abc123")).reached).toBe(false);
+  });
+
+  const rollbackEntry = (over: Record<string, unknown> = {}) =>
+    entry({ deployId: OWN_ID, commitBefore: "f".repeat(40), commitAfter: HEAD, durationMs: 0, ...over });
+
+  it.each([
+    ["unknown", "unknown"],
+    ["zzzzzzz", "zzzzzzz"],
+    [HEAD, "unknown"],
+  ])("rollback: HEAD %s against entry %s is not reached", (head, commitAfter) => {
+    expect(assessRollbackReached(deploy, detail([rollbackEntry({ commitAfter })], head)).reached).toBe(false);
+  });
+
+  it.each([
+    ["unknown", /not a commit sha/],
+    ["zzzzzzz", /not a commit sha/],
+    ["abc123", /not a commit sha/],
+    ["", /records no commit before/],
+  ])("rollback: an unread commitBefore %s does not show the repo moved", (commitBefore, reason) => {
+    const verdict = assessRollbackReached(deploy, detail([rollbackEntry({ commitBefore })]));
+    expect(verdict.reached).toBe(false);
+    if (!verdict.reached) expect(verdict.reason).toMatch(reason);
+  });
+
+  it("rollback: a hex commitBefore different from the target still proves the move", () => {
+    expect(assessRollbackReached(deploy, detail([rollbackEntry()]))).toEqual({ reached: true });
+  });
+
+  it("rollback: an explicit requested commit must be a hex match, not equal unread text", () => {
+    const verdict = assessRollbackReached(deploy, detail([rollbackEntry({ commitAfter: "unknown" })], "unknown"), {
+      requestedCommit: HEAD,
+    });
+    expect(verdict.reached).toBe(false);
   });
 });
