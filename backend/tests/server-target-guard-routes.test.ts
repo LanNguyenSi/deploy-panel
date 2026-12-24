@@ -2,6 +2,8 @@
 // non-admin whose stored relayUrl is private (a row from before registration
 // was checked, or a DNS change since) gets 400 private_host before any relay
 // call; admins are not filtered.
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
 
@@ -84,6 +86,15 @@ function appFor(actor: { userId: string | null; isAdmin: boolean }) {
   app.route("/servers", syncRouter as unknown as Hono<any>);
   app.route("/v1", v1Router as unknown as Hono<any>);
   return app;
+}
+
+async function useRealGuardedFetch() {
+  const actual = await vi.importActual<typeof import("../src/lib/guarded-fetch.js")>("../src/lib/guarded-fetch.js");
+  vi.mocked(guardedFetch).mockImplementation(actual.guardedFetch);
+}
+
+function restoreGuardedFetchForwarding() {
+  vi.mocked(guardedFetch).mockImplementation((url: string, init?: RequestInit) => globalThis.fetch(url, init));
 }
 
 const json = (method: string, body?: unknown) => ({
@@ -349,4 +360,50 @@ describe("TRUSTED_RELAY_SERVER_IDS exempts a listed server's stored private rela
     expect(fetchMock).toHaveBeenCalled();
     expect(String(fetchMock.mock.calls[0][0])).toContain("agent-relay:8222");
   });
+});
+
+// The .env read behind preflight carries no actor, so the row decides. With
+// the real guarded transport (not the fetch-forwarding mock) and an IP
+// literal, an admin on an owned, unlisted row gets a failed required-env
+// check and the loopback relay is never contacted.
+describe("preflight with the real guarded transport", () => {
+  it.each([{ requiredEnvKeys: [] as string[] }, { requiredEnvKeys: ["SESSION_KEY"] }])(
+    "an admin on an owned unlisted row with a loopback relayUrl fails required-env (requiredEnvKeys=$requiredEnvKeys)",
+    async ({ requiredEnvKeys }) => {
+      let hits = 0;
+      const server = createServer((_req, res) => {
+        hits += 1;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ entries: [] }));
+      });
+      await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+      try {
+        const port = (server.address() as AddressInfo).port;
+        await useRealGuardedFetch();
+        mServer.findUnique.mockResolvedValue(row({ relayUrl: `http://127.0.0.1:${port}` }));
+        mServer.findFirst.mockResolvedValue(row({ relayUrl: `http://127.0.0.1:${port}` }));
+        mApp.findUnique.mockResolvedValue({ id: "app-1", name: "myapp", status: "healthy", requiredEnvKeys });
+
+        const res = await appFor(ADMIN).request("/servers/srv-a/apps/myapp/preflight");
+        expect(res.status).toBe(200);
+        const body = (await res.json()) as { passed: boolean; checks: Array<{ name: string; passed: boolean; message: string }> };
+        expect(body.passed).toBe(false);
+        const check = body.checks.find((c) => c.name === "required-env");
+        expect(check?.passed).toBe(false);
+        expect(check?.message).toContain("refused the connection for the .env read");
+        expect(check?.message).toContain("A deploy will be refused too.");
+        expect(check?.message).toContain("TRUSTED_RELAY_SERVER_IDS");
+        expect(check?.message).not.toContain("127.0.0.1");
+        expect(check?.message).not.toContain("Missing required env key(s)");
+        // Only the actor-carrying preflight call used the plain fetch; the
+        // guarded .env read was refused before any socket was opened.
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(hits).toBe(0);
+      } finally {
+        restoreGuardedFetchForwarding();
+        server.closeAllConnections();
+        await new Promise<void>((r) => server.close(() => r()));
+      }
+    },
+  );
 });

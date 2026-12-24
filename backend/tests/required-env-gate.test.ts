@@ -23,11 +23,19 @@ vi.mock("../src/lib/app-secrets.js", () => ({
 }));
 
 import { relayRequest, RelayError } from "../src/lib/relay.js";
-import { listAppSecretKeys } from "../src/lib/app-secrets.js";
+import { listAppSecretKeys, listUndecryptableAppSecretKeys } from "../src/lib/app-secrets.js";
 import { computeMissingRequiredKeys, evaluateRequiredEnv } from "../src/lib/required-env-gate.js";
+import { ConnectDeniedError } from "../src/lib/connect-guard.js";
 
 const mRelay = relayRequest as unknown as ReturnType<typeof vi.fn>;
 const mSecretKeys = listAppSecretKeys as unknown as ReturnType<typeof vi.fn>;
+const mUndecryptable = listUndecryptableAppSecretKeys as unknown as ReturnType<typeof vi.fn>;
+
+/** The guarded transport's refusal shape: a "fetch failed" TypeError carrying the denial in `cause`. */
+const denied = (reason: ConnectDeniedError["reason"], causeMessage = "denied") =>
+  new TypeError("fetch failed", { cause: new ConnectDeniedError(reason, causeMessage) });
+
+const econrefused = () => new TypeError("fetch failed", { cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }) });
 
 describe("computeMissingRequiredKeys", () => {
   it("flags a key absent from the resolved map", () => {
@@ -133,6 +141,66 @@ describe("evaluateRequiredEnv", () => {
     ).rejects.toThrow("boom");
   });
 
+  it.each([
+    ["literal", "the relay address is a private or loopback address", true],
+    ["resolved_private", "the relay name resolves to a private or loopback address", true],
+    ["lookup_failed", "the relay name could not be resolved", false],
+  ] as const)("a connect-guard refusal (%s) fails the check, reports no key missing, and names no address or secret", async (reason, detailText, allowListAdvice) => {
+    mSecretKeys.mockResolvedValue(new Set(["METRICS_API_TOKEN"]));
+    mRelay.mockRejectedValue(
+      denied(reason, "lookup failed: 10.9.8.7 http://127.0.0.1:8222/ secret-value-9f1c"),
+    );
+
+    const result = await evaluateRequiredEnv({
+      serverId: "srv-a",
+      appId: "app-1",
+      appName: "thd",
+      requiredKeys: ["METRICS_API_TOKEN"],
+    });
+
+    expect(result.missing).toEqual([]);
+    expect(result.check).toMatchObject({ name: "required-env", passed: false });
+    expect(result.check?.message).toContain("refused the connection for the .env read");
+    expect(result.check?.message).toContain("A deploy will be refused too.");
+    expect(result.check?.message).toContain(detailText);
+    expect(result.check?.message).toContain(allowListAdvice ? "TRUSTED_RELAY_SERVER_IDS" : "retry");
+    if (allowListAdvice) expect(result.check?.message).toContain("Use a public relay address");
+    if (!allowListAdvice) {
+      expect(result.check?.message).not.toContain("TRUSTED_RELAY_SERVER_IDS");
+      expect(result.check?.message).not.toContain("Use a public relay address");
+    }
+    for (const leaked of ["10.9.8.7", "127.0.0.1", "secret-value-9f1c", "Missing required env key(s)"]) {
+      expect(result.check?.message).not.toContain(leaked);
+    }
+  });
+
+  it("a connect-guard refusal keeps the app-secrets check next to it", async () => {
+    mSecretKeys.mockResolvedValue(new Set());
+    mUndecryptable.mockResolvedValue(["DB_PASSWORD"]);
+    mRelay.mockRejectedValue(denied("literal"));
+
+    const result = await evaluateRequiredEnv({
+      serverId: "srv-a",
+      appId: "app-1",
+      appName: "thd",
+      requiredKeys: ["METRICS_API_TOKEN"],
+    });
+
+    expect(result.missing).toEqual([]);
+    expect(result.check).toMatchObject({ name: "required-env", passed: false });
+    expect(result.secretsCheck).toMatchObject({ name: "app-secrets", passed: false });
+    expect(result.secretsCheck?.message).toContain("DB_PASSWORD");
+  });
+
+  it("a plain transport failure (ECONNREFUSED, no denial in cause) still throws with keys", async () => {
+    mSecretKeys.mockResolvedValue(new Set());
+    mRelay.mockRejectedValue(econrefused());
+
+    await expect(
+      evaluateRequiredEnv({ serverId: "srv-a", appId: "app-1", appName: "thd", requiredKeys: ["X"] }),
+    ).rejects.toThrow("fetch failed");
+  });
+
   it("a relay 409 (env unreadable, e.g. a symlinked .env) fails the check with the relay's message, never as missing keys", async () => {
     mSecretKeys.mockResolvedValue(new Set());
     const body = JSON.stringify({ error: "env_unreadable", message: "/opt/app/.env is a symlink, not a regular file" });
@@ -223,7 +291,10 @@ describe("evaluateRequiredEnv", () => {
 // must leave the preflight answer untouched (no check) and must never turn it
 // into an error.
 describe("evaluateRequiredEnv for an app without required keys", () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mUndecryptable.mockResolvedValue([]);
+  });
 
   const run = () => evaluateRequiredEnv({ serverId: "srv-a", appId: "app-1", appName: "thd", requiredKeys: [] });
 
@@ -247,12 +318,44 @@ describe("evaluateRequiredEnv for an app without required keys", () => {
     expect(result.check?.message).toContain("symlink");
   });
 
+  // The full reason table lives with required keys above; this path only
+  // needs one refusal to prove a refused read is a check, never null.
+  it("a connect-guard refusal (literal) is a failing required-env check, never null", async () => {
+    mRelay.mockRejectedValue(denied("literal", "lookup failed: 10.9.8.7 http://127.0.0.1:8222/ secret-value-9f1c"));
+
+    const result = await run();
+
+    expect(result.missing).toEqual([]);
+    expect(result.check).toMatchObject({ name: "required-env", passed: false });
+    expect(result.check?.message).toContain("refused the connection for the .env read");
+    expect(result.check?.message).toContain("A deploy will be refused too.");
+    expect(result.check?.message).toContain("the relay address is a private or loopback address");
+    expect(result.check?.message).toContain("Use a public relay address");
+    expect(result.check?.message).toContain("TRUSTED_RELAY_SERVER_IDS");
+    for (const leaked of ["10.9.8.7", "127.0.0.1", "secret-value-9f1c"]) {
+      expect(result.check?.message).not.toContain(leaked);
+    }
+  });
+
+  it("a connect-guard refusal keeps the app-secrets check next to it, without required keys", async () => {
+    mUndecryptable.mockResolvedValue(["DB_PASSWORD"]);
+    mRelay.mockRejectedValue(denied("resolved_private"));
+
+    const result = await run();
+
+    expect(result.check).toMatchObject({ name: "required-env", passed: false });
+    expect(result.secretsCheck).toMatchObject({ name: "app-secrets", passed: false });
+    expect(result.secretsCheck?.message).toContain("DB_PASSWORD");
+  });
+
   it("adds no check and does not throw for any other failure of the env read", async () => {
     for (const err of [
       new RelayError("Relay error (404): unknown app", 404, "unknown app"),
       new RelayError("Relay error (502): bad gateway", 502, "bad gateway"),
       RelayError.local("Server not found", 409),
       new Error("network down"),
+      econrefused(),
+      new TypeError("fetch failed"),
       Object.assign(new Error("relay token could not be decrypted"), { name: "RelayTokenError" }),
     ]) {
       mRelay.mockRejectedValue(err);

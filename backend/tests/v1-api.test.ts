@@ -104,6 +104,7 @@ import { recoverStuckDeploys } from "../src/lib/startup.js";
 import { v1Router } from "../src/routes/v1.js";
 import { appsRouter } from "../src/routes/apps.js";
 import { provisionAndCheckAppSecrets } from "../src/lib/provision-secrets.js";
+import { ConnectDeniedError } from "../src/lib/connect-guard.js";
 import { __resetSecretCryptoStateForTests, encryptSecretValue } from "../src/lib/secret-crypto.js";
 import { Hono } from "hono";
 
@@ -1773,6 +1774,109 @@ describe("v1 POST /preflight for an app without required keys", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual(PREFLIGHT_ANSWER);
     expect(vi.mocked(relayRequest).mock.calls.map((c) => c[0].path)).toEqual(["/api/apps/my-app/preflight"]);
+  });
+});
+
+// ── Preflight when the connect guard refuses the .env read ────────────────────
+//
+// The relay's own preflight call carries the actor, so an admin reaches it;
+// the .env read carries no actor, so the row decides: an owned row whose id
+// is not listed, on a private relayUrl, is refused for an admin too, and both
+// routes must fail the check instead of answering green or 500.
+describe.each([
+  {
+    route: "GET /api/servers/:serverId/apps/:name/preflight",
+    request: async () => {
+      const app = new Hono<ActorVars>();
+      app.use("/*", async (c, next) => {
+        c.set("isAdmin", true);
+        c.set("authType", "panel");
+        await next();
+      });
+      app.route("/servers/:serverId/apps", appsRouter as any);
+      return app.request("/servers/srv-a/apps/my-app/preflight");
+    },
+  },
+  {
+    route: "POST /api/v1/preflight",
+    request: async () =>
+      appFor({ userId: null, isAdmin: true }).request("/preflight", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ server: "my-server", app: "my-app" }),
+      }),
+  },
+])("$route: connect-guard refusal of the .env read, admin on an owned unlisted row", ({ request }) => {
+  const DISK = { name: "disk", passed: true, message: "ok" };
+  const denied = (reason: ConnectDeniedError["reason"]) =>
+    new TypeError("fetch failed", { cause: new ConnectDeniedError(reason, "denied: 10.9.8.7 http://127.0.0.1:8222/") });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mServer.findFirst.mockResolvedValue({ ...ownedServer, relayUrl: "http://127.0.0.1:8222" });
+    mServer.findUnique.mockResolvedValue({ ...ownedServer, relayUrl: "http://127.0.0.1:8222" });
+    mSecretRows.mockResolvedValue([]);
+    vi.mocked(relayRequest).mockImplementation(async ({ path }: { path: string }) => {
+      if (path.endsWith("/preflight")) return { passed: true, checks: [DISK] };
+      throw denied("literal");
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    __resetSecretCryptoStateForTests();
+    mSecretRows.mockResolvedValue([]);
+  });
+
+  // The full reason table lives in required-env-gate.test.ts; one row per
+  // route proves the route wiring (with-keys refusal is covered by the
+  // panel-secret test below).
+  it("fails required-env when the .env read is refused (literal, no required keys)", async () => {
+    mApp.findUnique.mockResolvedValue({ id: "app-a", requiredEnvKeys: [] });
+    vi.mocked(relayRequest).mockImplementation(async ({ path }: { path: string }) => {
+      if (path.endsWith("/preflight")) return { passed: true, checks: [DISK] };
+      throw denied("literal");
+    });
+
+    const res = await request();
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.passed).toBe(false);
+    expect(json.checks).toHaveLength(2);
+    expect(json.checks[1]).toMatchObject({ name: "required-env", passed: false });
+    expect(json.checks[1].message).toContain("refused the connection for the .env read");
+    expect(json.checks[1].message).toContain("A deploy will be refused too.");
+    expect(json.checks[1].message).toContain("the relay address is a private or loopback address");
+    expect(json.checks[1].message).toContain("Use a public relay address");
+    expect(json.checks[1].message).toContain("TRUSTED_RELAY_SERVER_IDS");
+    expect(json.checks[1].message).not.toContain("127.0.0.1");
+    expect(json.checks[1].message).not.toContain("Missing required env key(s)");
+  });
+
+  it("does not report a required key stored as a panel secret as resolved when the read is refused", async () => {
+    storeRows([{ appId: "app-a", key: "SESSION_KEY", valueCiphertext: sealedUnder("plain-value-5f1c9a", PANEL_KEY) }]);
+    mApp.findUnique.mockResolvedValue({ id: "app-a", requiredEnvKeys: ["SESSION_KEY"] });
+
+    const res = await request();
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.passed).toBe(false);
+    expect(json.checks).toHaveLength(2);
+    expect(json.checks[1]).toMatchObject({ name: "required-env", passed: false });
+    expect(json.checks[1].message).not.toContain("SESSION_KEY");
+    expect(json.checks[1].message).not.toContain("All 1 required env key(s) resolve");
+  });
+
+  it("adds no check for a plain transport failure, without required keys", async () => {
+    mApp.findUnique.mockResolvedValue({ id: "app-a", requiredEnvKeys: [] });
+    vi.mocked(relayRequest).mockImplementation(async ({ path }: { path: string }) => {
+      if (path.endsWith("/preflight")) return { passed: true, checks: [DISK] };
+      throw new TypeError("fetch failed", { cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }) });
+    });
+
+    const res = await request();
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ passed: true, checks: [DISK] });
   });
 });
 

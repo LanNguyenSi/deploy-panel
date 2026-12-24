@@ -2,6 +2,8 @@
 
 <!-- Add new entries at the top, newest first. -->
 
+- 2026-12-24T07:54:16Z, preflight reports a refusal of the connect guard as a failing `required-env` check (`required-env-gate.ts`, `docs/api.md`, `docs/configuration.md`, a comment in `apps.ts` without a line shift): read against the change, no statement or citation of these docs changes. Re-stamped: app-secrets-config-footgun.md, auth-and-ownership-model.md, deploy-outcome-trust-chain.md.
+
 - 2026-12-23T16:46:11Z, re-stamp of `realtime-update-strategy.md` after the server page stopped syncing and reloading once it was left; the polling and reload timers the doc names are unchanged.
 - 2026-12-23T12:45:09Z, re-stamp of `realtime-update-strategy.md` after the server page ends its delayed reloads with the page and `stream-deploy.ts` bounds the step list; the polling row names the reload timers, line ranges re-pointed.
 - 2026-12-22T15:56:23Z, re-stamp of `app-secrets-config-footgun.md`, `auth-and-ownership-model.md`, `deploy-outcome-trust-chain.md` after preflight got a check that names stored app secrets the panel cannot decrypt; read against the change, no statement of these docs changes.

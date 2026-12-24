@@ -539,7 +539,7 @@ appsRouter.get("/:name/logs", async (c) => {
 // the relay's current .env AND any panel-managed secret that deploy-time
 // provisioning would apply (lib/required-env-gate.ts). Without
 // requiredEnvKeys the check appears only when the relay refuses to read the
-// app's .env, which would block the deploy. A second failing check,
+// app's .env or the connect guard refuses that read, which would block the deploy. A second failing check,
 // "app-secrets", names the stored secrets that do not decrypt, with or without
 // requiredEnvKeys.
 appsRouter.get("/:name/preflight", async (c) => {
