@@ -589,7 +589,7 @@ describe("recoverStuckDeploys", () => {
     it("does not let a too-short HEAD or target match everything", async () => {
       setStuck([relayDeploy()]);
       mockRelay({
-        detail: { commit: "n", recentDeploys: [relayDeployAfterStart({ commitAfter: "n" })] },
+        detail: { commit: "a", recentDeploys: [relayDeployAfterStart({ commitAfter: "a" })] },
       });
 
       await recoverStuckDeploys();

@@ -30,6 +30,8 @@ const mGetAppsUpstream = vi.fn();
 const mTagApp = vi.fn();
 const mHideApp = vi.fn();
 const mSetAppLiveUrl = vi.fn();
+const mUpdateRelayImageStream = vi.fn();
+const mReinstallRelayStream = vi.fn();
 
 vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
@@ -48,34 +50,32 @@ vi.mock("@/lib/api", async (importOriginal) => {
     tagApp: (...args: unknown[]) => mTagApp(...args),
     hideApp: (...args: unknown[]) => mHideApp(...args),
     setAppLiveUrl: (...args: unknown[]) => mSetAppLiveUrl(...args),
+    updateRelayImageStream: (...args: unknown[]) => mUpdateRelayImageStream(...args),
+    reinstallRelayStream: (...args: unknown[]) => mReinstallRelayStream(...args),
   };
 });
 
-vi.mock("@/components/ServerUpdateImageDialog", () => ({
-  ServerUpdateImageDialog: (props: any) => {
-    (globalThis as any).__updateImageProps = props;
-    return (
-      <div role="dialog" aria-label={`Update relay image on ${props.serverName}`}>
-        <button type="button" onClick={() => props.onUpdated()}>
-          Simulate updated
-        </button>
-      </div>
-    );
-  },
-}));
+// Keep the real dialogs: only capture the callbacks the page passes in,
+// so the tests drive the real form and stream handling.
+vi.mock("@/components/ServerUpdateImageDialog", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/components/ServerUpdateImageDialog")>();
+  return {
+    ServerUpdateImageDialog: (props: any) => {
+      (globalThis as any).__updateImageProps = props;
+      return <actual.ServerUpdateImageDialog {...props} />;
+    },
+  };
+});
 
-vi.mock("@/components/ServerReinstallDialog", () => ({
-  ServerReinstallDialog: (props: any) => {
-    (globalThis as any).__reinstallProps = props;
-    return (
-      <div role="dialog" aria-label={`Re-install relay on ${props.serverName}`}>
-        <button type="button" onClick={() => props.onReinstalled()}>
-          Simulate reinstalled
-        </button>
-      </div>
-    );
-  },
-}));
+vi.mock("@/components/ServerReinstallDialog", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/components/ServerReinstallDialog")>();
+  return {
+    ServerReinstallDialog: (props: any) => {
+      (globalThis as any).__reinstallProps = props;
+      return <actual.ServerReinstallDialog {...props} />;
+    },
+  };
+});
 
 const SERVER = {
   server: {
@@ -532,6 +532,32 @@ describe("ServerDetailPage — relay outdated badge, one-click Update relay, and
 
     expect(await screen.findByTestId("relay-outdated-badge")).toBeInTheDocument();
     await waitFor(() => expect(mSyncServer).toHaveBeenCalled());
+  });
+
+  // The skipped second load under StrictMode must not start the sync
+  // before the first load has answered, and the sync must start once.
+  it("starts the first sync once, only after the first load finishes, under StrictMode", async () => {
+    let resolveServer!: (v: unknown) => void;
+    const serverPending = new Promise((r) => (resolveServer = r));
+    mGetServer.mockResolvedValue(SERVER);
+    mGetServer.mockReturnValueOnce(serverPending);
+    mGetApps.mockResolvedValue(APPS);
+    mSyncServer.mockResolvedValue({ synced: true, apps: 1, created: 0, updated: 0 });
+
+    render(
+      <StrictMode>
+        <Providers>
+          <ServerDetailPage />
+        </Providers>
+      </StrictMode>,
+    );
+    await act(async () => {});
+    expect(mSyncServer).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveServer(SERVER);
+    });
+    await waitFor(() => expect(mSyncServer).toHaveBeenCalledTimes(1));
   });
 
   it("renders '▲ Relay outdated (89b3f8b → 6b2c7bb)' when relayOutdated is true and updates via one click", async () => {
@@ -1726,9 +1752,12 @@ describe("ServerDetailPage — no reload after leaving", () => {
     );
   });
 
-  it("relay self-update on a page that stays open reloads", async () => {
+  it.each([
+    ["updated", { status: "online", previousRevision: "a".repeat(40), relayRevision: "b".repeat(40) }],
+    ["pending", { status: "pending", message: "still running" }],
+  ])("relay self-update (%s) on a page that stays open reloads", async (_label, answer) => {
     const { user } = await start();
-    mSelfUpdateServerRelay.mockResolvedValueOnce({ status: "online", previousRevision: "a".repeat(40), relayRevision: "b".repeat(40) });
+    mSelfUpdateServerRelay.mockResolvedValueOnce(answer);
     const before = reads();
     await user.click(screen.getByRole("button", { name: "Update relay" }));
     await act(async () => {});
@@ -1808,12 +1837,17 @@ describe("ServerDetailPage — no reload after leaving", () => {
   });
 
   it("relay image dialog callback after leaving starts no reload, and reloads while open", async () => {
+    mUpdateRelayImageStream.mockImplementation(async function* () {
+      yield { event: "done", data: { serverId: "srv-a", name: "srv-a", host: "1.2.3.4", healthOk: true } };
+    });
     const { user, view } = await start();
     await user.click(screen.getByRole("button", { name: "Update via SSH (fallback)" }));
+    await screen.findByRole("dialog", { name: /Update relay image on srv-a/i });
     const before = reads();
-    await act(async () => {
-      screen.getByRole("button", { name: "Simulate updated" }).click();
-    });
+    await user.type(screen.getByPlaceholderText("SSH password (discarded after update)"), "secret");
+    await user.click(screen.getByRole("button", { name: "Pull & update" }));
+    await screen.findByText("Update complete.");
+    await user.click(within(screen.getByRole("dialog", { name: /Update relay image on srv-a/i })).getAllByRole("button", { name: "Close" })[1]);
     expect(reads()[0]).toBe(before[0] + 1);
 
     const props = (globalThis as any).__updateImageProps;
@@ -1826,12 +1860,17 @@ describe("ServerDetailPage — no reload after leaving", () => {
   });
 
   it("re-install dialog callback after leaving starts no reload, and reloads while open", async () => {
+    mReinstallRelayStream.mockImplementation(async function* () {
+      yield { event: "done", data: { serverId: "srv-a", name: "srv-a", host: "1.2.3.4", relayUrl: "https://relay.example.com", tokenRotated: false } };
+    });
     const { user, view } = await start();
     await user.click(screen.getByRole("button", { name: "Re-install Relay" }));
+    await screen.findByRole("dialog", { name: /Re-install relay on srv-a/i });
     const before = reads();
-    await act(async () => {
-      screen.getByRole("button", { name: "Simulate reinstalled" }).click();
-    });
+    await user.type(screen.getByPlaceholderText("SSH password (discarded after install)"), "secret");
+    await user.click(screen.getByRole("button", { name: "Re-install" }));
+    await screen.findByText("Re-install complete.");
+    await user.click(within(screen.getByRole("dialog", { name: /Re-install relay on srv-a/i })).getAllByRole("button", { name: "Close" })[1]);
     expect(reads()[0]).toBe(before[0] + 1);
 
     const props = (globalThis as any).__reinstallProps;

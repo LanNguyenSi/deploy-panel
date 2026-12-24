@@ -196,12 +196,13 @@ export default function ServerDetailPage() {
     }
   }
 
-  async function load() {
+  async function load(): Promise<boolean> {
     // One check for every reload: an action whose request ends after the
     // page was left starts no reload at all. The flag starts as "not left"
     // and the arm effect below re-arms it on every mount, so the first
-    // load under StrictMode still runs.
-    if (deployPollCancelled.current) return;
+    // load under StrictMode still runs. Returns whether the load ran, so
+    // the first-load effect starts the sync only after a load that did.
+    if (deployPollCancelled.current) return false;
     try {
       const [serverData, appsData] = await Promise.all([
         getServer(id),
@@ -215,14 +216,16 @@ export default function ServerDetailPage() {
       setServerRelayComposeFile(serverData.server.relayComposeFile ?? null);
       setApps(appsData.apps);
       // A page left while this load was running sends no follow-up request.
-      if (deployPollCancelled.current) return;
-      void loadUpstream();
-      void loadRelayStatus();
+      if (!deployPollCancelled.current) {
+        void loadUpstream();
+        void loadRelayStatus();
+      }
     } catch (err) {
       console.error("Failed to load:", err);
     } finally {
       setLoading(false);
     }
+    return true;
   }
 
   async function autoSync() {
@@ -243,9 +246,12 @@ export default function ServerDetailPage() {
   }
 
   useEffect(() => {
-    load().then(() => {
-      // A page left while the first load was running starts no sync.
-      if (!deployPollCancelled.current) void autoSync();
+    void load().then((ran) => {
+      // Only a load that actually ran starts the sync, and only while the
+      // page is still open: under StrictMode the second load returns at
+      // once, and its promise must not start the sync before the first
+      // load has finished.
+      if (ran && !deployPollCancelled.current) void autoSync();
     });
   }, [id]);
 

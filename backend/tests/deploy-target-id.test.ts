@@ -313,10 +313,12 @@ describe("unread commits prove nothing, hex commits still match", () => {
     ["unknown", HEAD],
     ["abc1234z", HEAD],
     [HEAD, "abc1234z"],
+    ["xabc1234", "xabc1234"],
+    ["abc123", "abc123"],
   ])("deploy: HEAD %s against entry %s is not reached", (head, commitAfter) => {
     const verdict = assessTargetReached(deploy, detail([entry({ deployId: OWN_ID, commitAfter })], head));
     expect(verdict.reached).toBe(false);
-    if (!verdict.reached) expect(verdict.reason).toBeTruthy();
+    if (!verdict.reached) expect(verdict.reason).toMatch(/is not a commit sha/);
     expect(assessTargetReached(deploy, detail([entry({ commitAfter })], head)).reached).toBe(false);
   });
 
@@ -341,8 +343,12 @@ describe("unread commits prove nothing, hex commits still match", () => {
     ["unknown", "unknown"],
     ["zzzzzzz", "zzzzzzz"],
     [HEAD, "unknown"],
+    ["unknown", HEAD],
+    ["xabc1234", "xabc1234"],
   ])("rollback: HEAD %s against entry %s is not reached", (head, commitAfter) => {
-    expect(assessRollbackReached(deploy, detail([rollbackEntry({ commitAfter })], head)).reached).toBe(false);
+    const verdict = assessRollbackReached(deploy, detail([rollbackEntry({ commitAfter })], head));
+    expect(verdict.reached).toBe(false);
+    if (!verdict.reached) expect(verdict.reason).toMatch(/is not a commit sha/);
   });
 
   it.each([
@@ -360,10 +366,19 @@ describe("unread commits prove nothing, hex commits still match", () => {
     expect(assessRollbackReached(deploy, detail([rollbackEntry()]))).toEqual({ reached: true });
   });
 
+  it.each([
+    ["ABCDEF1"],
+    ["ABCDEF123456"],
+    ["AbCdEf1"],
+  ])("rollback: an uppercase hex commitBefore %s different from the target still proves the move", (commitBefore) => {
+    expect(assessRollbackReached(deploy, detail([rollbackEntry({ commitBefore })]))).toEqual({ reached: true });
+  });
+
   it("rollback: an explicit requested commit must be a hex match, not equal unread text", () => {
     const verdict = assessRollbackReached(deploy, detail([rollbackEntry({ commitAfter: "unknown" })], "unknown"), {
       requestedCommit: HEAD,
     });
     expect(verdict.reached).toBe(false);
+    if (!verdict.reached) expect(verdict.reason).toMatch(/is not a commit sha/);
   });
 });

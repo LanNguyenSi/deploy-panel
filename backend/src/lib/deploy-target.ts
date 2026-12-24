@@ -469,6 +469,18 @@ function assessEntryOutcome(entry: RelayDeployRecord, head: string): EntryVerdic
 
   const target = entry.commitAfter?.trim() ?? "";
   if (!target) return { reached: false, reason: "the relay entry records no target commit" };
+  if (!isCommitSha(head)) {
+    return {
+      reached: false,
+      reason: `the repo HEAD "${head}" is not a commit sha, so it cannot be shown that the target was reached`,
+    };
+  }
+  if (!isCommitSha(target)) {
+    return {
+      reached: false,
+      reason: `the target commit "${target}" recorded by the relay entry is not a commit sha, so it cannot be shown that the target was reached`,
+    };
+  }
   if (!commitsMatch(head, target)) {
     return {
       reached: false,
