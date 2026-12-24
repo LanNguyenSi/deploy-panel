@@ -2,6 +2,8 @@
 
 <!-- Add new entries at the top, newest first. -->
 
+- 2026-12-24T09:52:08Z, Hexadecimal commits as the only match, the reasons for a value that is no commit, and the first sync of the server page checked against both docs: claims hold, line references follow. Re-stamped: deploy-outcome-trust-chain.md, realtime-update-strategy.md.
+
 - 2026-12-24T07:54:16Z, preflight reports a refusal of the connect guard as a failing `required-env` check (`required-env-gate.ts`, `docs/api.md`, `docs/configuration.md`, a comment in `apps.ts` without a line shift): read against the change, no statement or citation of these docs changes. Re-stamped: app-secrets-config-footgun.md, auth-and-ownership-model.md, deploy-outcome-trust-chain.md.
 
 - 2026-12-23T16:46:11Z, re-stamp of `realtime-update-strategy.md` after the server page stopped syncing and reloading once it was left; the polling and reload timers the doc names are unchanged.

@@ -171,15 +171,21 @@ function relayRestartReason(history: RelayDeployRecord[], startMs: number): stri
   return `the relay restarted while a deploy of this app was running and recorded it as interrupted at ${found.createdAt} (startup-reconcile), so the outcome of this deploy is unknown`;
 }
 
+/** A hexadecimal commit, abbreviated or full, from 7 characters on with no upper limit. */
+function isCommitSha(value: string): boolean {
+  const x = value.trim();
+  return x.length >= 7 && /^[0-9a-f]+$/i.test(x);
+}
+
 /**
- * Short and full shas of the same commit match on their common prefix. A
- * minimum length keeps an empty or one-character value from matching
- * everything.
+ * Short and full shas of the same commit match on their common prefix. Only
+ * hexadecimal commits match: an unread value such as `unknown` proves nothing,
+ * even when both sides carry the same text.
  */
 function commitsMatch(a: string, b: string): boolean {
   const x = a.trim().toLowerCase();
   const y = b.trim().toLowerCase();
-  if (x.length < 7 || y.length < 7) return false;
+  if (!isCommitSha(x) || !isCommitSha(y)) return false;
   return x.startsWith(y) || y.startsWith(x);
 }
 
@@ -437,6 +443,12 @@ export function assessRollbackReached(
   if (!before) {
     return { reached: false, reason: "the relay rollback entry records no commit before, so it cannot be shown that the rollback moved the repo" };
   }
+  if (!isCommitSha(before)) {
+    return {
+      reached: false,
+      reason: `the relay rollback entry records "${before}" as the commit before, which is not a commit sha, so it cannot be shown that the rollback moved the repo`,
+    };
+  }
   if (commitsMatch(target, before)) {
     return {
       reached: false,
@@ -457,6 +469,18 @@ function assessEntryOutcome(entry: RelayDeployRecord, head: string): EntryVerdic
 
   const target = entry.commitAfter?.trim() ?? "";
   if (!target) return { reached: false, reason: "the relay entry records no target commit" };
+  if (!isCommitSha(head)) {
+    return {
+      reached: false,
+      reason: `the repo HEAD "${head}" is not a commit sha, so it cannot be shown that the target was reached`,
+    };
+  }
+  if (!isCommitSha(target)) {
+    return {
+      reached: false,
+      reason: `the target commit "${target}" recorded by the relay entry is not a commit sha, so it cannot be shown that the target was reached`,
+    };
+  }
   if (!commitsMatch(head, target)) {
     return {
       reached: false,

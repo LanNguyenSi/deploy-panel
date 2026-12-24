@@ -312,7 +312,7 @@ describe("recoverBrokenDeploy: the best-effort build cache prune step never deci
 // later panel row for the app, and exactly one matching relay success entry
 // whose commitAfter is the repo HEAD. These tests pin that wiring.
 describe("recoverBrokenDeploy: a healthy probe needs proof the target was reached", () => {
-  const OLD_HEAD = "0ld1234";
+  const OLD_HEAD = "0123456";
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -476,7 +476,7 @@ describe("recoverBrokenDeploy: a healthy probe needs proof the target was reache
   it("incident shape: connection lost, the rollback never ran, no relay entry since the start -> interrupted, app healthy, lastDeployAt unchanged", async () => {
     mockRelayWithHealth(
       { status: "ok", version: "0.5.0" },
-      { commit: "0ld1234", recentDeploys: [rollbackEntry({ createdAt: new Date(DEPLOY_START.getTime() - 3_600_000).toISOString() })] },
+      { commit: "0123456", recentDeploys: [rollbackEntry({ createdAt: new Date(DEPLOY_START.getTime() - 3_600_000).toISOString() })] },
     );
 
     await recoverRollback();
@@ -515,7 +515,7 @@ describe("recoverBrokenDeploy: a healthy probe needs proof the target was reache
   });
 
   it("a rollback entry whose commitAfter is not the repo HEAD -> interrupted", async () => {
-    mockRelayWithHealth({ status: "ok" }, { commit: "0ld1234", recentDeploys: [rollbackEntry()] });
+    mockRelayWithHealth({ status: "ok" }, { commit: "0123456", recentDeploys: [rollbackEntry()] });
 
     await recoverRollback();
 
@@ -680,7 +680,7 @@ describe("recoverBrokenDeploy: a healthy probe needs proof the target was reache
     await recoverRollback(undefined);
     expect(lastCall(mDeployUpdate).data.status).toBe("interrupted");
 
-    mockRelayWithHealth({ status: "ok", version: "0.6.0" }, { commit: "0ld1234", recentDeploys: [rollbackEntry({ ...MOVED, deployId: "d1" })] });
+    mockRelayWithHealth({ status: "ok", version: "0.6.0" }, { commit: "0123456", recentDeploys: [rollbackEntry({ ...MOVED, deployId: "d1" })] });
     await recoverRollback(undefined);
     expect(lastCall(mDeployUpdate).data.status).toBe("interrupted");
   });
