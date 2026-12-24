@@ -17,17 +17,17 @@ const configSchema = z.object({
   FRONTEND_URL: z.string().default("http://localhost:3000"),
   NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
   PANEL_TOKEN: z.string().min(1).optional(),
-  // Comma-separated GitHub logins allowed through both GitHub paths: the
-  // identity-broker endpoint and the native OAuth callback (routes/auth.ts).
+  // Comma-separated GitHub logins allowed through the GitHub sign-in: the
+  // native OAuth callback (routes/auth.ts).
   // Empty/unset = any verified GitHub user (back-compat) in development and
   // test only; production refuses to start with an empty allowlist (see the
   // guard below the parse). Stop-gap until per-user data isolation lands;
   // with real isolation the allowlist becomes optional product policy rather
   // than a security guardrail.
   ALLOWED_GITHUB_LOGINS: z.string().default(""),
-  // Native GitHub OAuth App for the standalone login flow (distinct
-  // from the identity-broker path, which forwards a token from
-  // project-pilot). Both empty = OAuth unavailable; /api/auth/github/*
+  // Native GitHub OAuth App for the GitHub sign-in (routes/auth.ts): the
+  // callback exchanges its code with these credentials for the user's
+  // token. Both empty = OAuth unavailable; /api/auth/github/*
   // routes return 503 in that case so the frontend can hide the button.
   GITHUB_CLIENT_ID: z.string().default(""),
   GITHUB_CLIENT_SECRET: z.string().default(""),
@@ -82,11 +82,11 @@ export const allowedGitHubLogins: string[] = [
 ];
 
 // Fail closed in production: an empty allowlist (unset, empty, or only
-// spaces and commas) would let any verified GitHub account register through
-// the always-mounted identity-broker endpoint or the OAuth callback, so a
-// production backend refuses to start without at least one login. A
-// PANEL_TOKEN-only panel is not exempt: the broker endpoint is always
-// mounted, so it must still name one login the operator controls.
+// spaces and commas) would let any verified GitHub account sign in through
+// the OAuth callback, so a production backend refuses to start without at
+// least one login. A PANEL_TOKEN-only panel is not exempt: the guard does
+// not look at whether OAuth is configured, so such a panel must still name
+// one login the operator controls.
 if (config.NODE_ENV === "production" && allowedGitHubLogins.length === 0) {
   console.error(
     "Invalid config: ALLOWED_GITHUB_LOGINS must list at least one GitHub login when NODE_ENV=production " +

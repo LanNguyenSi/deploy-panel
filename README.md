@@ -14,7 +14,7 @@ deploy-panel is a Next.js + Hono app that drives a fleet of VPS servers running 
 - `/api/v1` REST API for CI/CD (deploy, rollback), authenticated with a `PANEL_TOKEN` or a `dp_` API key.
 - Deploy and rollback history recorded in PostgreSQL via Prisma, per server, plus a panel-wide audit log (deploys, rollbacks, schedules, server creation and deletion, VPS probes, relay installs, relay self-updates and SSH relay image updates, app env, secret, required-env and live-URL changes, GitHub OAuth logins, API key issuance and revocation).
 - Per-app secrets stored encrypted in the panel's own database (not in an untracked `.env` on the VPS), gated by a required-env check that hard-fails a deploy if a declared key is still unset.
-- GitHub OAuth login, plus a public identity-broker endpoint for provisioning users from an upstream such as [project-pilot](https://github.com/LanNguyenSi/project-pilot) (see the security model in [docs/configuration.md](docs/configuration.md#security-model)).
+- GitHub OAuth login for non-admin users, gated by `ALLOWED_GITHUB_LOGINS` (see the security model in [docs/configuration.md](docs/configuration.md#security-model)).
 - MCP server so an AI agent can drive deploys directly; see [mcp/README.md](mcp/README.md).
 - `scripts/smoke-check.sh` to verify auth, DB-backed queries, and fleet reachability against a live instance.
 
@@ -77,7 +77,7 @@ curl -X POST https://panel.example.com/api/v1/deploy \
 |------|------|
 | Understand the layers (frontend, backend, relay proxy, data model) | [docs/architecture.md](docs/architecture.md) |
 | Configure env vars, ports, sessions, CORS, Docker deployment | [docs/configuration.md](docs/configuration.md) |
-| Enable GitHub OAuth or the identity-broker registration flow | [docs/configuration.md#authentication](docs/configuration.md#authentication) |
+| Enable GitHub OAuth | [docs/configuration.md#authentication](docs/configuration.md#authentication) |
 | Back up and restore the panel's database, restore drill | [docs/configuration.md#backup-and-restore](docs/configuration.md#backup-and-restore) |
 | Call the REST API (panel UI endpoints + `/api/v1` for CI/CD) | [docs/api.md](docs/api.md) |
 | Drive deploys from an AI agent (MCP server) | [mcp/README.md](mcp/README.md) |

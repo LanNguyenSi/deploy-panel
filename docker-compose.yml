@@ -66,9 +66,9 @@ services:
       # empty default would break startup without a token. Pass it through
       # an override file (see docker-compose.ci.yml) or use
       # docker-compose.prod.yml.
-      # Gates both GitHub paths, the identity-broker register endpoint and
-      # the native OAuth callback. Required when NODE_ENV=production (the
-      # default here): the backend refuses to start with an empty list.
+      # Gates the GitHub sign-in (native OAuth callback). Required when
+      # NODE_ENV=production (the default here): the backend refuses to start
+      # with an empty list, also without GitHub OAuth configured.
       # Empty = any verified GitHub user only in development and test.
       ALLOWED_GITHUB_LOGINS: ${ALLOWED_GITHUB_LOGINS:-}
       # Server ids (comma-separated) whose stored private relayUrl a non-admin

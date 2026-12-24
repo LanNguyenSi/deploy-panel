@@ -12,7 +12,6 @@ flowchart TD
     B["Browser"]
     CI["GitHub Action or CI job"]
     M["MCP server (mcp/)"]
-    IB["Identity broker (optional)"]
   end
   subgraph proc["backend process"]
     H["Hono backend :3001<br/>/api and /api/v1"]
@@ -32,7 +31,6 @@ flowchart TD
   B -->|page load| F
   CI -->|"/api/v1, Bearer token"| H
   M -->|"/api/v1, Bearer dp_ key"| H
-  IB -->|"/api/auth, GitHub token"| H
   H -->|Prisma| D
   S -->|Prisma| D
   H -->|"HTTP, Bearer relayToken"| R
@@ -88,9 +86,9 @@ This is a manual step, not part of the relay flow; the CI job `relay-config` (`s
 - **Deploy**: deployment history with commit SHAs (before / after), status (`running`, `success`, `failed`, `rolled_back`, `interrupted`), duration, logs, trigger source, and `kind` (`deploy`, the column default for every row not written as `rollback` or `refused`; `rollback`, written by both rollback routes; `refused`, a scheduled deploy the scheduler refused before dispatch). The field is returned by the UI routes `GET /api/deploys` and `GET /api/deploys/:id`, not by the `/api/v1` deploy responses; see [Deploy kind](api.md#deploy-kind). Every writer creates a row as `running`; `pending` is only the column default and is never written. A `failed` row gets a derived `outcome` in the API (`rolled_back_healthy` when the relay's `rollback: health check` step succeeded, else `outage`), see [Deploy outcome](api.md#deploy-outcome).
 - **Audit**: append-only audit trail of user-initiated actions (deploy, rollback, server changes, etc.), unless the operator opts in to pruning (see [configuration](configuration.md#backup-and-restore)).
 - **ScheduledDeploy**: a one-time deploy queued for a future `scheduledFor` time (`pending`, then `triggered` or `cancelled`); the backend checks for due entries every 60 seconds.
-- **User**: a GitHub identity, created by the native OAuth login or the identity broker. A user acts as a non-admin actor.
+- **User**: a GitHub identity, created by the GitHub OAuth login. A user acts as a non-admin actor.
 - **Session**: hashed GitHub login sessions.
-- **ApiKey**: hashed `dp_` keys. A key bound to a user acts as that user (the identity broker issues these); a key without a user binding acts as admin.
+- **ApiKey**: hashed `dp_` keys. A key bound to a user acts as that user (no route issues such keys any more); a key without a user binding acts as admin.
 - **AppSecret**: per-app secrets encrypted with `APP_SECRETS_KEY`.
 - **EnvVarChange**: history of env keys edited through the panel (no values).
 
