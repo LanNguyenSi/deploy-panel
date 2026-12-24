@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Removed
+
+- The sign-in route for project-pilot, `POST /api/auth/register-from-project-pilot`, which exchanged a GitHub access token from the request body for a `dp_` API key bound to the user, is removed together with its own failure budget; a request to that path is now answered like any unknown path under `/api/auth`. The only way from a GitHub identity to a session is the GitHub OAuth login. `ALLOWED_GITHUB_LOGINS` keeps its meaning for that login and is still required with `NODE_ENV=production`. **API keys the route issued earlier stay valid until they are revoked**; they do not expire. They are listed under the name `project-pilot` (the list does not show which ones are already revoked): remove each with `DELETE /api/api-keys/:id`, authenticated with the `PANEL_TOKEN` or an admin login. An API key, admin keys included, gets 403 there. No database migration. Test: `backend/tests/panel-session.test.ts`.
+
 ### Fixed
 
 - An unread commit no longer proves a deploy or a rollback reached its target. A relay HEAD and a history entry that both say `unknown`, or any other equal non-hexadecimal text, are no longer a match, and a rollback whose `commitBefore` is unread text does not count as having moved the repo; both verdicts are now "not reached" with a reason. Hexadecimal commits keep matching as before: short against full, upper against lower case, with surrounding white space, from 7 characters on, with no upper limit. Tests: `backend/tests/deploy-target-id.test.ts`, `backend/tests/startup-recovery.test.ts`.

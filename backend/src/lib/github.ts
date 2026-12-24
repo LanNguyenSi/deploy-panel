@@ -1,9 +1,9 @@
 /**
- * Minimal GitHub API helper for the identity-broker registration path.
+ * Minimal GitHub API helper for the GitHub OAuth sign-in: builds the
+ * authorization URL, exchanges the callback's code for an access token and
+ * reads the user that token belongs to.
  *
- * Mirrors the same shape already in agent-tasks and project-forge — the
- * three modules re-verify the broker-supplied access-token independently
- * against GitHub so a compromised broker cannot impersonate users.
+ * The token comes from this app's own code exchange, never from a caller.
  */
 
 export interface GitHubUser {
@@ -43,9 +43,7 @@ export interface OAuthConfig {
 }
 
 // Scopes for the native login flow. Intentionally narrow — deploy-panel
-// doesn't need repo-wide access here; just identity. Contrast the broker
-// path (project-pilot) which requests `repo` because it provisions
-// downstream modules that may need it.
+// doesn't need repo-wide access here; just identity.
 const OAUTH_SCOPES = "read:user read:org";
 
 export function buildAuthorizationUrl(cfg: OAuthConfig, state: string): string {

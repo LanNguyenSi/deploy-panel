@@ -8,10 +8,10 @@
  *
  * Access rules:
  *   - Admin actors (panel token, session, legacy admin ApiKey) see every row.
- *   - Non-admin actors (broker-issued ApiKey with userId) only see Servers
+ *   - Non-admin actors (GitHub session, ApiKey with userId) only see Servers
  *     whose `userId` equals theirs. Admin-shared Servers (userId = null)
- *     are NOT visible to non-admin actors, because the broker path is
- *     meant to provision per-user resources, not grant access to existing
+ *     are NOT visible to non-admin actors, because a signed-in user gets
+ *     per-user resources of their own and no access to the existing
  *     panel-managed fleet.
  */
 import type { Context } from "hono";

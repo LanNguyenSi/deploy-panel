@@ -108,22 +108,6 @@ describe("POST /api/auth/login (validatedJson 400 body)", () => {
   });
 });
 
-describe("POST /api/auth/register-from-project-pilot (validatedJson 400 body)", () => {
-  it("missing githubAccessToken: exact encoded body", async () => {
-    const res = await app().request(
-      "/api/auth/register-from-project-pilot",
-      jsonReq({ githubLogin: "octocat" }),
-    );
-    await expectBaseFailure(res, [
-      {
-        code: "invalid_type",
-        path: ["githubAccessToken"],
-        message: "Invalid input: expected string, received undefined",
-      },
-    ]);
-  });
-});
-
 describe("POST /api/servers (validatedJson 400 body)", () => {
   it("empty body: one issue per missing required field, order preserved", async () => {
     const res = await app().request("/api/servers", jsonReq({}));

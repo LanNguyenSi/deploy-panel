@@ -98,10 +98,10 @@ services:
       # Optional: relay app name the panel is registered under (default
       # deploy-panel); the stuck-deploy sweep matches it by app name only.
       PANEL_SELF_APP_NAME: ${PANEL_SELF_APP_NAME:-}
-      # Gates both GitHub paths: the identity-broker register endpoint and
-      # the native OAuth callback. Fail closed here (no `:-` fallback): an
-      # empty value means "any verified GitHub user", which must never be
-      # the prod default. The backend default stays empty for dev.
+      # Gates the GitHub sign-in (native OAuth callback). Fail closed here
+      # (no `:-` fallback): an empty value means "any verified GitHub user",
+      # which must never be the prod default. The backend default stays
+      # empty for dev.
       ALLOWED_GITHUB_LOGINS: ${ALLOWED_GITHUB_LOGINS:?ALLOWED_GITHUB_LOGINS must be set}
       # Server ids (comma-separated) whose stored private relayUrl a non-admin
       # owner may use, e.g. a relay on this host's Docker network. Empty = none.

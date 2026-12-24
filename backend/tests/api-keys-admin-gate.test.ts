@@ -21,6 +21,7 @@ vi.mock("../src/lib/prisma.js", () => ({
       update: vi.fn().mockResolvedValue({}),
     },
     session: { findUnique: vi.fn() },
+    server: { findMany: vi.fn().mockResolvedValue([]) },
     auditLog: { create: vi.fn().mockResolvedValue({}) },
   },
 }));
@@ -58,6 +59,7 @@ const mApiKey = prisma.apiKey as unknown as {
   delete: ReturnType<typeof vi.fn>;
 };
 const mSession = prisma.session as unknown as { findUnique: ReturnType<typeof vi.fn> };
+const mServer = prisma.server as unknown as { findMany: ReturnType<typeof vi.fn> };
 
 const app = createApp("http://localhost:3000");
 
@@ -145,6 +147,18 @@ describe("the raw PANEL_TOKEN as panel_session cookie is refused on every api-ke
     expect(mApiKey.create).not.toHaveBeenCalled();
     expect(mApiKey.delete).not.toHaveBeenCalled();
     expect(audit).not.toHaveBeenCalled();
+  });
+});
+
+describe("a user-bound key is not an admin", () => {
+  // The api-keys routes refuse every API key by its type, so they cannot tell
+  // whether a key counts as admin. An owner-scoped list can.
+  it("lists only its own user's servers and stays refused on the api-keys routes", async () => {
+    const res = await app.request("/api/servers", { headers: userApiKey });
+    expect(res.status).toBe(200);
+    expect(mServer.findMany).toHaveBeenCalledTimes(1);
+    expect(mServer.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { userId: "user-9" } }));
+    expect((await list(userApiKey)).status).toBe(403);
   });
 });
 

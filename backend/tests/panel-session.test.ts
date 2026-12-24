@@ -8,7 +8,8 @@
  * the flow through the app: login, use of the cookie, logout, expiry, the
  * refusal of the raw PANEL_TOKEN as a cookie and of a session token as a
  * Bearer. The failure-budget rules for failed presentations are pinned in
- * auth-presentation-rate-limit.test.ts.
+ * auth-presentation-rate-limit.test.ts. The last block pins that the former
+ * identity-broker path is answered like an unknown path and writes nothing.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -21,10 +22,21 @@ vi.mock("../src/lib/prisma.js", () => ({
       findMany: vi.fn().mockResolvedValue([]),
       findUnique: vi.fn().mockResolvedValue(null),
       update: vi.fn().mockResolvedValue({}),
+      create: vi.fn().mockResolvedValue({}),
+      updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+      upsert: vi.fn().mockResolvedValue({}),
     },
     session: { findUnique: vi.fn().mockResolvedValue(null), deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
-    user: { upsert: vi.fn() },
+    user: { upsert: vi.fn(), create: vi.fn(), update: vi.fn() },
+    $transaction: vi.fn(),
   },
+}));
+
+// GitHub vouches for any token, so a route that takes one would get through
+// (and no request leaves the process).
+vi.mock("../src/lib/github.js", async () => ({
+  ...(await vi.importActual<typeof import("../src/lib/github.js")>("../src/lib/github.js")),
+  fetchGitHubUser: vi.fn().mockResolvedValue({ id: 1, login: "octocat", email: null, avatar_url: "" }),
 }));
 
 vi.mock("../src/config/index.js", () => ({
@@ -41,6 +53,8 @@ vi.mock("../src/config/index.js", () => ({
 }));
 
 import { config } from "../src/config/index.js";
+import { prisma } from "../src/lib/prisma.js";
+import { fetchGitHubUser } from "../src/lib/github.js";
 import { createApp } from "../src/app.js";
 import {
   LOGIN_RATE_MAX,
@@ -424,5 +438,40 @@ describe("admin session flow through the app", () => {
       expect(res.status).toBe(401);
       expect(_panelSessionCount()).toBe(0);
     });
+  });
+});
+
+describe("the former broker path is answered like an unknown path and writes nothing", () => {
+  const post = async (path: string, body: string | undefined) => {
+    const res = await createApp("http://localhost:3000").request(path, {
+      method: "POST",
+      headers: body === undefined ? {} : { "Content-Type": "application/json" },
+      body,
+    });
+    return { status: res.status, headers: [...res.headers], body: await res.text() };
+  };
+
+  beforeEach(() => vi.clearAllMocks());
+
+  it.each([
+    ["with a GitHub token in the body", JSON.stringify({ githubAccessToken: "gho_x" })],
+    ["without a body", undefined],
+  ])("answers the former broker path like any unknown path, %s", async (_name, body) => {
+    const unknown = await post("/api/auth/no-such-route", body);
+    const former = await post("/api/auth/register-from-project-pilot", body);
+    expect(former).toEqual(unknown);
+    expect(fetchGitHubUser).not.toHaveBeenCalled();
+    for (const write of [
+      prisma.apiKey.create,
+      prisma.apiKey.update,
+      prisma.apiKey.updateMany,
+      prisma.apiKey.upsert,
+      prisma.user.create,
+      prisma.user.update,
+      prisma.user.upsert,
+      prisma.$transaction,
+    ]) {
+      expect(write).not.toHaveBeenCalled();
+    }
   });
 });

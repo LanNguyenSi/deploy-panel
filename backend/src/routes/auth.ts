@@ -1,7 +1,6 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { validatedJson } from "../lib/validator.js";
-import { randomBytes } from "node:crypto";
 import {
   config,
   hasGitHubOAuthConfigured,
@@ -10,7 +9,6 @@ import { prisma } from "../lib/prisma.js";
 import {
   CLEAR_PANEL_SESSION_COOKIE,
   clearUserSessionCookie,
-  hashApiKey,
   presentedUserSession,
 } from "../middleware/auth.js";
 import { parsePanelSessionCookie, safeCompare } from "../lib/panel-token.js";
@@ -26,10 +24,9 @@ import {
   fetchGitHubUser,
   generateOAuthState,
   GitHubAuthError,
-  GitHubUnreachableError,
   type OAuthConfig,
 } from "../lib/github.js";
-import { isAllowedGitHubLogin, normalizeGitHubLogin } from "../lib/github-login.js";
+import { isAllowedGitHubLogin } from "../lib/github-login.js";
 import { trimTrailingSlashes } from "../lib/origin.js";
 import {
   buildUserSessionCookie,
@@ -40,9 +37,7 @@ import {
 import {
   checkLoginBlocked,
   loginClientKey,
-  registerClientKey,
   recordLoginFailure,
-  refundLoginFailure,
 } from "../lib/login-rate-limit.js";
 import { audit } from "../lib/audit.js";
 
@@ -118,7 +113,9 @@ authRouter.get("/github/config", (c) => {
 
 // ── Native GitHub OAuth login ────────────────────────────────────────────────
 //
-// Standalone login path for users who aren't brokered through project-pilot.
+// The only way from a GitHub identity to a session: the callback exchanges the
+// code with this app's own client secret. No route takes a GitHub token from
+// the caller.
 // GET /api/auth/github/start   → state cookie + 302 to github.com authorize
 // GET /api/auth/github/callback → exchange code, verify user, create session,
 //                                 set user_session cookie, redirect to /
@@ -194,13 +191,13 @@ authRouter.get("/github/callback", async (c) => {
     return c.redirect(`${trimTrailingSlashes(config.FRONTEND_URL)}/login?error=${reason}`);
   }
 
-  // Apply the same allowlist guard as the broker path. Without this, any
-  // GitHub user could reach deploy-panel's OAuth flow and provision an
-  // account; per-user isolation contains them to an empty view but the
-  // allowlist still applies as product policy. GitHub logins are
-  // case-insensitive, so the guard compares the login and the entries
-  // normalised (isAllowedGitHubLogin, lib/github-login.ts): an entry
-  // "alice" admits the GitHub login "Alice".
+  // Apply the allowlist guard. Without this, any GitHub user could reach
+  // deploy-panel's OAuth flow and provision an account; per-user isolation
+  // contains them to an empty view but the allowlist still applies as
+  // product policy. GitHub logins are case-insensitive, so the guard
+  // compares the login and the entries normalised (isAllowedGitHubLogin,
+  // lib/github-login.ts): an entry "alice" admits the GitHub login
+  // "Alice".
   if (!isAllowedGitHubLogin(githubUser.login)) {
     return c.redirect(`${trimTrailingSlashes(config.FRONTEND_URL)}/login?error=forbidden_github_login`);
   }
@@ -239,188 +236,6 @@ authRouter.get("/github/callback", async (c) => {
   // without one; an empty FRONTEND_URL keeps today's empty-Location redirect.
   return c.redirect(trimTrailingSlashes(config.FRONTEND_URL));
 });
-
-// ── Identity-broker registration (e.g. project-pilot) ────────────────────────
-//
-// Shared contract with agent-tasks + project-forge:
-//   POST /api/auth/register-from-project-pilot
-//   Body:     { githubAccessToken, githubLogin? }
-//   Response: { apiToken, userId, githubLogin }
-//   Errors:   401 bad/mismatched token | 403 login not allowed | 429 too many
-//             failed verifications (Retry-After) | 503 GitHub unreachable |
-//             400 malformed
-//
-// Failed verifications (GitHub rejects the token, claimed login mismatch,
-// allowlist refusal) count against a registration budget of their own (same
-// limit and window as /login, separate key namespace); a blocked client is
-// answered 429 before any GitHub call. 400, 503 and 500 are not counted.
-// Because the GitHub call is awaited, a failure is recorded provisionally
-// before it (parallel requests cannot all pass the check first) and refunded
-// when the outcome is 503, 500 or success.
-//
-// The broker (project-pilot) obtains a user's GitHub OAuth access-token and
-// calls this endpoint on their behalf. deploy-panel does NOT trust the
-// broker's word — every call re-verifies the token against api.github.com/user.
-//
-// Idempotent per (user, name="project-pilot"): repeat calls revoke the prior
-// broker-issued key and mint a fresh one. The broker caches the returned
-// `apiToken` and re-registers only on 401; stale keys are revoked (not left
-// dangling) so a compromised cache doesn't outlive the last broker round-trip.
-
-const registerFromProjectPilotSchema = z.object({
-  githubAccessToken: z.string().min(1),
-  // GitHub login charset: ASCII letters, digits and hyphens, at most 39
-  // characters; anything else is a malformed claim, not a casing variant.
-  githubLogin: z
-    .string()
-    .regex(/^[A-Za-z0-9-]{1,39}$/)
-    .optional(),
-});
-
-function generateApiKey(): string {
-  return `dp_${randomBytes(24).toString("base64url")}`;
-}
-
-authRouter.post(
-  "/register-from-project-pilot",
-  validatedJson(registerFromProjectPilotSchema),
-  async (c) => {
-    const body = c.req.valid("json");
-
-    const registerKey = registerClientKey(c);
-    const limit = checkLoginBlocked(registerKey);
-    if (limit.blocked) {
-      c.header("Retry-After", String(limit.retryAfterSec));
-      return c.json(
-        { error: "rate_limited", message: "too many failed registrations; retry later" },
-        429,
-      );
-    }
-
-    // Provisional failure, taken back below unless the client caused one.
-    recordLoginFailure(registerKey);
-
-    let githubUser;
-    try {
-      githubUser = await fetchGitHubUser(body.githubAccessToken);
-    } catch (err) {
-      if (err instanceof GitHubAuthError) {
-        return c.json(
-          { error: "unauthorized", message: "GitHub access-token verification failed" },
-          401,
-        );
-      }
-      if (err instanceof GitHubUnreachableError) {
-        refundLoginFailure(registerKey);
-        return c.json(
-          {
-            error: "upstream_unavailable",
-            message: "Could not reach GitHub to verify access-token; retry shortly",
-          },
-          503,
-        );
-      }
-      refundLoginFailure(registerKey);
-      return c.json({ error: "internal" }, 500);
-    }
-
-    // A 2xx answer without a usable login is a server-side fault, not a
-    // failed verification by the client.
-    if (typeof githubUser?.login !== "string" || githubUser.login === "") {
-      refundLoginFailure(registerKey);
-      return c.json({ error: "internal" }, 500);
-    }
-
-    if (
-      body.githubLogin &&
-      normalizeGitHubLogin(body.githubLogin) !== normalizeGitHubLogin(githubUser.login)
-    ) {
-      return c.json(
-        {
-          error: "unauthorized",
-          message: "Claimed githubLogin does not match verified GitHub identity",
-        },
-        401,
-      );
-    }
-
-    // Stop-gap allowlist: until per-user data isolation ships, gate
-    // registration by a configured set of GitHub logins so opening the
-    // broker flow to a fresh GitHub account doesn't grant full panel
-    // access. Empty list = back-compat accept-all.
-    if (!isAllowedGitHubLogin(githubUser.login)) {
-      return c.json(
-        {
-          error: "forbidden_github_login",
-          message: "This GitHub login is not permitted on this deploy-panel instance",
-        },
-        403,
-      );
-    }
-
-    // Verified and allowed: not a failure, give the provisional one back.
-    refundLoginFailure(registerKey);
-
-    const githubId = String(githubUser.id);
-    const user = await prisma.user.upsert({
-      where: { githubId },
-      create: {
-        githubId,
-        githubLogin: githubUser.login,
-        email: githubUser.email?.toLowerCase() ?? null,
-        avatarUrl: githubUser.avatar_url,
-      },
-      update: {
-        githubLogin: githubUser.login,
-        email: githubUser.email?.toLowerCase() ?? undefined,
-        avatarUrl: githubUser.avatar_url,
-      },
-    });
-
-    // Rotate: revoke any prior unrevoked project-pilot keys for this user,
-    // then mint a fresh one. Keeps one active broker-key per user at a time.
-    //
-    // Advisory lock keyed on the user id serialises concurrent register
-    // calls for the same user. Without it, two racers can both observe
-    // zero unrevoked keys before either writes — both commits succeed,
-    // leaving two active keys. The lock is transaction-scoped, so
-    // pg_advisory_xact_lock releases automatically when the transaction
-    // commits or rolls back.
-    const rawKey = generateApiKey();
-    const keyHash = hashApiKey(rawKey);
-    const keyPrefix = rawKey.slice(0, 8);
-
-    await prisma.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`register:${user.id}`}))`;
-      await tx.apiKey.updateMany({
-        where: { userId: user.id, name: "project-pilot", revokedAt: null },
-        data: { revokedAt: new Date() },
-      });
-      await tx.apiKey.create({
-        data: {
-          name: "project-pilot",
-          keyHash,
-          keyPrefix,
-          userId: user.id,
-        },
-      });
-    });
-
-    void audit(
-      "api_key.create",
-      `project-pilot/${githubUser.login}`,
-      `prefix: ${keyPrefix} source: project-pilot`,
-      `broker:project-pilot/${githubUser.login}`,
-      user.id,
-    );
-
-    return c.json({
-      apiToken: rawKey,
-      userId: user.id,
-      githubLogin: githubUser.login,
-    });
-  },
-);
 
 // GET /api/auth/check: check if authenticated. Shares the failure budget of
 // /login: a blocked client key gets 429 before any comparison, and every
