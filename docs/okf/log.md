@@ -2,6 +2,8 @@
 
 <!-- Add new entries at the top, newest first. -->
 
+- 2026-12-24T13:37:26Z, The sign-in route for project-pilot (`POST /api/auth/register-from-project-pilot`) is gone, with the two limiter helpers only it used; keys it issued stay valid until they are revoked, and a key bound to a user stays non-admin. Checked against three docs: claims hold. `auth-and-ownership-model.md` no longer describes the route and keeps its reference to the actor context; `app-secrets-config-footgun.md` is unaffected (`ALLOWED_GITHUB_LOGINS` and its production guard are unchanged, `backend/src/config/index.ts` changed in comments only); `vps-onboarding-relay-provisioning.md` is unaffected (one comment changed in `backend/src/services/probe-guard.ts`, the cited ranges did not move). Re-stamped: auth-and-ownership-model.md, app-secrets-config-footgun.md, vps-onboarding-relay-provisioning.md.
+
 - 2026-12-24T09:52:08Z, Hexadecimal commits as the only match, the reasons for a value that is no commit, and the first sync of the server page checked against both docs: claims hold, line references follow. Re-stamped: deploy-outcome-trust-chain.md, realtime-update-strategy.md.
 
 - 2026-12-24T07:54:16Z, preflight reports a refusal of the connect guard as a failing `required-env` check (`required-env-gate.ts`, `docs/api.md`, `docs/configuration.md`, a comment in `apps.ts` without a line shift): read against the change, no statement or citation of these docs changes. Re-stamped: app-secrets-config-footgun.md, auth-and-ownership-model.md, deploy-outcome-trust-chain.md.
