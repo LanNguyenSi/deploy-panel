@@ -32,6 +32,7 @@ import {
   buildClearUserSessionCookie,
   readUserSessionCookie,
 } from "../src/lib/session.js";
+import { cookieValues } from "../src/lib/session-cookie-names.js";
 
 const mSession = prisma.session as unknown as {
   create: ReturnType<typeof vi.fn>;
@@ -129,6 +130,81 @@ describe("readUserSessionCookie", () => {
 
   it("returns null when the header is null", () => {
     expect(readUserSessionCookie(null, false)).toBeNull();
+  });
+});
+
+// ── cookieValues: the reader of the Cookie header ─────────────────────────────
+
+// Which character, how many of them, where in a pair and in which pair: too many
+// combinations to drive through the routes one by one, so they are a table here.
+describe("cookieValues", () => {
+  const NAME = "__Host-user_session";
+
+  const runsOf = (characters: [string, string][]): [string, string][] =>
+    characters.flatMap(([label, character]) =>
+      [1, 2, 3].map((length): [string, string] => [`${length} x ${label}`, character.repeat(length)]),
+    );
+  const SPACE_AND_TAB_RUNS: [string, string][] = [
+    ...runsOf([
+      ["space", " "],
+      ["tab", "\t"],
+    ]),
+    ["a mixed run of spaces and tabs", " \t \t"],
+  ];
+  const OTHER_RUNS = runsOf([
+    ["no-break space", "\u00a0"],
+    ["vertical tab", "\u000b"],
+    ["form feed", "\u000c"],
+  ]);
+
+  // Each place: the pair with the run in it, the values it gives when the run is
+  // spaces and tabs, and the values it gives when it is any other character.
+  type Values = (run: string) => string[];
+  const PLACES: [string, (run: string) => string, Values, Values][] = [
+    ["before the name", (run) => `${run}${NAME}=v1`, () => ["v1"], () => []],
+    ["after the value", (run) => `${NAME}=v1${run}`, () => ["v1"], (run) => [`v1${run}`]],
+    ["on both sides", (run) => `${run}${NAME}=v1${run}`, () => ["v1"], () => []],
+    ["between the name and =", (run) => `${NAME}${run}=v1`, () => [], () => []],
+    ["between = and the value", (run) => `${NAME}=${run}v1`, (run) => [`${run}v1`], (run) => [`${run}v1`]],
+  ];
+
+  // Separated by a bare ";", so that a row holds no white space but its run.
+  const POSITIONS: [string, (pair: string) => string][] = [
+    ["the only pair", (pair) => pair],
+    ["the first pair", (pair) => `${pair};theme=dark`],
+    ["a middle pair", (pair) => `theme=dark;${pair};lang=en`],
+    ["the last pair", (pair) => `theme=dark;${pair}`],
+  ];
+
+  type Row = [label: string, header: string | null | undefined, values: string[]];
+  const GRID = POSITIONS.flatMap(([position, header]): Row[] => [
+    [`no run, ${position}`, header(`${NAME}=v1`), ["v1"]],
+    ...PLACES.flatMap(([place, pair, ofSpaceAndTab, ofOther]): Row[] => {
+      const rows = (runs: [string, string][], values: Values): Row[] =>
+        runs.map(([label, run]) => [`${label} ${place}, ${position}`, header(pair(run)), values(run)]);
+      return [...rows(SPACE_AND_TAB_RUNS, ofSpaceAndTab), ...rows(OTHER_RUNS, ofOther)];
+    }),
+  ]);
+
+  const OTHER_HEADERS: Row[] = [
+    ["an empty header", "", []],
+    ["no header (undefined)", undefined, []],
+    ["no header (null)", null, []],
+    ["a pair without =", `theme=dark;${NAME}`, []],
+    ["a pair that starts with =", `=${NAME}=v1`, []],
+    ["the name inside another pair's value", `theme=${NAME}=v1`, []],
+    ["a longer name that ends in the name", `x${NAME}=v1`, []],
+    ["the name in lower case", `${NAME.toLowerCase()}=v1`, []],
+    ["the name in upper case", `${NAME.toUpperCase()}=v1`, []],
+    ["two pairs with the name, in header order", `${NAME}=v1; theme=dark; ${NAME}=v2`, ["v1", "v2"]],
+    ["a pair behind a comma", `theme=dark,${NAME}=v1`, []],
+    ["a pair behind a comma and a space", `theme=dark, ${NAME}=v1`, []],
+    ["an empty value", `${NAME}=`, [""]],
+    ["a value that contains =", `${NAME}=a=b`, ["a=b"]],
+  ];
+
+  it.each<Row>([...GRID, ...OTHER_HEADERS])("%s", (_label, header, values) => {
+    expect(cookieValues(header, NAME)).toEqual(values);
   });
 });
 

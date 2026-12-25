@@ -582,6 +582,10 @@ describe("session cookie names in production", () => {
     ["a tab before the admin name", SERVERS, "theme=dark;\t__Host-panel_session=LIVE", 200, 0, []],
     ["a space after the user value", SERVERS, "__Host-user_session=live ; theme=dark", 200, 0, []],
     ["a tab after the user value", SERVERS, "__Host-user_session=live\t; theme=dark", 200, 0, []],
+    ["two spaces before the admin name", SERVERS, "theme=dark;  __Host-panel_session=LIVE", 200, 0, []],
+    ["two spaces after the user value", SERVERS, "__Host-user_session=live  ; theme=dark", 200, 0, []],
+    // Any other character is part of the value.
+    ["a no-break space after the user value", SERVERS, "__Host-user_session=live\u00a0; theme=dark", 401, 1, [CLEAR_HOST_USER]],
     ["an empty user cookie ahead of the real one", SERVERS, "__Host-user_session=; __Host-user_session=live", 200, 0, []],
     [
       "two admin cookies of the same name, the first one stale",
