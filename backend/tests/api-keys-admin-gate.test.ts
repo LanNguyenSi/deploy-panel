@@ -9,7 +9,7 @@
  * signed-in user could mint an admin credential, list every tenant's keys and
  * revoke any key.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../src/lib/prisma.js", () => ({
   prisma: {
@@ -150,15 +150,38 @@ describe("the raw PANEL_TOKEN as panel_session cookie is refused on every api-ke
   });
 });
 
-describe("a user-bound key is not an admin", () => {
+describe("an API key's server list follows its binding", () => {
   // The api-keys routes refuse every API key by its type, so they cannot tell
   // whether a key counts as admin. An owner-scoped list can.
-  it("lists only its own user's servers and stays refused on the api-keys routes", async () => {
-    const res = await app.request("/api/servers", { headers: userApiKey });
+  const serverRows = [
+    { id: "srv-user-9", userId: "user-9", name: "user-9-server", _count: { apps: 0 } },
+    { id: "srv-user-2", userId: "user-2", name: "user-2-server", _count: { apps: 0 } },
+  ];
+
+  beforeEach(() => {
+    // Answer like a store: keep only rows matching every `where` entry by
+    // plain equality. No admin knowledge here; the route's `where` decides.
+    mServer.findMany.mockImplementation(async ({ where = {} }: { where?: Record<string, unknown> }) =>
+      serverRows.filter((row) =>
+        Object.entries(where).every(([key, value]) => (row as Record<string, unknown>)[key] === value),
+      ),
+    );
+  });
+
+  afterEach(() => {
+    // clearAllMocks keeps implementations, so put the default back.
+    mServer.findMany.mockResolvedValue([]);
+  });
+
+  it.each([
+    ["a key without a userId", adminApiKey, ["srv-user-9", "srv-user-2"]],
+    ["a user-bound key", userApiKey, ["srv-user-9"]],
+  ] as const)("%s: GET /api/servers returns the servers it may see and stays refused on the api-keys routes", async (_label, creds, expectedIds) => {
+    const res = await app.request("/api/servers", { headers: creds });
     expect(res.status).toBe(200);
-    expect(mServer.findMany).toHaveBeenCalledTimes(1);
-    expect(mServer.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { userId: "user-9" } }));
-    expect((await list(userApiKey)).status).toBe(403);
+    const body = (await res.json()) as { servers: { id: string }[] };
+    expect(body.servers.map((server) => server.id)).toEqual([...expectedIds]);
+    expect((await list(creds)).status).toBe(403);
   });
 });
 
