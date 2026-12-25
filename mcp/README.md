@@ -84,10 +84,14 @@ says so and points at `deploy_list` for the app. Any tool error carries a
 non-empty message: a proxy's `502`/`503`/`504`, and a `404` without the
 panel's JSON error body, read `the panel answered HTTP 404 (Not Found)`.
 The parenthesis holds the status text when the body is not JSON (over
-HTTP/1.1; HTTP/2 has none) and the body's `message` when it is JSON;
-without either it reads `no detail`.
+HTTP/1.1; HTTP/2 has none) and the body's `message`, or its `error` when
+there is no `message`, when it is JSON; without either it reads `no detail`.
 A `404` with the panel's JSON error body stays a plain error, with the
-panel's message when the body has one and `HTTP 404` otherwise.
+panel's message when the body has one, the `error` value followed by
+`(HTTP 404)` when it has only an `error`, and `HTTP 404` otherwise.
+The same precedence applies to every other error body: a non-blank
+`message` wins, then a non-blank string `error` with the status, then
+`HTTP <status>`; a blank or non-string `error` is not used as text.
 
 ### `deploy_app`: compact result by default
 
@@ -198,3 +202,15 @@ holding it unmodified:
 This differs from a normal deploy/rollback's `steps`, which is a list of
 step objects. Check `steps[0]?.result?.blocked` to distinguish a preflight
 block from any other failure.
+
+### `deploy_rollback`: the connection to the panel drops
+
+When the connection to the panel drops during a rollback, a proxy's
+`502`/`503`/`504`, a `404` from in front of the panel, or a network error,
+the tool returns an error in the same style as `deploy_app`'s, but without
+promising a deploy id: `Lost the connection to the panel while rolling
+back <app> on <server> ... The rollback may or may not have started.`
+It points at `deploy_list` for the app (`deploy_list (app <app>, server
+<server>)`) and then at `deploy_status` for the id found there. Every
+other error, such as a `400` or a `404` with the panel's JSON error body,
+is returned unchanged.

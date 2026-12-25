@@ -86,13 +86,41 @@ describe("DeployPanelClient connection failures", () => {
     expect((err as Error).message).toBe("nope");
   });
 
-  it("a 404 with only an error field is the panel's own and stays a plain HTTP 404 error", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(jsonResponse({ error: "not_found" }, 404));
+  // Precedence: message wins, then a non-blank string error (with the
+  // status), then HTTP <status>. A non-string or blank error is not text.
+  it.each([
+    ["only message", { message: "server exploded" }, 500, "server exploded"],
+    ["only error", { error: "not_found" }, 404, "not_found (HTTP 404)"],
+    ["only error on a 500", { error: "relay said no" }, 500, "relay said no (HTTP 500)"],
+    ["both: message wins", { message: "panel message", error: "not_found" }, 500, "panel message"],
+    ["blank message falls through to error", { message: "", error: "only_error" }, 500, "only_error (HTTP 500)"],
+    ["non-string error", { error: { code: 500 } }, 500, "HTTP 500"],
+    ["numeric error", { error: 42 }, 500, "HTTP 500"],
+    ["blank error", { error: "  " }, 500, "HTTP 500"],
+    ["neither field", {}, 500, "HTTP 500"],
+  ])("error text with %s", async (_label, body, status, expected) => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(jsonResponse(body, status));
 
     const err = await client().listServers().catch((e: unknown) => e);
 
     expect(err).not.toBeInstanceOf(PanelConnectionError);
-    expect((err as Error).message).toBe("HTTP 404");
+    expect((err as Error).message).toBe(expected);
+  });
+
+  // The same precedence builds the detail of a connection error.
+  it.each([
+    ["only error", { error: "upstream gone" }, 502, "the panel answered HTTP 502 (upstream gone)"],
+    ["both: message wins", { message: "upstream gone", error: "other" }, 503, "the panel answered HTTP 503 (upstream gone)"],
+    ["non-string error", { error: 42 }, 503, "the panel answered HTTP 503 (no detail)"],
+    ["blank error", { error: "  " }, 504, "the panel answered HTTP 504 (no detail)"],
+    ["neither field", {}, 502, "the panel answered HTTP 502 (no detail)"],
+  ])("connection detail with %s", async (_label, body, status, expected) => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(jsonResponse(body, status));
+
+    const err = await client().listServers().catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(PanelConnectionError);
+    expect((err as Error).message).toBe(expected);
   });
 
   it.each([

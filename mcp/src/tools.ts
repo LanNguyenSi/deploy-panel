@@ -39,6 +39,18 @@ function connectionDroppedMessage(e: PanelConnectionError, deployId: string | un
   );
 }
 
+// A rollback has no deploy id to name: the request either answers or the
+// connection drops, and a drop during polling is told the same way. Point
+// at deploy_list for the app so the caller can find the row, without
+// promising a deploy id or a terminal state.
+function rollbackConnectionDroppedMessage(e: PanelConnectionError, server: string, app: string): string {
+  return (
+    `Lost the connection to the panel while rolling back ${app} on ${server}: ${e.message}. ` +
+    `The rollback may or may not have started. ` +
+    `Look for it with deploy_list (app ${app}, server ${server}) and check deploy_status for its id.`
+  );
+}
+
 const TAIL_MAX_LINES = 20;
 const TAIL_MAX_CHARS = 1500;
 const MAX_COMPACT_STEPS = 40;
@@ -363,6 +375,7 @@ export function registerTools(server: McpServer, client: DeployPanelClient) {
         const result = await client.pollDeploy(deploy.id);
         return text(result.deploy);
       } catch (e) {
+        if (e instanceof PanelConnectionError) return error(new Error(rollbackConnectionDroppedMessage(e, server, app)));
         return error(e);
       }
     },
