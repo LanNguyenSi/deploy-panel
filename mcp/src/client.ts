@@ -24,10 +24,11 @@ export interface DeployInfo {
 export type DeployOutcome = "success" | "rolled_back_healthy" | "outage";
 
 /**
- * The panel could not be reached, or a reverse proxy answered 502/503/504
- * because the panel behind it is gone. The panel replaces its own containers
- * when it deploys itself, so this is what a self-deploy looks like from here;
- * the tools turn it into a message that names the deploy.
+ * The panel could not be reached, a reverse proxy answered 502/503/504
+ * because the panel behind it is gone, or something in front of the panel
+ * answered a 404 that is not the panel's own JSON error. The panel replaces
+ * its own containers when it deploys itself, so this is what a self-deploy
+ * looks like from here; the tools turn it into a message that names the deploy.
  */
 export class PanelConnectionError extends Error {
   constructor(message: string, options?: { cause?: unknown }) {
@@ -38,6 +39,18 @@ export class PanelConnectionError extends Error {
 
 /** Statuses a proxy in front of the panel answers while the panel itself is down or restarting. */
 const PROXY_DOWN_STATUSES = new Set([502, 503, 504]);
+
+/**
+ * A 404 is the panel's own only when the parsed body is a JSON object with a
+ * non-blank string in `error` or in `message`. Any other 404 (non-JSON,
+ * non-object JSON, or an object without such a field) came from in front of
+ * the panel, so it is a connection error like 502/503/504, not a panel answer.
+ */
+function isPanel404(body: unknown): boolean {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return false;
+  const record = body as Record<string, unknown>;
+  return nonBlank(record.error) !== undefined || nonBlank(record.message) !== undefined;
+}
 
 function nonBlank(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() !== "" ? value : undefined;
@@ -77,12 +90,29 @@ export class DeployPanelClient {
     }
 
     if (!res.ok) {
-      const err = await res.json().catch(() => ({ message: res.statusText }));
+      let body: unknown;
+      let parsed = false;
+      try {
+        body = await res.json();
+        parsed = true;
+      } catch {
+        // Read once: a parse failure is not the panel's JSON error.
+        body = undefined;
+      }
+      // Decide on the parsed body before the statusText fallback below, or
+      // an HTTP/1.1 proxy 404 with status text "Not Found" would count as a
+      // panel message. The fallback only supplies the detail text.
+      const panel404 = res.status === 404 && parsed && isPanel404(body);
+      const record = parsed && body && typeof body === "object" && !Array.isArray(body)
+        ? (body as Record<string, unknown>)
+        : undefined;
       // A blank message must not win over the status line: over HTTP/2 the
       // status text is empty, so a proxy's 502 used to surface as an Error
       // with an empty message.
-      const message = nonBlank((err as Record<string, unknown> | null)?.message) ?? `HTTP ${res.status}`;
-      if (PROXY_DOWN_STATUSES.has(res.status)) {
+      const message = parsed
+        ? nonBlank(record?.message) ?? `HTTP ${res.status}`
+        : nonBlank(res.statusText) ?? `HTTP ${res.status}`;
+      if (PROXY_DOWN_STATUSES.has(res.status) || (res.status === 404 && !panel404)) {
         throw new PanelConnectionError(`the panel answered HTTP ${res.status} (${message === `HTTP ${res.status}` ? "no detail" : message})`);
       }
       throw new Error(message);

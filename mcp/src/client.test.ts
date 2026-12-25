@@ -86,6 +86,45 @@ describe("DeployPanelClient connection failures", () => {
     expect((err as Error).message).toBe("nope");
   });
 
+  it("a 404 with only an error field is the panel's own and stays a plain HTTP 404 error", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(jsonResponse({ error: "not_found" }, 404));
+
+    const err = await client().listServers().catch((e: unknown) => e);
+
+    expect(err).not.toBeInstanceOf(PanelConnectionError);
+    expect((err as Error).message).toBe("HTTP 404");
+  });
+
+  it.each([
+    ["a text/plain body", new Response("Not Found", { status: 404, statusText: "Not Found", headers: { "content-type": "text/plain" } })],
+    ["an HTML body", new Response("<html>not found</html>", { status: 404, statusText: "", headers: { "content-type": "text/html" } })],
+    ["an empty JSON object", jsonResponse({}, 404)],
+    ["JSON null", jsonResponse(null, 404)],
+    ["a JSON string", jsonResponse("not found", 404)],
+    ["a JSON array", jsonResponse([], 404)],
+    ["blank error and message fields", jsonResponse({ error: " ", message: "" }, 404)],
+    ["a non-string error field", jsonResponse({ error: { code: 404 } }, 404)],
+    ["a non-string message field", jsonResponse({ message: 5 }, 404)],
+  ])("a 404 with %s is not the panel's own and is a connection error naming HTTP 404", async (_label, response) => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(response);
+
+    const err = await client().listServers().catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(PanelConnectionError);
+    expect((err as Error).message).toContain("HTTP 404");
+  });
+
+  it("a 500 without JSON stays a plain error with the status text", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response("oops", { status: 500, statusText: "Internal Server Error", headers: { "content-type": "text/plain" } }),
+    );
+
+    const err = await client().listServers().catch((e: unknown) => e);
+
+    expect(err).not.toBeInstanceOf(PanelConnectionError);
+    expect((err as Error).message).toBe("Internal Server Error");
+  });
+
   it("a rejected fetch names the socket error from the cause, not just 'fetch failed'", async () => {
     const cause = Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
     vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(new TypeError("fetch failed", { cause }));

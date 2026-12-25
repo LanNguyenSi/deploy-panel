@@ -2,6 +2,8 @@
 
 <!-- Add new entries at the top, newest first. -->
 
+- 2026-12-25T08:35:19Z, the MCP client reports a `404` that is not the panel's own JSON error like a dropped connection (`mcp/src/client.ts`, a comment in `mcp/src/tools.ts`): `deploy-outcome-trust-chain.md` read against the change, its paragraph on a self-deploy now names the 404 case next to 502, 503 and 504. `backend/src/lib/deploy-target.ts` has not changed since the entry of 2026-12-24T09:52:08Z below, which checked it; its commit is dated after that stamp. Re-stamped: deploy-outcome-trust-chain.md.
+
 - 2026-12-24T13:37:26Z, The sign-in route for project-pilot (`POST /api/auth/register-from-project-pilot`) is gone, with the two limiter helpers only it used; keys it issued stay valid until they are revoked, and a key bound to a user stays non-admin. Checked against three docs: claims hold. `auth-and-ownership-model.md` no longer describes the route and keeps its reference to the actor context; `app-secrets-config-footgun.md` is unaffected (`ALLOWED_GITHUB_LOGINS` and its production guard are unchanged, `backend/src/config/index.ts` changed in comments only); `vps-onboarding-relay-provisioning.md` is unaffected (one comment changed in `backend/src/services/probe-guard.ts`, the cited ranges did not move). Re-stamped: auth-and-ownership-model.md, app-secrets-config-footgun.md, vps-onboarding-relay-provisioning.md.
 
 - 2026-12-24T09:52:08Z, Hexadecimal commits as the only match, the reasons for a value that is no commit, and the first sync of the server page checked against both docs: claims hold, line references follow. Re-stamped: deploy-outcome-trust-chain.md, realtime-update-strategy.md.

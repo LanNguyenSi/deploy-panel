@@ -81,8 +81,13 @@ The panel settles the interrupted record a few minutes after it is back up
 deploy, `interrupted` when it cannot be verified, never `success` without that
 proof). When the connection drops before the panel returned an id, the message
 says so and points at `deploy_list` for the app. Any tool error carries a
-non-empty message: a proxy's `502`/`503`/`504` without a body reads
-`the panel answered HTTP 502 (no detail)`.
+non-empty message: a proxy's `502`/`503`/`504`, and a `404` without the
+panel's JSON error body, read `the panel answered HTTP 404 (Not Found)`.
+The parenthesis holds the status text when the body is not JSON (over
+HTTP/1.1; HTTP/2 has none) and the body's `message` when it is JSON;
+without either it reads `no detail`.
+A `404` with the panel's JSON error body stays a plain error, with the
+panel's message when the body has one and `HTTP 404` otherwise.
 
 ### `deploy_app`: compact result by default
 

@@ -21,8 +21,9 @@ function error(e: unknown) {
 }
 
 // The panel restarts when it deploys itself (it replaces its own containers
-// through the relay), which cuts the connection mid-deploy. Name the deploy
-// so the caller can read its result instead of guessing.
+// through the relay), which cuts the connection mid-deploy or leaves a 404
+// from in front of the panel in its place. Name the deploy so the caller
+// can read its result instead of guessing.
 function connectionDroppedMessage(e: PanelConnectionError, deployId: string | undefined, server: string, app: string): string {
   if (deployId) {
     return (
