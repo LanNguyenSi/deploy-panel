@@ -4,7 +4,7 @@ import { config } from "../config/index.js";
 import { prisma } from "../lib/prisma.js";
 import { buildClearUserSessionCookie, readUserSessionCookie, validateSession } from "../lib/session.js";
 import { parsePanelSessionCookie, safeCompare } from "../lib/panel-token.js";
-import { validatePanelSession } from "../lib/panel-session.js";
+import { buildClearPanelSessionCookie, validatePanelSession } from "../lib/panel-session.js";
 import {
   acquireLookupSlot,
   checkLoginBlocked,
@@ -13,8 +13,19 @@ import {
   type LookupSlotResult,
 } from "../lib/login-rate-limit.js";
 
-/** Set-Cookie value that clears `panel_session` (same attributes as logout). */
-export const CLEAR_PANEL_SESSION_COOKIE = "panel_session=; Path=/; HttpOnly; Max-Age=0";
+/**
+ * Whether the session cookies are Secure: in production. The same answer picks
+ * their names (lib/session-cookie-names.ts), so a cookie under the other name
+ * is not read, cleared or counted.
+ */
+export function secureSessionCookies(): boolean {
+  return config.NODE_ENV === "production";
+}
+
+/** The value of the admin session cookie a request presents, or null. */
+export function presentedPanelSession(cookieHeader: string | undefined): string | null {
+  return parsePanelSessionCookie(cookieHeader, secureSessionCookies());
+}
 
 /**
  * The `user_session` cookie a request presents. `carried` is true when the
@@ -27,11 +38,16 @@ export function presentedUserSession(
   cookieHeader: string | undefined,
 ): { carried: boolean; token: string | null } {
   try {
-    const token = readUserSessionCookie(cookieHeader);
+    const token = readUserSessionCookie(cookieHeader, secureSessionCookies());
     return { carried: token !== null, token };
   } catch {
     return { carried: true, token: null };
   }
+}
+
+/** Set-Cookie value that clears the admin session cookie. */
+export function clearPanelSessionCookie(): string {
+  return buildClearPanelSessionCookie(secureSessionCookies());
 }
 
 /**
@@ -40,7 +56,7 @@ export function presentedUserSession(
  * SameSite=Lax, Path=/, no Domain, Secure in production).
  */
 export function clearUserSessionCookie(): string {
-  return `${buildClearUserSessionCookie()}${config.NODE_ENV === "production" ? "; Secure" : ""}`;
+  return buildClearUserSessionCookie(secureSessionCookies());
 }
 
 export function hashApiKey(key: string): string {
@@ -54,6 +70,10 @@ export function hashApiKey(key: string): string {
  * 3. Admin session cookie (panel_session=<random session token> issued by
  *    POST /api/auth/login, lib/panel-session.ts; never the PANEL_TOKEN)
  * 4. GitHub OAuth session cookie (user_session)
+ *
+ * In production the two cookies are named `__Host-panel_session` and
+ * `__Host-user_session` (lib/session-cookie-names.ts); `panel_session` and
+ * `user_session` below stand for the cookie under its current name.
  *
  * Sets on the request context:
  *   authType     — "api_key" | "panel" | "session"
@@ -121,10 +141,10 @@ export async function requireAuth(c: Context, next: Next) {
 
   const clientKey = loginClientKey(c);
   const cookie = c.req.header("Cookie");
-  const panelCookie = parsePanelSessionCookie(cookie);
+  const panelCookie = presentedPanelSession(cookie);
   const userSession = presentedUserSession(cookie);
   const clearPanelCookie = () =>
-    c.header("Set-Cookie", CLEAR_PANEL_SESSION_COOKIE, { append: true });
+    c.header("Set-Cookie", clearPanelSessionCookie(), { append: true });
   const clearUserCookie = () =>
     c.header("Set-Cookie", clearUserSessionCookie(), { append: true });
 

@@ -1,6 +1,5 @@
 import type { Context, Next } from "hono";
-import { parsePanelSessionCookie } from "../lib/panel-token.js";
-import { presentedUserSession } from "./auth.js";
+import { presentedPanelSession, presentedUserSession } from "./auth.js";
 
 /** Methods that change no state; every other method is checked. */
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
@@ -8,7 +7,7 @@ const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 /** A `panel_session` or `user_session` cookie is on the request, valid or not. */
 function carriesSessionCookie(c: Context): boolean {
   const cookie = c.req.header("Cookie");
-  return parsePanelSessionCookie(cookie) !== null || presentedUserSession(cookie).carried;
+  return presentedPanelSession(cookie) !== null || presentedUserSession(cookie).carried;
 }
 
 /**

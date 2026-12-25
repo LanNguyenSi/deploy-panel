@@ -1,5 +1,6 @@
 /**
- * Admin sessions for the browser login (`panel_session` cookie).
+ * Admin sessions for the browser login (`panel_session` cookie,
+ * `__Host-panel_session` in production: lib/session-cookie-names.ts).
  *
  * POST /api/auth/login trades the PANEL_TOKEN for a random session token; the
  * cookie carries that token and never the PANEL_TOKEN, so a leaked or logged
@@ -18,6 +19,7 @@
  * of a native GitHub OAuth login, which is bound to a User row.
  */
 import { createHash, randomBytes } from "node:crypto";
+import { sessionCookieNames } from "./session-cookie-names.js";
 
 /** 24 hours, the Max-Age of the cookie. */
 export const PANEL_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
@@ -108,5 +110,10 @@ export const _panelSessionCount = (): number => panelSessions.size();
  * encoding. Strict SameSite, Secure in production, Max-Age matches the TTL.
  */
 export function buildPanelSessionCookie(token: string, secure: boolean): string {
-  return `panel_session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(PANEL_SESSION_TTL_MS / 1000)}${secure ? "; Secure" : ""}`;
+  return `${sessionCookieNames(secure).panel}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(PANEL_SESSION_TTL_MS / 1000)}${secure ? "; Secure" : ""}`;
+}
+
+/** Set-Cookie value that clears the cookie above. */
+export function buildClearPanelSessionCookie(secure: boolean): string {
+  return `${sessionCookieNames(secure).panel}=; Path=/; HttpOnly; Max-Age=0${secure ? "; Secure" : ""}`;
 }

@@ -2,7 +2,8 @@
  * User-session service for the native GitHub OAuth login flow.
  *
  * Sessions are rows in the `sessions` table keyed by sha256(rawToken).
- * The raw token lives only in the browser's `user_session` cookie; the
+ * The raw token lives only in the browser's `user_session` cookie
+ * (`__Host-user_session` in production, lib/session-cookie-names.ts); the
  * DB never stores it plaintext. 30-day TTL.
  *
  * Distinct from the `panel_session` admin cookie (lib/panel-session.ts),
@@ -11,9 +12,9 @@
  */
 import { randomBytes, createHash } from "node:crypto";
 import { prisma } from "./prisma.js";
+import { cookieValues, sessionCookieNames } from "./session-cookie-names.js";
 
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-export const USER_SESSION_COOKIE = "user_session";
 
 export function generateSessionToken(): string {
   return randomBytes(32).toString("hex");
@@ -68,7 +69,7 @@ export async function deleteSession(rawToken: string): Promise<void> {
  */
 export function buildUserSessionCookie(token: string, secure: boolean): string {
   const parts = [
-    `${USER_SESSION_COOKIE}=${encodeURIComponent(token)}`,
+    `${sessionCookieNames(secure).user}=${encodeURIComponent(token)}`,
     "HttpOnly",
     "SameSite=Lax",
     `Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`,
@@ -78,14 +79,12 @@ export function buildUserSessionCookie(token: string, secure: boolean): string {
   return parts.join("; ");
 }
 
-export function buildClearUserSessionCookie(): string {
-  return `${USER_SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Max-Age=0; Path=/`;
+export function buildClearUserSessionCookie(secure: boolean): string {
+  return `${sessionCookieNames(secure).user}=; HttpOnly; SameSite=Lax; Max-Age=0; Path=/${secure ? "; Secure" : ""}`;
 }
 
-export function readUserSessionCookie(cookieHeader: string | undefined | null): string | null {
-  if (!cookieHeader) return null;
-  const match = cookieHeader.match(
-    new RegExp(`(?:^|;\\s*)${USER_SESSION_COOKIE}=([^;]+)`),
-  );
-  return match ? decodeURIComponent(match[1] ?? "") : null;
+export function readUserSessionCookie(cookieHeader: string | undefined | null, secure: boolean): string | null {
+  // An empty value is no session cookie: the next one of that name counts.
+  const value = cookieValues(cookieHeader, sessionCookieNames(secure).user).find((v) => v !== "");
+  return value === undefined ? null : decodeURIComponent(value);
 }

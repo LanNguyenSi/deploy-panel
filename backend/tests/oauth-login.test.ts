@@ -320,6 +320,33 @@ describe("GET /auth/github/callback", () => {
     expect(mUser.upsert).toHaveBeenCalledTimes(1);
   });
 
+  describe("session cookie per mode", () => {
+    afterEach(() => {
+      configMock.NODE_ENV = "test";
+    });
+
+    it.each([
+      ["test", "user_session", ""],
+      ["production", "__Host-user_session", "; Secure"],
+    ])("NODE_ENV=%s sets %s", async (mode, name, secure) => {
+      configMock.NODE_ENV = mode;
+      mExchange.mockResolvedValue({ access_token: "gh-tok", token_type: "bearer", scope: "read:user" });
+      mFetchUser.mockResolvedValue({ id: 7, login: "lan", name: null, avatar_url: "", email: null });
+      mUser.upsert.mockResolvedValue({ id: "user-1", githubLogin: "lan" });
+
+      const res = await authRouter.request("/github/callback?code=ok&state=xyz", {
+        headers: { Cookie: "dp_oauth_state=xyz" },
+      });
+
+      const [stateClear, session, ...rest] = res.headers.getSetCookie();
+      expect(rest).toEqual([]);
+      expect(stateClear).toBe("dp_oauth_state=; HttpOnly; SameSite=Lax; Max-Age=0; Path=/");
+      const token = session.slice(`${name}=`.length).split(";")[0];
+      expect(token).toMatch(/^[0-9a-f]{64}$/);
+      expect(session).toBe(`${name}=${token}; HttpOnly; SameSite=Lax; Max-Age=2592000; Path=/${secure}`);
+    });
+  });
+
   it("never leaks the access-token in redirect URLs or Set-Cookie headers", async () => {
     mExchange.mockResolvedValue({
       access_token: "super-secret-gh-tok-xyz",
