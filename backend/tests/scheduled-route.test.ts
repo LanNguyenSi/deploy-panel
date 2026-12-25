@@ -386,6 +386,8 @@ describe("scheduled POST / — server identifier", () => {
     ["a lone low surrogate", "\udc00"],
     ["a high surrogate before an ordinary character", "\ud800x"],
     ["a lone high surrogate at the top of the range", "\udbff"],
+    ["an unpaired surrogate after an ordinary character", "x\udc00"],
+    ["an unpaired surrogate between two pairs", "\u{1F680}\ud800\u{1F680}"],
   ])("POST /: a server value with %s answers 404 like an unknown server, without a lookup", async (_case, server) => {
     useServers(mine);
 
