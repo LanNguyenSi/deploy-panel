@@ -811,6 +811,7 @@ describe("Sidebar logout", () => {
   it.each([
     { name: "answered 200: goes to /login, no alert", answer: () => Promise.resolve({ ok: true, status: 200 }), toLogin: true },
     { name: "answered 403: stays and shows the alert", answer: () => Promise.resolve({ ok: false, status: 403 }), toLogin: false },
+    { name: "answered 500: stays and shows the alert", answer: () => Promise.resolve({ ok: false, status: 500 }), toLogin: false },
     { name: "network error: stays and shows the alert", answer: () => Promise.reject(new TypeError("Failed to fetch")), toLogin: false },
   ])("$name", async ({ answer, toLogin }) => {
     mockViewport(false);
