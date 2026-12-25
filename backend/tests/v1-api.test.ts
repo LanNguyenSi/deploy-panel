@@ -856,6 +856,8 @@ describe("v1 server identifier", () => {
   it.each<[Record<string, unknown>, string]>([
     [{ force: "true" }, "force must be a boolean"],
     [{ ref: 7 }, "ref must be a string"],
+    // Several refused values: the message is that of the first one.
+    [{ server: 7, force: "true" }, "server and app must be strings"],
   ])("POST /deploy with %j: 400 before any server lookup", async (override, message) => {
     useServers(row("srv-a", "my-server", "user-a"));
 
