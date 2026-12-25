@@ -20,6 +20,7 @@ import { relayAppPath, InvalidAppNameError } from "../lib/relay-path.js";
 import { denyPrivateServerTargets } from "../lib/target-guard.js";
 import { connectGuardRequired } from "../lib/connect-guard.js";
 import { COMMIT_SHA_PATTERN } from "../lib/deploy-target.js";
+import { parsePagination } from "../lib/pagination.js";
 
 type Env = {
   Variables: { authType: string; apiKeyName?: string; userId?: string; isAdmin?: boolean };
@@ -252,8 +253,14 @@ v1Router.get("/deploys", async (c) => {
   const appId = c.req.query("app_id");
   const appName = c.req.query("app");
   const status = c.req.query("status");
-  const limit = Math.min(Number(c.req.query("limit")) || 50, 200);
-  const offset = Math.max(Number(c.req.query("offset")) || 0, 0);
+  const pagination = parsePagination(
+    { limit: c.req.query("limit"), offset: c.req.query("offset") },
+    { defaultLimit: 50, maxLimit: 200 },
+  );
+  if ("error" in pagination) {
+    return c.json({ error: "bad_request", message: pagination.error }, 400);
+  }
+  const { limit, offset } = pagination;
 
   // Only the documented query parameters above are read; an unknown one is
   // ignored, not an error, so a caller sending extra params keeps working.

@@ -56,6 +56,10 @@ const mDeploy = prisma.deploy as unknown as {
   findUnique: ReturnType<typeof vi.fn>;
   count: ReturnType<typeof vi.fn>;
 };
+const mAuditLog = prisma.auditLog as unknown as {
+  findMany: ReturnType<typeof vi.fn>;
+  count: ReturnType<typeof vi.fn>;
+};
 
 type ActorVars = {
   Variables: { userId?: string; isAdmin?: boolean; authType?: string };
@@ -289,4 +293,119 @@ describe("deploy-panel per-user isolation", () => {
     const where = auditLog.findMany.mock.calls[0]?.[0]?.where ?? {};
     expect(where.actorUserId).toBeUndefined();
   });
+});
+
+// One rule for limit/offset on /api/audit and /api/deploys: absent or empty
+// means the route default, decimal digits only, anything else is a 400 and
+// no rows are read. The mocked findMany ignores take/skip, so the assertions
+// are on the take/skip it received, the status and the body.
+describe("list pagination", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const routes = [
+    { path: "/audit", mock: () => mAuditLog, defaultLimit: 100, maxLimit: 500, bodyLimit: true },
+    { path: "/deploys", mock: () => mDeploy, defaultLimit: 50, maxLimit: 200, bodyLimit: false },
+  ] as const;
+  const badValues = ["abc", "-1", "1.5", "1e3", "Infinity", "0x10", " 5", "+5"];
+
+  function stubRows() {
+    mAuditLog.findMany.mockResolvedValue([]);
+    mAuditLog.count.mockResolvedValue(7);
+    mDeploy.findMany.mockResolvedValue([]);
+    mDeploy.count.mockResolvedValue(7);
+  }
+
+  for (const route of routes) {
+    for (const param of ["limit", "offset"] as const) {
+      for (const value of badValues) {
+        it(`${route.path} ${param}=${JSON.stringify(value)}: 400 bad_request naming ${param}, no read`, async () => {
+          stubRows();
+          const res = await appFor({ userId: null, isAdmin: true }).request(
+            `${route.path}?${param}=${encodeURIComponent(value)}`,
+          );
+          expect(res.status).toBe(400);
+          const body = (await res.json()) as { error: string; message: string };
+          expect(body.error).toBe("bad_request");
+          expect(body.message).toContain(param);
+          expect(route.mock().findMany).not.toHaveBeenCalled();
+          expect(route.mock().count).not.toHaveBeenCalled();
+        });
+      }
+    }
+
+    it(`${route.path} absent limit/offset: defaults ${route.defaultLimit}/0`, async () => {
+      stubRows();
+      const res = await appFor({ userId: null, isAdmin: true }).request(route.path);
+      expect(res.status).toBe(200);
+      const arg = route.mock().findMany.mock.calls[0]?.[0];
+      expect(arg.take).toBe(route.defaultLimit);
+      expect(arg.skip).toBe(0);
+      const body = (await res.json()) as { total: number; limit?: number; offset?: number };
+      expect(body.total).toBe(7);
+      if (route.bodyLimit) {
+        expect(body.limit).toBe(route.defaultLimit);
+        expect(body.offset).toBe(0);
+      }
+    });
+
+    it(`${route.path} empty limit/offset: defaults ${route.defaultLimit}/0`, async () => {
+      stubRows();
+      const res = await appFor({ userId: null, isAdmin: true }).request(`${route.path}?limit=&offset=`);
+      expect(res.status).toBe(200);
+      const arg = route.mock().findMany.mock.calls[0]?.[0];
+      expect(arg.take).toBe(route.defaultLimit);
+      expect(arg.skip).toBe(0);
+    });
+
+    it(`${route.path} limit=0: take 0 with the correct total`, async () => {
+      stubRows();
+      const res = await appFor({ userId: null, isAdmin: true }).request(`${route.path}?limit=0`);
+      expect(res.status).toBe(200);
+      expect(route.mock().findMany.mock.calls[0]?.[0].take).toBe(0);
+      expect(((await res.json()) as { total: number }).total).toBe(7);
+    });
+
+    it(`${route.path} limit above the maximum, however large: capped at ${route.maxLimit}`, async () => {
+      stubRows();
+      for (const value of [String(route.maxLimit + 1), "999999999999999999999999999999"]) {
+        vi.clearAllMocks();
+        stubRows();
+        const res = await appFor({ userId: null, isAdmin: true }).request(`${route.path}?limit=${value}`);
+        expect(res.status).toBe(200);
+        expect(route.mock().findMany.mock.calls[0]?.[0].take).toBe(route.maxLimit);
+      }
+    });
+
+    it(`${route.path} offset=2147483647 applied; 2147483648 is 400`, async () => {
+      stubRows();
+      const ok = await appFor({ userId: null, isAdmin: true }).request(`${route.path}?offset=2147483647`);
+      expect(ok.status).toBe(200);
+      expect(route.mock().findMany.mock.calls[0]?.[0].skip).toBe(2147483647);
+
+      vi.clearAllMocks();
+      stubRows();
+      const res = await appFor({ userId: null, isAdmin: true }).request(`${route.path}?offset=2147483648`);
+      expect(res.status).toBe(400);
+      const body = (await res.json()) as { error: string; message: string };
+      expect(body.error).toBe("bad_request");
+      expect(body.message).toContain("offset");
+      expect(route.mock().findMany).not.toHaveBeenCalled();
+    });
+
+    it(`${route.path} explicit limit and offset applied`, async () => {
+      stubRows();
+      const res = await appFor({ userId: null, isAdmin: true }).request(`${route.path}?limit=25&offset=10`);
+      expect(res.status).toBe(200);
+      const arg = route.mock().findMany.mock.calls[0]?.[0];
+      expect(arg.take).toBe(25);
+      expect(arg.skip).toBe(10);
+      if (route.bodyLimit) {
+        const body = (await res.json()) as { limit: number; offset: number };
+        expect(body.limit).toBe(25);
+        expect(body.offset).toBe(10);
+      }
+    });
+  }
 });

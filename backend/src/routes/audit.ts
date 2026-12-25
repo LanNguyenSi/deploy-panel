@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { prisma } from "../lib/prisma.js";
 import { getActorContext } from "../lib/ownership.js";
+import { parsePagination } from "../lib/pagination.js";
 
 export const auditRouter = new Hono();
 
@@ -14,8 +15,14 @@ export const auditRouter = new Hono();
 auditRouter.get("/", async (c) => {
   const actor = getActorContext(c);
   const action = c.req.query("action");
-  const limit = Math.min(Number(c.req.query("limit") ?? 100), 500);
-  const offset = Number(c.req.query("offset") ?? 0);
+  const pagination = parsePagination(
+    { limit: c.req.query("limit"), offset: c.req.query("offset") },
+    { defaultLimit: 100, maxLimit: 500 },
+  );
+  if ("error" in pagination) {
+    return c.json({ error: "bad_request", message: pagination.error }, 400);
+  }
+  const { limit, offset } = pagination;
 
   const where: Record<string, unknown> = {};
   if (action) where.action = action;
