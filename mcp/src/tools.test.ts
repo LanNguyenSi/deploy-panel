@@ -1175,6 +1175,32 @@ describe("deploy_rollback", () => {
   });
 });
 
+describe("history warning of a deploy", () => {
+  const warning = "history entry for a was not saved (ENOSPC)";
+  // The tools that answer a finished deploy, with the arguments that make them poll it.
+  const calls: Array<[string, Record<string, unknown>, boolean]> = [
+    ["deploy_app", { server: "s", app: "a" }, true],
+    ["deploy_status", { deploy_id: "d1" }, false],
+    ["deploy_rollback", { server: "s", app: "a" }, true],
+  ];
+
+  it.each(calls)("%s passes it on, and has no such key without one", async (tool, args, starts) => {
+    for (const historyWarning of [warning, undefined]) {
+      const fetchSpy = vi.spyOn(globalThis, "fetch");
+      if (starts) fetchSpy.mockResolvedValueOnce(jsonResponse({ deploy: { id: "d1", status: "running", server: "s", app: "a" } }));
+      fetchSpy.mockResolvedValueOnce(
+        jsonResponse({ deploy: { id: "d1", status: "success", server: "s", app: "a", steps: [], createdAt: "now", historyWarning } }),
+      );
+
+      const body = textOf(await registered[tool].cb(args));
+
+      expect(body.id).toBe("d1");
+      expect(body.historyWarning).toBe(historyWarning);
+      expect("historyWarning" in body).toBe(historyWarning !== undefined);
+    }
+  });
+});
+
 describe("error text is never empty", () => {
   const { cb } = registered.deploy_list_servers;
 

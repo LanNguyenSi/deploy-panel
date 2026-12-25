@@ -18,6 +18,8 @@ export interface DeployInfo {
   steps: unknown[]; triggeredBy?: string; createdAt: string;
   /** Verdict computed by the backend (classifyDeployOutcome); absent from older backends. */
   outcome?: DeployOutcome | null;
+  /** The relay ran the deploy or rollback but could not save its own history entry; absent without a warning. */
+  historyWarning?: string;
 }
 
 /** See backend/src/lib/deploy-log.ts: `rolled_back_healthy` is a failed deploy whose automatic rollback passed its health check. */

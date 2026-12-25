@@ -229,6 +229,7 @@ function compactDeploy(deploy: DeployInfo) {
     commitAfter: deploy.commitAfter,
     duration: deploy.duration,
     ...(deploy.outcome ? { outcome: deploy.outcome } : {}),
+    ...(deploy.historyWarning ? { historyWarning: deploy.historyWarning } : {}),
     steps: compact,
     ...(steps.length > MAX_COMPACT_STEPS ? { stepsOmitted: steps.length - MAX_COMPACT_STEPS } : {}),
     ...(budget.truncated ? { detailsTruncated: true } : {}),
