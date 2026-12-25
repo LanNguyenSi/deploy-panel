@@ -106,14 +106,20 @@ export class DeployPanelClient {
       const record = parsed && body && typeof body === "object" && !Array.isArray(body)
         ? (body as Record<string, unknown>)
         : undefined;
+      // Precedence: a non-blank `message` wins; otherwise a non-blank string
+      // `error` is used (with the status, so a bare code stays readable);
+      // otherwise the status line. A blank or non-string `error` is not text.
       // A blank message must not win over the status line: over HTTP/2 the
       // status text is empty, so a proxy's 502 used to surface as an Error
       // with an empty message.
+      const bodyMessage = parsed ? nonBlank(record?.message) : undefined;
+      const bodyError = parsed ? nonBlank(record?.error) : undefined;
       const message = parsed
-        ? nonBlank(record?.message) ?? `HTTP ${res.status}`
+        ? bodyMessage ?? (bodyError ? `${bodyError} (HTTP ${res.status})` : `HTTP ${res.status}`)
         : nonBlank(res.statusText) ?? `HTTP ${res.status}`;
       if (PROXY_DOWN_STATUSES.has(res.status) || (res.status === 404 && !panel404)) {
-        throw new PanelConnectionError(`the panel answered HTTP ${res.status} (${message === `HTTP ${res.status}` ? "no detail" : message})`);
+        const detail = parsed ? (bodyMessage ?? bodyError) : nonBlank(res.statusText);
+        throw new PanelConnectionError(`the panel answered HTTP ${res.status} (${detail ?? "no detail"})`);
       }
       throw new Error(message);
     }
