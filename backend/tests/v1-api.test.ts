@@ -925,6 +925,7 @@ describe("v1 server identifier", () => {
     ["foreign id, own name: an admin gets the id", [row("srv-a", "prod-id", "user-a"), row("prod-id", "other", "user-b")], admin, "prod-id", "prod-id"],
     ["actor without userId, admin-shared row by id", [row("srv-n", "shared", null)], { userId: null, isAdmin: false }, "srv-n", 404],
     ["actor without userId, admin-shared row by name", [row("srv-n", "shared", null)], { userId: null, isAdmin: false }, "shared", 404],
+    ["name holding an emoji, a valid surrogate pair", [row("srv-a", "box-\u{1F680}", "user-a")], userA, "box-\u{1F680}", "srv-a"],
   ])("%s", async (_case, rows, actor, identifier, expected) => {
     useServers(...rows);
 
@@ -977,6 +978,72 @@ describe("v1 server identifier", () => {
     expect(await res.json()).toEqual({ error: "bad_request", message });
     expect(mServer.findFirst).not.toHaveBeenCalled();
     expect(mDeploy.create).not.toHaveBeenCalled();
+  });
+
+  const NON_OBJECT_BODIES: Array<[string, unknown]> = [
+    ["null", null],
+    ["number", 42],
+    ["string", "my-server"],
+    ["array", ["my-server"]],
+    ["boolean true", true],
+    ["boolean false", false],
+  ];
+
+  it.each(
+    ["/deploy", "/rollback", "/preflight"].flatMap((path) => NON_OBJECT_BODIES.map((r) => [path, ...r] as const)),
+  )("POST %s with a %s body: 400 before any server lookup", async (path, _shape, body) => {
+    useServers(row("srv-a", "my-server", "user-a"));
+
+    const res = await post(userA, path, body);
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "bad_request", message: "Request body must be a JSON object" });
+    expect(mServer.findFirst).not.toHaveBeenCalled();
+    expect(mServer.findMany).not.toHaveBeenCalled();
+    expect(mDeploy.create).not.toHaveBeenCalled();
+  });
+
+  it.each(ROUTES)("%s: a server value with a NUL character answers 404 like an unknown server, without a lookup", async (_route, call, _resolvedId) => {
+    useServers(row("srv-a", "my-server", "user-a"));
+    const identifier = "bad\u0000name";
+
+    const res = await call(userA, identifier);
+
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: "not_found", message: `Server "${identifier}" not found` });
+    expect(mServer.findFirst).not.toHaveBeenCalled();
+    expect(mServer.findMany).not.toHaveBeenCalled();
+  });
+
+  const LONE_SURROGATES: Array<[string, string]> = [
+    ["a lone high surrogate at the end", "\ud800"],
+    ["a lone low surrogate", "\udc00"],
+    ["a high surrogate before an ordinary character", "\ud800x"],
+    ["a lone high surrogate at the top of the range", "\udbff"],
+    ["an unpaired surrogate after an ordinary character", "x\udc00"],
+    ["an unpaired surrogate between two pairs", "\u{1F680}\ud800\u{1F680}"],
+  ];
+
+  it.each(
+    ["/deploy", "/rollback", "/preflight"].flatMap((path) => LONE_SURROGATES.map((r) => [path, ...r] as const)),
+  )("POST %s: a server value with %s answers 404 like an unknown server, without a lookup", async (path, _case, identifier) => {
+    useServers(row("srv-a", "my-server", "user-a"));
+
+    const res = await post(userA, path, { server: identifier, app: "my-app" });
+
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: "not_found", message: `Server "${identifier}" not found` });
+    expect(mServer.findFirst).not.toHaveBeenCalled();
+    expect(mServer.findMany).not.toHaveBeenCalled();
+  });
+
+  it("POST /deploy: a normal unknown server name still runs the lookup and answers 404", async () => {
+    useServers(row("srv-a", "my-server", "user-a"));
+
+    const res = await post(userA, "/deploy", { server: "nobodys", app: "my-app" });
+
+    expect(res.status).toBe(404);
+    expect(mServer.findFirst).toHaveBeenCalled();
   });
 
   it("POST /deploy takes a name of 255 characters, and a boolean force with a string ref", async () => {

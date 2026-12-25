@@ -3,7 +3,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma.js";
 import { audit, getActor, getActorUserId } from "../lib/audit.js";
 import { AMBIGUOUS_SERVER_BODY, findOwnedServerByIdOrName, getActorContext } from "../lib/ownership.js";
-import { badRequestBody, scheduledBodySchema } from "../lib/deploy-request-schemas.js";
+import { badRequestBody, isJsonObject, scheduledBodySchema } from "../lib/deploy-request-schemas.js";
 import { isValidAppName } from "../lib/app-name.js";
 
 export const scheduledRouter = new Hono();
@@ -29,6 +29,7 @@ scheduledRouter.get("/", async (c) => {
 scheduledRouter.post("/", async (c) => {
   const actor = getActorContext(c);
   const body = await c.req.json().catch(() => ({}));
+  if (!isJsonObject(body)) return c.json({ error: "bad_request", message: "Request body must be a JSON object" }, 400);
   const { server, app, scheduledFor, force } = body as {
     server?: string; app?: string; scheduledFor?: string; force?: boolean;
   };

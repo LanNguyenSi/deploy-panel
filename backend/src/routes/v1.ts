@@ -13,7 +13,7 @@ import {
   getActorContext,
   serverOwnershipWhere,
 } from "../lib/ownership.js";
-import { badRequestBody, deployBodySchema, serverAppBodySchema } from "../lib/deploy-request-schemas.js";
+import { badRequestBody, deployBodySchema, isJsonObject, serverAppBodySchema } from "../lib/deploy-request-schemas.js";
 import { evaluateRequiredEnv } from "../lib/required-env-gate.js";
 import { APP_NAME_PATTERN } from "../lib/app-name.js";
 import { relayAppPath, InvalidAppNameError } from "../lib/relay-path.js";
@@ -124,6 +124,7 @@ v1Router.get("/apps", async (c) => {
 
 v1Router.post("/deploy", async (c) => {
   const body = await c.req.json().catch(() => ({}));
+  if (!isJsonObject(body)) return c.json({ error: "bad_request", message: "Request body must be a JSON object" }, 400);
   const { server, app: appName, force, ref } = body as {
     server?: string; app?: string; force?: boolean; ref?: string;
   };
@@ -357,6 +358,7 @@ v1Router.get("/deploys", async (c) => {
 // final row and app status from a post-rollback health check.
 v1Router.post("/rollback", async (c) => {
   const body = await c.req.json().catch(() => ({}));
+  if (!isJsonObject(body)) return c.json({ error: "bad_request", message: "Request body must be a JSON object" }, 400);
   const { server, app: appName, to_commit } = body as {
     server?: string; app?: string; to_commit?: string;
   };
@@ -568,6 +570,7 @@ v1Router.get("/logs", async (c) => {
 
 v1Router.post("/preflight", async (c) => {
   const body = await c.req.json().catch(() => ({}));
+  if (!isJsonObject(body)) return c.json({ error: "bad_request", message: "Request body must be a JSON object" }, 400);
   const { server, app: appName } = body as { server?: string; app?: string };
 
   if (!server || !appName) {

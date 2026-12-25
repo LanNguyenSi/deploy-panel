@@ -33,6 +33,16 @@ export const scheduledBodySchema = serverAppBodySchema.extend({
   force,
 });
 
+/**
+ * Whether a parsed JSON body is a plain object. A missing or invalid body
+ * arrives as the `{}` fallback the routes read with, so it stays on the
+ * required-value check; only a parsed value of another shape (`null`, a
+ * number, a string, a boolean or an array) is refused here, before destructuring.
+ */
+export function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 /** The `bad_request` body for a failed parse, naming the first refused value. */
 export function badRequestBody(error: z.ZodError) {
   return { error: "bad_request", message: error.issues[0].message } as const;
