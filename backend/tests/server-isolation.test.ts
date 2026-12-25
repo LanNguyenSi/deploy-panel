@@ -308,7 +308,7 @@ describe("list pagination", () => {
     { path: "/audit", mock: () => mAuditLog, defaultLimit: 100, maxLimit: 500, bodyLimit: true },
     { path: "/deploys", mock: () => mDeploy, defaultLimit: 50, maxLimit: 200, bodyLimit: false },
   ] as const;
-  const badValues = ["abc", "-1", "1.5", "1e3", "Infinity", "0x10", " 5", "+5"];
+  const badValues = ["abc", "-1", "1.5", "1e3", "Infinity", "0x10", " 5", "5 ", "+5"];
 
   function stubRows() {
     mAuditLog.findMany.mockResolvedValue([]);
@@ -357,6 +357,22 @@ describe("list pagination", () => {
       const arg = route.mock().findMany.mock.calls[0]?.[0];
       expect(arg.take).toBe(route.defaultLimit);
       expect(arg.skip).toBe(0);
+      if (route.bodyLimit) {
+        const body = (await res.json()) as { limit: number; offset: number };
+        expect(body.limit).toBe(route.defaultLimit);
+        expect(body.offset).toBe(0);
+      }
+    });
+
+    it(`${route.path} bad limit with valid offset: 400 bad_request naming limit, no read`, async () => {
+      stubRows();
+      const res = await appFor({ userId: null, isAdmin: true }).request(`${route.path}?limit=abc&offset=1`);
+      expect(res.status).toBe(400);
+      const body = (await res.json()) as { error: string; message: string };
+      expect(body.error).toBe("bad_request");
+      expect(body.message).toContain("limit");
+      expect(route.mock().findMany).not.toHaveBeenCalled();
+      expect(route.mock().count).not.toHaveBeenCalled();
     });
 
     it(`${route.path} limit=0: take 0 with the correct total`, async () => {
@@ -375,6 +391,11 @@ describe("list pagination", () => {
         const res = await appFor({ userId: null, isAdmin: true }).request(`${route.path}?limit=${value}`);
         expect(res.status).toBe(200);
         expect(route.mock().findMany.mock.calls[0]?.[0].take).toBe(route.maxLimit);
+        if (route.bodyLimit) {
+          const body = (await res.json()) as { limit: number; offset: number };
+          expect(body.limit).toBe(route.maxLimit);
+          expect(body.offset).toBe(0);
+        }
       }
     });
 
@@ -392,6 +413,18 @@ describe("list pagination", () => {
       expect(body.error).toBe("bad_request");
       expect(body.message).toContain("offset");
       expect(route.mock().findMany).not.toHaveBeenCalled();
+
+      vi.clearAllMocks();
+      stubRows();
+      const huge = await appFor({ userId: null, isAdmin: true }).request(
+        `${route.path}?offset=${"9".repeat(400)}`,
+      );
+      expect(huge.status).toBe(400);
+      const hugeBody = (await huge.json()) as { error: string; message: string };
+      expect(hugeBody.error).toBe("bad_request");
+      expect(hugeBody.message).toContain("offset");
+      expect(route.mock().findMany).not.toHaveBeenCalled();
+      expect(route.mock().count).not.toHaveBeenCalled();
     });
 
     it(`${route.path} explicit limit and offset applied`, async () => {

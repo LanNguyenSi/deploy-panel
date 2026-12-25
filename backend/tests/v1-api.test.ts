@@ -429,7 +429,7 @@ describe("v1 GET /deploys — pagination", () => {
   });
 
   for (const param of ["limit", "offset"] as const) {
-    for (const value of ["abc", "-1", "1.5", "1e3", "Infinity", "0x10", " 5", "+5"]) {
+    for (const value of ["abc", "-1", "1.5", "1e3", "Infinity", "0x10", " 5", "5 ", "+5"]) {
       it(`${param}=${JSON.stringify(value)}: 400 bad_request naming ${param}, no read`, async () => {
         const res = await appFor({ userId: null, isAdmin: true }).request(
           `/deploys?${param}=${encodeURIComponent(value)}`,
@@ -459,6 +459,16 @@ describe("v1 GET /deploys — pagination", () => {
     const arg = mDeploy.findMany.mock.calls[0]?.[0];
     expect(arg.take).toBe(50);
     expect(arg.skip).toBe(0);
+  });
+
+  it("bad limit with valid offset: 400 bad_request naming limit, no read", async () => {
+    const res = await appFor({ userId: null, isAdmin: true }).request("/deploys?limit=abc&offset=1");
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error: string; message: string };
+    expect(body.error).toBe("bad_request");
+    expect(body.message).toContain("limit");
+    expect(mDeploy.findMany).not.toHaveBeenCalled();
+    expect(mDeploy.count).not.toHaveBeenCalled();
   });
 
   it("limit=0: take 0 with the correct total", async () => {
@@ -493,6 +503,19 @@ describe("v1 GET /deploys — pagination", () => {
     expect(body.error).toBe("bad_request");
     expect(body.message).toContain("offset");
     expect(mDeploy.findMany).not.toHaveBeenCalled();
+
+    vi.clearAllMocks();
+    mDeploy.findMany.mockResolvedValue([]);
+    mDeploy.count.mockResolvedValue(7);
+    const huge = await appFor({ userId: null, isAdmin: true }).request(
+      `/deploys?offset=${"9".repeat(400)}`,
+    );
+    expect(huge.status).toBe(400);
+    const hugeBody = (await huge.json()) as { error: string; message: string };
+    expect(hugeBody.error).toBe("bad_request");
+    expect(hugeBody.message).toContain("offset");
+    expect(mDeploy.findMany).not.toHaveBeenCalled();
+    expect(mDeploy.count).not.toHaveBeenCalled();
   });
 
   it("explicit limit and offset applied", async () => {
