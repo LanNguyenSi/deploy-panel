@@ -98,37 +98,37 @@ describe("buildUserSessionCookie — Set-Cookie header value", () => {
 
 describe("buildClearUserSessionCookie", () => {
   it("sets Max-Age=0 to expire the cookie immediately", () => {
-    const cookie = buildClearUserSessionCookie();
+    const cookie = buildClearUserSessionCookie(false);
     expect(cookie).toContain("Max-Age=0");
   });
 
   it("includes the cookie name so the browser overwrites the existing one", () => {
-    const cookie = buildClearUserSessionCookie();
+    const cookie = buildClearUserSessionCookie(false);
     expect(cookie).toContain("user_session=");
   });
 });
 
 describe("readUserSessionCookie", () => {
   it("extracts the token from a Cookie header", () => {
-    const token = readUserSessionCookie("user_session=mytoken123");
+    const token = readUserSessionCookie("user_session=mytoken123", false);
     expect(token).toBe("mytoken123");
   });
 
   it("extracts the token when other cookies are present", () => {
-    const token = readUserSessionCookie("other=foo; user_session=mytoken456; bar=baz");
+    const token = readUserSessionCookie("other=foo; user_session=mytoken456; bar=baz", false);
     expect(token).toBe("mytoken456");
   });
 
   it("returns null when the cookie is absent", () => {
-    expect(readUserSessionCookie("other=cookie")).toBeNull();
+    expect(readUserSessionCookie("other=cookie", false)).toBeNull();
   });
 
   it("returns null when the header is undefined", () => {
-    expect(readUserSessionCookie(undefined)).toBeNull();
+    expect(readUserSessionCookie(undefined, false)).toBeNull();
   });
 
   it("returns null when the header is null", () => {
-    expect(readUserSessionCookie(null)).toBeNull();
+    expect(readUserSessionCookie(null, false)).toBeNull();
   });
 });
 

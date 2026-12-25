@@ -12,7 +12,7 @@
  */
 import { randomBytes, createHash } from "node:crypto";
 import { prisma } from "./prisma.js";
-import { sessionCookieNames } from "./session-cookie-names.js";
+import { cookieValues, sessionCookieNames } from "./session-cookie-names.js";
 
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -84,9 +84,7 @@ export function buildClearUserSessionCookie(secure: boolean): string {
 }
 
 export function readUserSessionCookie(cookieHeader: string | undefined | null, secure: boolean): string | null {
-  if (!cookieHeader) return null;
-  const match = cookieHeader.match(
-    new RegExp(`(?:^|;\\s*)${sessionCookieNames(secure).user}=([^;]+)`),
-  );
-  return match ? decodeURIComponent(match[1] ?? "") : null;
+  // An empty value is no session cookie: the next one of that name counts.
+  const value = cookieValues(cookieHeader, sessionCookieNames(secure).user).find((v) => v !== "");
+  return value === undefined ? null : decodeURIComponent(value);
 }

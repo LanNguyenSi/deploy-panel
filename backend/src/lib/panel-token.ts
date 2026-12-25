@@ -6,10 +6,10 @@
  * identically. The `panel_session` cookie is not the PANEL_TOKEN: its value is
  * a random admin session token, checked against lib/panel-session.ts. Only
  * the cookie parsing lives here so every gate reads the same value. The
- * cookie's name comes from lib/session-cookie-names.ts.
+ * cookie's name and the header reader come from lib/session-cookie-names.ts.
  */
 import { createHash, timingSafeEqual } from "node:crypto";
-import { sessionCookieNames } from "./session-cookie-names.js";
+import { cookieValues, sessionCookieNames } from "./session-cookie-names.js";
 
 /**
  * SHA-256 keeps both buffers 32 bytes, so timingSafeEqual cannot throw on a
@@ -25,17 +25,11 @@ export function safeCompare(a: string, b: string): boolean {
 
 /**
  * Extract the `panel_session` cookie value (`__Host-panel_session` with
- * `secure`): everything between the cookie name and the next `;`. Splitting
- * on `=` and taking `[1]` truncates at a second `=`, which accepted
- * `panel_session=<token>=x` and rejected a PANEL_TOKEN that legitimately
- * contains `=` (base64 padding).
+ * `secure`): everything between the cookie name and the next `;`, taken from
+ * the first cookie of that name. Splitting on `=` and taking `[1]` truncates at
+ * a second `=`, which accepted `panel_session=<token>=x` and rejected a
+ * PANEL_TOKEN that legitimately contains `=` (base64 padding).
  */
 export function parsePanelSessionCookie(cookieHeader: string | undefined, secure: boolean): string | null {
-  if (!cookieHeader) return null;
-  const prefix = `${sessionCookieNames(secure).panel}=`;
-  for (const part of cookieHeader.split(";")) {
-    const cookie = part.trim();
-    if (cookie.startsWith(prefix)) return cookie.slice(prefix.length);
-  }
-  return null;
+  return cookieValues(cookieHeader, sessionCookieNames(secure).panel)[0] ?? null;
 }

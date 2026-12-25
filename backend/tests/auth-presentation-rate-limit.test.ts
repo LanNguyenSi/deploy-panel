@@ -542,6 +542,60 @@ describe("session cookie names in production", () => {
       [CLEAR_HOST_USER],
     ],
     ["both user names, the prefixed one live", SERVERS, "user_session=gone; __Host-user_session=live", 200, 0, []],
+    // Names that only resemble the session cookie name.
+    ["a no-break space before the admin name", SERVERS, "\u00a0__Host-panel_session=LIVE", 401, 0, []],
+    ["a no-break space before the admin name", CHECK, "\u00a0__Host-panel_session=LIVE", 401, 0, []],
+    ["a no-break space before the user name", SERVERS, "theme=dark; \u00a0__Host-user_session=live", 401, 0, []],
+    ["a vertical tab before the admin name", SERVERS, "\u000b__Host-panel_session=LIVE", 401, 0, []],
+    ["a vertical tab before the user name", SERVERS, "theme=dark; \u000b__Host-user_session=live", 401, 0, []],
+    [
+      "a no-break space name ahead of the admin cookie",
+      SERVERS,
+      `\u00a0__Host-panel_session=${STALE_SESSION}; __Host-panel_session=LIVE`,
+      200,
+      0,
+      [],
+    ],
+    [
+      "a no-break space name ahead of the admin cookie",
+      CHECK,
+      `\u00a0__Host-panel_session=${STALE_SESSION}; __Host-panel_session=LIVE`,
+      200,
+      0,
+      [],
+    ],
+    [
+      "a no-break space name ahead of the user cookie",
+      SERVERS,
+      "theme=dark; \u00a0__Host-user_session=gone; __Host-user_session=live",
+      200,
+      0,
+      [],
+    ],
+    ["a longer name ending in the admin name", SERVERS, "x__Host-panel_session=LIVE", 401, 0, []],
+    ["the admin name inside another cookie's value", SERVERS, "theme=__Host-panel_session=LIVE", 401, 0, []],
+    ["a lower-case admin prefix", SERVERS, "__host-panel_session=LIVE", 401, 0, []],
+    ["a lower-case user prefix", SERVERS, "__host-user_session=live", 401, 0, []],
+    // What still counts as the cookie.
+    ["a tab before the admin name", SERVERS, "theme=dark;\t__Host-panel_session=LIVE", 200, 0, []],
+    ["a space after the user value", SERVERS, "__Host-user_session=live ; theme=dark", 200, 0, []],
+    ["an empty user cookie ahead of the real one", SERVERS, "__Host-user_session=; __Host-user_session=live", 200, 0, []],
+    [
+      "two admin cookies of the same name, the first one stale",
+      SERVERS,
+      `__Host-panel_session=${STALE_SESSION}; __Host-panel_session=LIVE`,
+      401,
+      1,
+      [CLEAR_HOST],
+    ],
+    [
+      "two user cookies of the same name, the first one without a session",
+      SERVERS,
+      "__Host-user_session=gone; __Host-user_session=live",
+      401,
+      1,
+      [CLEAR_HOST_USER],
+    ],
   ])("%s on %s", async (_name, route, cookie, status, recorded, cleared) => {
     const res = await app.request(route, { headers: { Cookie: cookie.replace("LIVE", session) } });
     expect(res.status).toBe(status);
@@ -554,6 +608,8 @@ describe("session cookie names in production", () => {
     ["plain names", CHECK, "panel_session=x; user_session=live", []],
     ["prefixed names", SERVERS, "__Host-panel_session=x; __Host-user_session=live", [CLEAR_HOST, CLEAR_HOST_USER]],
     ["prefixed names", CHECK, "__Host-panel_session=x; __Host-user_session=live", [CLEAR_HOST, CLEAR_HOST_USER]],
+    ["look-alike names", SERVERS, "\u00a0__Host-panel_session=x; \u00a0__Host-user_session=live", []],
+    ["look-alike names", CHECK, "\u00a0__Host-panel_session=x; \u00a0__Host-user_session=live", []],
   ])("the 429 of a blocked client with %s on %s clears only prefixed cookies", async (_name, route, cookie, cleared) => {
     block();
     const res = await app.request(route, { headers: { Cookie: cookie } });

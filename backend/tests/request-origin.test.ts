@@ -175,6 +175,8 @@ describe("what counts as carrying a session cookie in production, from another o
     ["__Host-user_session", { Cookie: "__Host-user_session=x" }, REFUSED],
     ["a plain panel_session", { Cookie: "panel_session=x" }, PAST_ORIGIN],
     ["a plain user_session", { Cookie: "user_session=x" }, PAST_ORIGIN],
+    ["a no-break space before the admin name", { Cookie: "\u00a0__Host-panel_session=x" }, PAST_ORIGIN],
+    ["a no-break space before the user name", { Cookie: "theme=dark; \u00a0__Host-user_session=x" }, PAST_ORIGIN],
   ])("%s", async (_name, headers, expected) => {
     expect(await answer(await sendText("POST", "/api/auth/login", { ...headers, Origin: SIBLING }))).toEqual(expected);
   });
