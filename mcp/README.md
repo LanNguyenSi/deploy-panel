@@ -89,9 +89,14 @@ there is no `message`, when it is JSON; without either it reads `no detail`.
 A `404` with the panel's JSON error body stays a plain error, with the
 panel's message when the body has one, the `error` value followed by
 `(HTTP 404)` when it has only an `error`, and `HTTP 404` otherwise.
-The same precedence applies to every other error body: a non-blank
+That precedence applies to JSON error bodies only: a non-blank
 `message` wins, then a non-blank string `error` with the status, then
-`HTTP <status>`; a blank or non-string `error` is not used as text.
+`HTTP <status>`; a blank or non-string `error` is not used as text. A
+body that is not JSON yields the response's status text (for example
+`Internal Server Error`) or `HTTP <status>` when that is blank. The
+detail of a connection error carries no status suffix and reads
+`no detail` when there is none. A request that never got an answer has
+its own text: `could not reach the panel at <url> (...)`.
 
 ### `deploy_app`: compact result by default
 
@@ -207,10 +212,15 @@ block from any other failure.
 
 When the connection to the panel drops during a rollback, a proxy's
 `502`/`503`/`504`, a `404` from in front of the panel, or a network error,
-the tool returns an error in the same style as `deploy_app`'s, but without
-promising a deploy id: `Lost the connection to the panel while rolling
-back <app> on <server> ... The rollback may or may not have started.`
-It points at `deploy_list` for the app (`deploy_list (app <app>, server
-<server>)`) and then at `deploy_status` for the id found there. Every
-other error, such as a `400` or a `404` with the panel's JSON error body,
-is returned unchanged.
+the tool returns an error in the same style as `deploy_app`'s. The
+rollback request answers `202` with a deploy id and the tool then polls,
+so the message depends on when the connection dropped. Before the request
+was answered, no deploy id is known: `Lost the connection to the panel
+while rolling back <app> on <server> ... The rollback may or may not
+have started.` It points at `deploy_list` for the app (`deploy_list (app
+<app>, server <server>)`) and then at `deploy_status` for the id found
+there. While polling, the rollback has started: the message names the
+deploy id the request returned, says the rollback started as deploy
+`<id>`, and points at `deploy_status <id>`; it does not send the caller
+to `deploy_list`. Every other error, such as a `400` or a `404` with the
+panel's JSON error body, is returned unchanged, in either phase.

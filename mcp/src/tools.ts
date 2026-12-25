@@ -39,11 +39,18 @@ function connectionDroppedMessage(e: PanelConnectionError, deployId: string | un
   );
 }
 
-// A rollback has no deploy id to name: the request either answers or the
-// connection drops, and a drop during polling is told the same way. Point
-// at deploy_list for the app so the caller can find the row, without
-// promising a deploy id or a terminal state.
-function rollbackConnectionDroppedMessage(e: PanelConnectionError, server: string, app: string): string {
+// Once the rollback request has answered (202 with a deploy id) the rollback
+// has started, so a drop while polling names that id, like deploy_app does.
+// A drop before the request was answered names no id: the rollback may or
+// may not have started, so point at deploy_list for the app.
+function rollbackConnectionDroppedMessage(e: PanelConnectionError, deployId: string | undefined, server: string, app: string): string {
+  if (deployId) {
+    return (
+      `Lost the connection to the panel while waiting for the rollback of ${app} on ${server} (deploy ${deployId}): ${e.message}. ` +
+      `The rollback started as deploy ${deployId}. ` +
+      `Check deploy_status ${deployId} for its result.`
+    );
+  }
   return (
     `Lost the connection to the panel while rolling back ${app} on ${server}: ${e.message}. ` +
     `The rollback may or may not have started. ` +
@@ -365,8 +372,10 @@ export function registerTools(server: McpServer, client: DeployPanelClient) {
       wait: z.boolean().optional().describe("Wait for rollback to complete (default: true)"),
     },
     async ({ server, app, to_commit, wait }) => {
+      let deployId: string | undefined;
       try {
         const { deploy } = await client.rollback(server, app, to_commit);
+        deployId = deploy.id;
 
         if (wait === false) {
           return text({ message: "Rollback started", deployId: deploy.id, status: deploy.status });
@@ -375,7 +384,7 @@ export function registerTools(server: McpServer, client: DeployPanelClient) {
         const result = await client.pollDeploy(deploy.id);
         return text(result.deploy);
       } catch (e) {
-        if (e instanceof PanelConnectionError) return error(new Error(rollbackConnectionDroppedMessage(e, server, app)));
+        if (e instanceof PanelConnectionError) return error(new Error(rollbackConnectionDroppedMessage(e, deployId, server, app)));
         return error(e);
       }
     },

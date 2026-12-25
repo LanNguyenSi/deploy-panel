@@ -1058,52 +1058,102 @@ describe("deploy_rollback", () => {
   });
 
   describe("connection dropped", () => {
-    it.each([502, 503, 504])("a proxy HTTP %i on the rollback request points at deploy_list for the app", async (status) => {
-      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(jsonResponse({ message: "upstream gone" }, status));
+    type Drop =
+      | { kind: "json"; body: unknown; status: number }
+      | { kind: "raw"; response: Response }
+      | { kind: "reject"; error: unknown };
+
+    function mockDrop(drop: Drop) {
+      const spy = vi.spyOn(globalThis, "fetch");
+      if (drop.kind === "json") spy.mockResolvedValueOnce(jsonResponse(drop.body, drop.status));
+      else if (drop.kind === "raw") spy.mockResolvedValueOnce(drop.response);
+      else spy.mockRejectedValueOnce(drop.error);
+    }
+
+    // A drop before the rollback request is answered: no deploy id is known,
+    // so the whole message says the rollback may or may not have started and
+    // points at deploy_list for the app.
+    const requestDrops: Array<{ label: string; drop: Drop; detail: string }> = [
+      ...[502, 503, 504].map((status) => ({
+        label: `a proxy HTTP ${status} on the rollback request`,
+        drop: { kind: "json", body: { message: "upstream gone" }, status } as Drop,
+        detail: `the panel answered HTTP ${status} (upstream gone)`,
+      })),
+      {
+        label: "a non-JSON 404 from in front of the panel on the rollback request",
+        drop: {
+          kind: "raw",
+          response: new Response("Not Found", { status: 404, statusText: "Not Found", headers: { "content-type": "text/plain" } }),
+        } as Drop,
+        detail: "the panel answered HTTP 404 (Not Found)",
+      },
+      {
+        label: "a network error on the rollback request",
+        drop: { kind: "reject", error: new TypeError("network down") } as Drop,
+        detail: `could not reach the panel at ${API_URL} (network down)`,
+      },
+    ];
+
+    it.each(requestDrops)("a drop of the request ($label) says no id is known and points at deploy_list", async ({ drop, detail }) => {
+      mockDrop(drop);
 
       const result = await cb({ server: "srv-1", app: "app-1" });
 
       expect(result.isError).toBe(true);
-      const message: string = textOf(result).error;
-      expect(message).toContain("Lost the connection to the panel");
-      expect(message).toContain(`HTTP ${status}`);
-      expect(message).toContain("upstream gone");
-      expect(message).toContain("deploy_list (app app-1, server srv-1)");
-      expect(message).not.toContain("replaces the panel itself");
+      expect(textOf(result)).toEqual({
+        error:
+          `Lost the connection to the panel while rolling back app-1 on srv-1: ${detail}. ` +
+          `The rollback may or may not have started. ` +
+          `Look for it with deploy_list (app app-1, server srv-1) and check deploy_status for its id.`,
+      });
     });
 
-    it("a non-JSON 404 from in front of the panel points at deploy_list, not at a deploy id", async () => {
-      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-        new Response("Not Found", { status: 404, statusText: "Not Found", headers: { "content-type": "text/plain" } }),
-      );
+    // A drop while polling: the request already answered with deploy d9, so
+    // the whole message names that id and points at deploy_status d9.
+    const started = () =>
+      jsonResponse({ deploy: { id: "d9", status: "running", server: "srv-1", app: "app-1", triggeredBy: "agent" } });
+
+    const pollDrops: Array<{ label: string; drop: Drop; detail: string }> = [
+      {
+        label: "a network error while polling",
+        drop: { kind: "reject", error: new TypeError("fetch failed") } as Drop,
+        detail: `could not reach the panel at ${API_URL} (fetch failed)`,
+      },
+      {
+        label: "a proxy 502 with an empty status text while polling",
+        drop: { kind: "raw", response: new Response("", { status: 502, statusText: "" }) } as Drop,
+        detail: "the panel answered HTTP 502 (no detail)",
+      },
+      {
+        label: "a non-JSON 404 from in front of the panel while polling",
+        drop: {
+          kind: "raw",
+          response: new Response("Not Found", { status: 404, statusText: "Not Found", headers: { "content-type": "text/plain" } }),
+        } as Drop,
+        detail: "the panel answered HTTP 404 (Not Found)",
+      },
+    ];
+
+    it.each(pollDrops)("a drop while polling ($label) names the deploy id and points at deploy_status", async ({ drop, detail }) => {
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(started());
+      mockDrop(drop);
 
       const result = await cb({ server: "srv-1", app: "app-1" });
 
       expect(result.isError).toBe(true);
-      const message: string = textOf(result).error;
-      expect(message).toContain("HTTP 404");
-      expect(message).toContain("deploy_list (app app-1, server srv-1)");
-    });
-
-    it("a drop while polling points at deploy_list and names no deploy id", async () => {
-      vi.spyOn(globalThis, "fetch")
-        .mockResolvedValueOnce(jsonResponse({ deploy: { id: "d9", status: "running", server: "srv-1", app: "app-1", triggeredBy: "agent" } }))
-        .mockRejectedValueOnce(new TypeError("fetch failed"));
-
-      const result = await cb({ server: "srv-1", app: "app-1" });
-
-      expect(result.isError).toBe(true);
-      const message: string = textOf(result).error;
-      expect(message).toContain("deploy_list (app app-1, server srv-1)");
-      expect(message).not.toContain("d9");
-      expect(message).not.toContain("deploy_status d9");
+      expect(textOf(result)).toEqual({
+        error:
+          `Lost the connection to the panel while waiting for the rollback of app-1 on srv-1 (deploy d9): ${detail}. ` +
+          `The rollback started as deploy d9. ` +
+          `Check deploy_status d9 for its result.`,
+      });
     });
 
     it.each([
       ["a plain 400 from the panel", jsonResponse({ message: "bad request" }, 400), "bad request"],
       ["a panel 404 with a message", jsonResponse({ error: "not_found", message: 'App "a" not found' }, 404), 'App "a" not found'],
       ["a panel 404 with only an error", jsonResponse({ error: "not_found" }, 404), "not_found (HTTP 404)"],
-    ])("an ordinary error stays unchanged: %s", async (_label, response, expected) => {
+    ])("an ordinary error on the request stays unchanged: %s", async (_label, response, expected) => {
       vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(response);
 
       const result = await cb({ server: "s", app: "a" });
@@ -1111,18 +1161,17 @@ describe("deploy_rollback", () => {
       expect(result.isError).toBe(true);
       expect(textOf(result)).toEqual({ error: expected });
     });
-  });
 
-  it("wraps a rejected fetch (network error) into an isError result instead of throwing", async () => {
-    vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(new TypeError("network down"));
+    it("an ordinary error while polling stays unchanged", async () => {
+      vi.spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce(started())
+        .mockResolvedValueOnce(jsonResponse({ error: "not_found", message: 'Deploy "d9" not found' }, 404));
 
-    const result = await cb({ server: "s", app: "a" });
+      const result = await cb({ server: "srv-1", app: "app-1" });
 
-    expect(result.isError).toBe(true);
-    const message: string = textOf(result).error;
-    expect(message).toContain("Lost the connection to the panel");
-    expect(message).toContain(`could not reach the panel at ${API_URL} (network down)`);
-    expect(message).toContain("deploy_list (app a, server s)");
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toEqual({ error: 'Deploy "d9" not found' });
+    });
   });
 });
 
