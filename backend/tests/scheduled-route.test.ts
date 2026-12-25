@@ -362,6 +362,8 @@ describe("scheduled POST / — server identifier", () => {
     ["number", 42],
     ["string", "prod"],
     ["array", ["prod"]],
+    ["boolean true", true],
+    ["boolean false", false],
   ])("POST / with a %s body: 400 before any server lookup, no row created", async (_shape, body) => {
     useServers(mine);
 
@@ -380,7 +382,10 @@ describe("scheduled POST / — server identifier", () => {
 
   it.each<[string, string]>([
     ["a NUL character", "bad\u0000name"],
-    ["a lone surrogate", "\ud800"],
+    ["a lone high surrogate at the end", "\ud800"],
+    ["a lone low surrogate", "\udc00"],
+    ["a high surrogate before an ordinary character", "\ud800x"],
+    ["a lone high surrogate at the top of the range", "\udbff"],
   ])("POST /: a server value with %s answers 404 like an unknown server, without a lookup", async (_case, server) => {
     useServers(mine);
 
