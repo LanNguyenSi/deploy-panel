@@ -93,6 +93,21 @@ export const AMBIGUOUS_SERVER_BODY = {
   message: "More than one server has this name. Use the server id instead.",
 } as const;
 
+/** Whether the string holds a high surrogate without its low half, or a low half alone. */
+function hasLoneSurrogate(identifier: string): boolean {
+  for (let i = 0; i < identifier.length; i++) {
+    const code = identifier.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = identifier.charCodeAt(i + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
+      i++;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Resolve a server id or name from request input to at most one Server the
  * actor may use. The ownership filter is part of both queries. An id match
@@ -108,6 +123,11 @@ export async function findOwnedServerByIdOrName(
   actor: ActorContext,
   identifier: string,
 ): Promise<ServerResolution> {
+  // A NUL character or a lone surrogate cannot be sent to the database, so
+  // such a value can only ever be an unknown server: answer `not_found`
+  // without querying, the same answer a missing server gets.
+  if (identifier.includes("\0") || hasLoneSurrogate(identifier)) return { kind: "not_found" };
+
   const byId = await prisma.server.findFirst({
     where: serverOwnershipWhere(actor, { id: identifier }),
   });

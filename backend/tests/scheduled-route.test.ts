@@ -356,6 +356,52 @@ describe("scheduled POST / — server identifier", () => {
     expect(mServer.findMany).not.toHaveBeenCalled();
     expect(mScheduled.create).not.toHaveBeenCalled();
   });
+
+  it.each<[string, unknown]>([
+    ["null", null],
+    ["number", 42],
+    ["string", "prod"],
+    ["array", ["prod"]],
+  ])("POST / with a %s body: 400 before any server lookup, no row created", async (_shape, body) => {
+    useServers(mine);
+
+    const res = await appFor(userA).request("/", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "bad_request", message: "Request body must be a JSON object" });
+    expect(mServer.findFirst).not.toHaveBeenCalled();
+    expect(mServer.findMany).not.toHaveBeenCalled();
+    expect(mScheduled.create).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, string]>([
+    ["a NUL character", "bad\u0000name"],
+    ["a lone surrogate", "\ud800"],
+  ])("POST /: a server value with %s answers 404 like an unknown server, without a lookup", async (_case, server) => {
+    useServers(mine);
+
+    const res = await schedule(userA, { server });
+
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: "not_found", message: `Server "${server}" not found` });
+    expect(mServer.findFirst).not.toHaveBeenCalled();
+    expect(mServer.findMany).not.toHaveBeenCalled();
+    expect(mScheduled.create).not.toHaveBeenCalled();
+  });
+
+  it("POST /: a normal unknown server name still runs the lookup and answers 404", async () => {
+    useServers(mine);
+
+    const res = await schedule(userA, { server: "nobodys" });
+
+    expect(res.status).toBe(404);
+    expect(mServer.findFirst).toHaveBeenCalled();
+    expect(mScheduled.create).not.toHaveBeenCalled();
+  });
 });
 
 // ── GET / — ownership filtering ──────────────────────────────────────────────
