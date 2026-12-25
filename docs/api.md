@@ -2,6 +2,8 @@
 
 All endpoints are served by the Hono backend on `PORT` (default `3001`) and prefixed with `/api`. The UI uses the bare `/api/...` paths with cookie-session auth; CI/CD pipelines should use `/api/v1/...` with a `dp_` API key (recommended) or the `PANEL_TOKEN` as a Bearer token.
 
+A request under `/api` that changes state can be refused before any route with `403` `origin_not_allowed` (it carries a session cookie and does not come from the panel's own origin) or `415` `unsupported_media_type` (its body is not sent with `Content-Type: application/json`, for example `curl -d` without that header): see [Requests that change state](configuration.md#requests-that-change-state).
+
 ## Health
 
 | Method | Path                | Description                                                                 |

@@ -14,6 +14,7 @@ import { v1Router } from "./routes/v1.js";
 import { apiKeysRouter } from "./routes/api-keys.js";
 import { ENV_REPLACE_MAX_BODY_BYTES } from "./routes/apps.js";
 import { requireAuth, requirePanelAuth } from "./middleware/auth.js";
+import { requestOrigin } from "./middleware/request-origin.js";
 import { trimTrailingSlashes } from "./lib/origin.js";
 import { stripQuery } from "./lib/request-log.js";
 
@@ -46,16 +47,23 @@ export function createApp(corsOrigins: string) {
     c.header("X-Frame-Options", "DENY");
   });
 
+  // Each entry is trimmed of surrounding whitespace and of trailing
+  // slashes: a browser never sends a trailing slash in Origin, so a
+  // configured "https://panel.example/" must still match the origin.
+  const allowedOrigins = corsOrigins.split(",").map((s) => trimTrailingSlashes(s.trim()));
+
   app.use(
     "*",
     cors({
-      // Each entry is trimmed of surrounding whitespace and of trailing
-      // slashes: a browser never sends a trailing slash in Origin, so a
-      // configured "https://panel.example/" must still match the origin.
-      origin: corsOrigins.split(",").map((s) => trimTrailingSlashes(s.trim())),
+      origin: allowedOrigins,
       credentials: true,
     }),
   );
+
+  // Every state-changing /api request passes this before any route,
+  // /api/auth included: with a session cookie only from one of the origins
+  // above, and a body only as JSON (middleware/request-origin.ts).
+  app.use("/api/*", requestOrigin(allowedOrigins));
 
   const globalBodyLimit = bodyLimit({
     maxSize: MAX_API_REQUEST_BODY_BYTES,
