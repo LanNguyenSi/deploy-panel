@@ -103,6 +103,8 @@ describe("DeployPanelClient connection failures", () => {
     ["a JSON string", jsonResponse("not found", 404)],
     ["a JSON array", jsonResponse([], 404)],
     ["blank error and message fields", jsonResponse({ error: " ", message: "" }, 404)],
+    ["a non-string error field", jsonResponse({ error: { code: 404 } }, 404)],
+    ["a non-string message field", jsonResponse({ message: 5 }, 404)],
   ])("a 404 with %s is not the panel's own and is a connection error naming HTTP 404", async (_label, response) => {
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(response);
 

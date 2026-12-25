@@ -83,8 +83,11 @@ proof). When the connection drops before the panel returned an id, the message
 says so and points at `deploy_list` for the app. Any tool error carries a
 non-empty message: a proxy's `502`/`503`/`504` without a body, and a `404`
 without the panel's JSON error body, read
-`the panel answered HTTP 502 (no detail)` / `the panel answered HTTP 404 (no detail)`.
-A `404` with the panel's JSON error body keeps the panel's message.
+`the panel answered HTTP 404 (Not Found)` over HTTP/1.1, where the
+parenthesis holds the status text when there is one and `no detail`
+otherwise (the same holds for `502`, `503` and `504`).
+A `404` with the panel's JSON error body stays a plain error, with the
+panel's message when the body has one and `HTTP 404` otherwise.
 
 ### `deploy_app`: compact result by default
 
