@@ -55,6 +55,17 @@ function isValidRollbackTarget(value: unknown): boolean {
   return typeof value === "string" && COMMIT_SHA_PATTERN.test(value);
 }
 
+// What a rollback keeps of the relay's `historyWarning` (same rule in
+// routes/apps.ts and for deploys in lib/stream-deploy.ts): a non-blank string,
+// NUL characters removed (the column cannot hold them), cut like the output of
+// a step. Local rather than imported so it stays available where the stream
+// module is replaced in a test.
+function keptHistoryWarning(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const text = value.replaceAll("\u0000", "").slice(0, 8000);
+  return text.trim() === "" ? undefined : text;
+}
+
 // The answer for a server identifier that did not resolve to one server.
 function serverRefusal(c: Context<Env>, kind: "not_found" | "ambiguous", identifier: string) {
   if (kind === "ambiguous") return c.json(AMBIGUOUS_SERVER_BODY, 409);
@@ -240,6 +251,7 @@ v1Router.get("/deploy/:id", async (c) => {
       duration: deploy.duration,
       outcome: classifyDeployLogOutcome(deploy.status, deploy.log),
       steps,
+      historyWarning: deploy.historyWarning ?? undefined,
       triggeredBy: deploy.triggeredBy,
       createdAt: deploy.createdAt,
     },
@@ -428,6 +440,7 @@ v1Router.post("/rollback", async (c) => {
       const raw = await relayRequest<
         { success?: boolean; commitBefore?: string; commitAfter?: string } & {
           result?: { success?: boolean; commitBefore?: string; commitAfter?: string };
+          historyWarning?: unknown;
         }
       >({
         serverId: srv.id,
@@ -453,6 +466,7 @@ v1Router.post("/rollback", async (c) => {
           commitBefore: payload.commitBefore,
           commitAfter: payload.commitAfter,
           log: JSON.stringify(raw),
+          historyWarning: keptHistoryWarning(raw.historyWarning),
         },
       });
 

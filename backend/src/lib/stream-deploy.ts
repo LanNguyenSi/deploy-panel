@@ -174,6 +174,8 @@ export interface FinalizeDeployOpts {
   commitAfter?: string | null;
   duration?: number | null;
   steps: Step[];
+  /** The relay's `historyWarning` as received, unchecked (see keptHistoryWarning). */
+  historyWarning?: unknown;
 }
 
 /**
@@ -235,6 +237,7 @@ export async function finalizeDeploy(opts: FinalizeDeployOpts): Promise<void> {
       commitAfter: opts.commitAfter,
       duration: opts.duration,
       log: JSON.stringify(steps),
+      historyWarning: keptHistoryWarning(opts.historyWarning),
     },
   });
   // A failed deploy whose relay rolled back AND passed its `rollback: health
@@ -537,6 +540,7 @@ export async function streamDeploy(opts: {
         commitAfter: data?.result?.commitAfter ?? data?.deploy?.commitAfter ?? null,
         duration,
         steps: [...steps, ...jsonSteps],
+        historyWarning: data?.historyWarning,
       });
       return;
     }
@@ -741,6 +745,19 @@ const NEWLINE_BYTE = 0x0a;
 const STEP_OUTPUT_MAX_CHARS = 8000;
 
 /**
+ * The relay's `historyWarning` as it is stored and answered: a non-blank
+ * string, cut like the output of a step. Anything else is dropped. NUL
+ * characters are removed, because the database column cannot hold them and
+ * the write that finishes the deploy must not fail on the relay's text.
+ * The two rollback routes (routes/apps.ts, routes/v1.ts) keep the same rule.
+ */
+function keptHistoryWarning(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const text = value.replaceAll("\u0000", "").slice(0, STEP_OUTPUT_MAX_CHARS);
+  return text.trim() === "" ? undefined : text;
+}
+
+/**
  * Bounds of the step list the stream accumulates and writes to the database
  * after every step event (the output of one step is capped separately above):
  * at most STEP_LOG_MAX_ENTRIES entries, the omission entry included, and a
@@ -921,6 +938,7 @@ async function handleEvent(
       commitAfter: data.commitAfter,
       duration: data.durationMs,
       steps: data.steps ?? steps,
+      historyWarning: data.historyWarning,
     });
   } else if (event === "blocked") {
     await finalizeBlockedDeploy({

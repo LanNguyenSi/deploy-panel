@@ -594,6 +594,36 @@ describe("streamDeploy: relay response handling", () => {
     fetchSpy.mockRestore();
   });
 
+  // The relay's `historyWarning` rides on its plain answer and on the `done` event.
+  const historyWarningValues: Array<[string, unknown, string | undefined]> = [
+    ["a warning", "history entry for thd was not saved (ENOSPC)", "history entry for thd was not saved (ENOSPC)"],
+    ["no field", undefined, undefined],
+    ["null", null, undefined],
+    ["a blank string", "  \n ", undefined],
+    ["a number", 7, undefined],
+    ["an object", { message: "not saved" }, undefined],
+    ["a string over the step output cap", "w".repeat(8001), "w".repeat(8000)],
+    ["a string with NUL characters", "not\u0000 saved", "not saved"],
+  ];
+  const historyWarningAnswers: Array<[string, (historyWarning: unknown) => Response]> = [
+    ["plain answer", (historyWarning) => jsonResponse({ deploy: { status: "success" }, result: { success: true, steps: [] }, historyWarning })],
+    ["stream `done` event", (historyWarning) => sseResponse(`event: done\ndata: ${JSON.stringify({ success: true, steps: [], historyWarning })}\n\n`)],
+  ];
+
+  describe.each(historyWarningAnswers)("history warning of the %s", (_shape, answer) => {
+    it.each(historyWarningValues)("%s: the finished deploy row keeps only usable text", async (_label, sent, stored) => {
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(answer(sent));
+
+      await streamDeploy(baseOpts);
+
+      const { data } = lastCall(mDeployUpdate);
+      expect(data.status).toBe("success");
+      expect(data.historyWarning).toBe(stored);
+
+      fetchSpy.mockRestore();
+    });
+  });
+
   describe("status restored after a blocked deploy", () => {
     const blockedSse = () => sseResponse(`event: blocked\ndata: ${JSON.stringify(blockedPreflight)}\n\n`);
     const okLog = JSON.stringify([{ name: "deploy", status: "success", durationMs: 1 }]);

@@ -103,6 +103,7 @@ import {
 import { recoverStuckDeploys } from "../src/lib/startup.js";
 import { v1Router } from "../src/routes/v1.js";
 import { appsRouter } from "../src/routes/apps.js";
+import { deploysRouter } from "../src/routes/deploys.js";
 import { provisionAndCheckAppSecrets } from "../src/lib/provision-secrets.js";
 import { ConnectDeniedError } from "../src/lib/connect-guard.js";
 import { __resetSecretCryptoStateForTests, encryptSecretValue } from "../src/lib/secret-crypto.js";
@@ -1291,6 +1292,64 @@ describe("v1 GET /deploy/:id — steps normalisation", () => {
   });
 });
 
+// The three routes that answer one stored deploy row: the v1 API, the panel's
+// history detail and the app's deploy status the live view polls.
+describe("deploy detail answers carry the stored history warning", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const row = (historyWarning: string | null) => ({
+    id: "deploy-1",
+    status: "success",
+    serverId: "srv-a",
+    appId: "app-a",
+    commitBefore: null,
+    commitAfter: null,
+    duration: null,
+    log: null,
+    triggeredBy: "panel",
+    createdAt: new Date(),
+    historyWarning,
+    app: { name: "my-app", repoUrl: null, branch: "main" },
+    server: { name: "my-server", host: "a.example", userId: "user-a" },
+  });
+  const panel = () => {
+    const app = new Hono<ActorVars>();
+    app.use("/*", async (c, next) => {
+      c.set("userId", "user-a");
+      c.set("isAdmin", false);
+      await next();
+    });
+    app.route("/api/deploys", deploysRouter as any);
+    app.route("/api/servers/:serverId/apps", appsRouter as any);
+    return app;
+  };
+  const routes: Array<[string, () => Response | Promise<Response>]> = [
+    ["GET /api/v1/deploy/:id", () => appFor({ userId: "user-a", isAdmin: false }).request("/deploy/deploy-1")],
+    ["GET /api/deploys/:id", () => panel().request("/api/deploys/deploy-1")],
+    ["GET /api/servers/:serverId/apps/:name/deploys/:deployId", () => panel().request("/api/servers/srv-a/apps/my-app/deploys/deploy-1")],
+  ];
+
+  describe.each(routes)("%s", (_route, get) => {
+    it.each<[string, string | null]>([
+      ["a row with a warning", "history entry for my-app was not saved (ENOSPC)"],
+      ["a row without one", null],
+    ])("%s", async (_label, stored) => {
+      mDeploy.findUnique.mockResolvedValue(row(stored));
+      mDeploy.findFirst.mockResolvedValue(row(stored));
+
+      const res = await get();
+
+      expect(res.status).toBe(200);
+      const { deploy } = (await res.json()) as { deploy: Record<string, unknown> };
+      expect(deploy.id).toBe("deploy-1");
+      if (stored) expect(deploy.historyWarning).toBe(stored);
+      else expect(deploy).not.toHaveProperty("historyWarning");
+    });
+  });
+});
+
 // ── POST /rollback ────────────────────────────────────────────────────────────
 
 describe("v1 POST /rollback — owned server flow", () => {
@@ -1477,6 +1536,28 @@ describe("v1 POST /rollback: agent-relay result shape", () => {
     expect(updateData.status).toBe("rolled_back");
     expect(updateData.commitBefore).toBe("abc");
     expect(updateData.commitAfter).toBe("def");
+  });
+
+  it.each<[string, unknown, string | undefined]>([
+    ["a warning", "history entry for my-app was not saved (EISDIR)", "history entry for my-app was not saved (EISDIR)"],
+    ["no field", undefined, undefined],
+    ["an object", { message: "not saved" }, undefined],
+    ["a blank string", " ", undefined],
+    ["a string over the cap", "w".repeat(8001), "w".repeat(8000)],
+    ["a string with NUL characters", "not\u0000 saved", "not saved"],
+  ])("history warning, %s: the rollback row keeps only usable text", async (_label, sent, stored) => {
+    vi.mocked(relayRequest).mockResolvedValue({ success: true, historyWarning: sent });
+
+    const res = await appFor({ userId: "user-a", isAdmin: false }).request("/rollback", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ server: "my-server", app: "my-app" }),
+    });
+
+    expect(res.status).toBe(202);
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(mDeploy.update.mock.calls[0][0].data.historyWarning).toBe(stored);
   });
 });
 
