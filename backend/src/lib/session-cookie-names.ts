@@ -18,18 +18,31 @@ export function sessionCookieNames(secure: boolean): { panel: string; user: stri
 }
 
 /**
+ * `part` without the spaces and tabs at its two ends. An index scan: a pattern
+ * anchored at the end of a string would not be linear.
+ */
+function stripSpacesAndTabs(part: string): string {
+  let from = 0;
+  let to = part.length;
+  while (from < to && (part[from] === " " || part[from] === "\t")) from++;
+  while (to > from && (part[to - 1] === " " || part[to - 1] === "\t")) to--;
+  return part.slice(from, to);
+}
+
+/**
  * The values of the cookies called `name` in a Cookie header, in header order.
  * The name must match exactly, letter case included. Only spaces and tabs are
  * removed around a `name=value` pair: any other character, white space or not,
  * is part of the name or the value, as it is for the browser that enforces the
- * prefix rules. A value is everything after the first `=`, not decoded.
+ * prefix rules. A value is everything after the first `=`, not decoded. It
+ * works in time linear in the length of the header.
  */
 export function cookieValues(cookieHeader: string | undefined | null, name: string): string[] {
   if (!cookieHeader) return [];
   const start = `${name}=`;
   return cookieHeader
     .split(";")
-    .map((part) => part.replace(/^[ \t]+|[ \t]+$/g, ""))
+    .map(stripSpacesAndTabs)
     .filter((pair) => pair.startsWith(start))
     .map((pair) => pair.slice(start.length));
 }

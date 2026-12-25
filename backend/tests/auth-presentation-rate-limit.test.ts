@@ -576,9 +576,12 @@ describe("session cookie names in production", () => {
     ["the admin name inside another cookie's value", SERVERS, "theme=__Host-panel_session=LIVE", 401, 0, []],
     ["a lower-case admin prefix", SERVERS, "__host-panel_session=LIVE", 401, 0, []],
     ["a lower-case user prefix", SERVERS, "__host-user_session=live", 401, 0, []],
+    ["the admin name behind a comma", SERVERS, "theme=1, __Host-panel_session=LIVE", 401, 0, []],
+    ["the user name behind a comma", SERVERS, "theme=1, __Host-user_session=live", 401, 0, []],
     // What still counts as the cookie.
     ["a tab before the admin name", SERVERS, "theme=dark;\t__Host-panel_session=LIVE", 200, 0, []],
     ["a space after the user value", SERVERS, "__Host-user_session=live ; theme=dark", 200, 0, []],
+    ["a tab after the user value", SERVERS, "__Host-user_session=live\t; theme=dark", 200, 0, []],
     ["an empty user cookie ahead of the real one", SERVERS, "__Host-user_session=; __Host-user_session=live", 200, 0, []],
     [
       "two admin cookies of the same name, the first one stale",
@@ -602,6 +605,19 @@ describe("session cookie names in production", () => {
     expect(failures()).toBe(recorded);
     expect(setCookies(res)).toEqual(cleared);
   });
+
+  // The bound is far above what a linear reader needs, also on a slow machine,
+  // and far below what one whose time grows with the square of the length does.
+  it("answers a very long Cookie header within the time bound", async () => {
+    const header = `theme=a${" ".repeat(100_000)}b`;
+    const before = performance.now();
+    const res = await app.request(SERVERS, { headers: { Cookie: header } });
+    const elapsed = performance.now() - before;
+    expect(res.status).toBe(401);
+    expect(failures()).toBe(0);
+    expect(setCookies(res)).toEqual([]);
+    expect(elapsed).toBeLessThan(2000);
+  }, 120_000);
 
   it.each<[string, string, string, string[]]>([
     ["plain names", SERVERS, "panel_session=x; user_session=live", []],
