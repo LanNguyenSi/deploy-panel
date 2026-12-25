@@ -2,6 +2,8 @@
 
 <!-- Add new entries at the top, newest first. -->
 
+- 2026-12-25T08:59:10Z, `GET /api/audit`, `GET /api/deploys` and `GET /api/v1/deploys` read `limit` and `offset` by one rule and answer 400 for a value that is not decimal digits or an offset above 2147483647 (`backend/src/lib/pagination.ts`, the three routes, `docs/api.md`): both docs read against the change, their statements on how `routes/v1.ts` serves a deploy row and on `docs/api.md` hold. Re-stamped: app-secrets-config-footgun.md, deploy-outcome-trust-chain.md.
+
 - 2026-12-25T08:47:14Z, a server id or name now resolves among the servers the caller can see, an id match before a name match, and a name that several of them share answers 409 `ambiguous_server` (`backend/src/lib/ownership.ts`, `backend/src/routes/v1.ts`, `backend/src/routes/scheduled.ts`, `docs/api.md`): `auth-and-ownership-model.md` describes the new resolution; the two other docs read against the change, their statements on the rollback routes of `routes/v1.ts` and on `docs/api.md` hold. Re-stamped: app-secrets-config-footgun.md, auth-and-ownership-model.md, deploy-outcome-trust-chain.md.
 
 - 2026-12-25T08:35:19Z, the MCP client reports a `404` that is not the panel's own JSON error like a dropped connection (`mcp/src/client.ts`, a comment in `mcp/src/tools.ts`): `deploy-outcome-trust-chain.md` read against the change, its paragraph on a self-deploy now names the 404 case next to 502, 503 and 504. `backend/src/lib/deploy-target.ts` has not changed since the entry of 2026-12-24T09:52:08Z below, which checked it; its commit is dated after that stamp. Re-stamped: deploy-outcome-trust-chain.md.

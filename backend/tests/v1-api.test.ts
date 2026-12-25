@@ -417,6 +417,116 @@ describe("v1 GET /deploys — ownership filtering", () => {
   });
 });
 
+// The same limit/offset rule as the other list routes: absent or empty means
+// the default (50/0), decimal digits only, anything else is a 400 and no
+// rows are read. The mocked findMany ignores take/skip, so the assertions
+// are on the take/skip it received, the status and the body.
+describe("v1 GET /deploys — pagination", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mDeploy.findMany.mockResolvedValue([]);
+    mDeploy.count.mockResolvedValue(7);
+  });
+
+  for (const param of ["limit", "offset"] as const) {
+    for (const value of ["abc", "-1", "1.5", "1e3", "Infinity", "0x10", " 5", "5 ", "+5"]) {
+      it(`${param}=${JSON.stringify(value)}: 400 bad_request naming ${param}, no read`, async () => {
+        const res = await appFor({ userId: null, isAdmin: true }).request(
+          `/deploys?${param}=${encodeURIComponent(value)}`,
+        );
+        expect(res.status).toBe(400);
+        const body = (await res.json()) as { error: string; message: string };
+        expect(body.error).toBe("bad_request");
+        expect(body.message).toContain(param);
+        expect(mDeploy.findMany).not.toHaveBeenCalled();
+        expect(mDeploy.count).not.toHaveBeenCalled();
+      });
+    }
+  }
+
+  it("absent limit/offset: defaults 50/0", async () => {
+    const res = await appFor({ userId: null, isAdmin: true }).request("/deploys");
+    expect(res.status).toBe(200);
+    const arg = mDeploy.findMany.mock.calls[0]?.[0];
+    expect(arg.take).toBe(50);
+    expect(arg.skip).toBe(0);
+    expect(((await res.json()) as { total: number }).total).toBe(7);
+  });
+
+  it("empty limit/offset: defaults 50/0", async () => {
+    const res = await appFor({ userId: null, isAdmin: true }).request("/deploys?limit=&offset=");
+    expect(res.status).toBe(200);
+    const arg = mDeploy.findMany.mock.calls[0]?.[0];
+    expect(arg.take).toBe(50);
+    expect(arg.skip).toBe(0);
+  });
+
+  it("bad limit with valid offset: 400 bad_request naming limit, no read", async () => {
+    const res = await appFor({ userId: null, isAdmin: true }).request("/deploys?limit=abc&offset=1");
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error: string; message: string };
+    expect(body.error).toBe("bad_request");
+    expect(body.message).toContain("limit");
+    expect(mDeploy.findMany).not.toHaveBeenCalled();
+    expect(mDeploy.count).not.toHaveBeenCalled();
+  });
+
+  it("limit=0: take 0 with the correct total", async () => {
+    const res = await appFor({ userId: null, isAdmin: true }).request("/deploys?limit=0");
+    expect(res.status).toBe(200);
+    expect(mDeploy.findMany.mock.calls[0]?.[0].take).toBe(0);
+    expect(((await res.json()) as { total: number }).total).toBe(7);
+  });
+
+  it("limit above the maximum, however large: capped at 200", async () => {
+    for (const value of ["201", "999999999999999999999999999999"]) {
+      vi.clearAllMocks();
+      mDeploy.findMany.mockResolvedValue([]);
+      mDeploy.count.mockResolvedValue(7);
+      const res = await appFor({ userId: null, isAdmin: true }).request(`/deploys?limit=${value}`);
+      expect(res.status).toBe(200);
+      expect(mDeploy.findMany.mock.calls[0]?.[0].take).toBe(200);
+    }
+  });
+
+  it("offset=2147483647 applied; 2147483648 is 400", async () => {
+    const ok = await appFor({ userId: null, isAdmin: true }).request("/deploys?offset=2147483647");
+    expect(ok.status).toBe(200);
+    expect(mDeploy.findMany.mock.calls[0]?.[0].skip).toBe(2147483647);
+
+    vi.clearAllMocks();
+    mDeploy.findMany.mockResolvedValue([]);
+    mDeploy.count.mockResolvedValue(7);
+    const res = await appFor({ userId: null, isAdmin: true }).request("/deploys?offset=2147483648");
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error: string; message: string };
+    expect(body.error).toBe("bad_request");
+    expect(body.message).toContain("offset");
+    expect(mDeploy.findMany).not.toHaveBeenCalled();
+
+    vi.clearAllMocks();
+    mDeploy.findMany.mockResolvedValue([]);
+    mDeploy.count.mockResolvedValue(7);
+    const huge = await appFor({ userId: null, isAdmin: true }).request(
+      `/deploys?offset=${"9".repeat(400)}`,
+    );
+    expect(huge.status).toBe(400);
+    const hugeBody = (await huge.json()) as { error: string; message: string };
+    expect(hugeBody.error).toBe("bad_request");
+    expect(hugeBody.message).toContain("offset");
+    expect(mDeploy.findMany).not.toHaveBeenCalled();
+    expect(mDeploy.count).not.toHaveBeenCalled();
+  });
+
+  it("explicit limit and offset applied", async () => {
+    const res = await appFor({ userId: null, isAdmin: true }).request("/deploys?limit=25&offset=10");
+    expect(res.status).toBe(200);
+    const arg = mDeploy.findMany.mock.calls[0]?.[0];
+    expect(arg.take).toBe(25);
+    expect(arg.skip).toBe(10);
+  });
+});
+
 // GET /deploys?app=<name>: filters by the related App's NAME (app_id stays
 // the id filter). App.name is unique per server, not globally (schema.prisma),
 // so without server_id several same-named apps on different servers all

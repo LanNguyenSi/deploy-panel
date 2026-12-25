@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { prisma } from "../lib/prisma.js";
 import { getActorContext } from "../lib/ownership.js";
 import { classifyDeployLogOutcome, isPreflightBlockedDeployLog } from "../lib/deploy-log.js";
+import { parsePagination } from "../lib/pagination.js";
 
 export const deploysRouter = new Hono();
 
@@ -11,8 +12,14 @@ deploysRouter.get("/", async (c) => {
   const serverId = c.req.query("serverId");
   const appId = c.req.query("appId");
   const status = c.req.query("status");
-  const limit = Math.min(Number(c.req.query("limit")) || 50, 200);
-  const offset = Math.max(Number(c.req.query("offset")) || 0, 0);
+  const pagination = parsePagination(
+    { limit: c.req.query("limit"), offset: c.req.query("offset") },
+    { defaultLimit: 50, maxLimit: 200 },
+  );
+  if ("error" in pagination) {
+    return c.json({ error: "bad_request", message: pagination.error }, 400);
+  }
+  const { limit, offset } = pagination;
 
   const where: any = {};
   if (serverId) where.serverId = serverId;
