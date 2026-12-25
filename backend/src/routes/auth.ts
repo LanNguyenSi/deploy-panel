@@ -7,11 +7,13 @@ import {
 } from "../config/index.js";
 import { prisma } from "../lib/prisma.js";
 import {
-  CLEAR_PANEL_SESSION_COOKIE,
+  clearPanelSessionCookie,
   clearUserSessionCookie,
+  presentedPanelSession,
   presentedUserSession,
+  secureSessionCookies,
 } from "../middleware/auth.js";
-import { parsePanelSessionCookie, safeCompare } from "../lib/panel-token.js";
+import { safeCompare } from "../lib/panel-token.js";
 import {
   buildPanelSessionCookie,
   createPanelSession,
@@ -70,12 +72,12 @@ authRouter.post("/login", validatedJson(loginSchema), async (c) => {
   }
 
   // A login from a browser that still holds a live session replaces it.
-  const previous = parsePanelSessionCookie(c.req.header("Cookie"));
+  const previous = presentedPanelSession(c.req.header("Cookie"));
   if (previous !== null) revokePanelSession(previous);
 
   c.header(
     "Set-Cookie",
-    buildPanelSessionCookie(createPanelSession(), config.NODE_ENV === "production"),
+    buildPanelSessionCookie(createPanelSession(), secureSessionCookies()),
   );
 
   return c.json({ success: true });
@@ -88,19 +90,15 @@ authRouter.post("/login", validatedJson(loginSchema), async (c) => {
 // into a failure.
 authRouter.post("/logout", async (c) => {
   try {
-    const panelSession = parsePanelSessionCookie(c.req.header("Cookie"));
+    const panelSession = presentedPanelSession(c.req.header("Cookie"));
     if (panelSession !== null) revokePanelSession(panelSession);
-    const rawSession = readUserSessionCookie(c.req.header("Cookie"));
+    const rawSession = readUserSessionCookie(c.req.header("Cookie"), secureSessionCookies());
     if (rawSession) await deleteSession(rawSession);
   } catch (err) {
     console.error("Logout session revoke failed:", (err as Error).message);
   }
-  c.header("Set-Cookie", "panel_session=; Path=/; HttpOnly; Max-Age=0", { append: true });
-  c.header(
-    "Set-Cookie",
-    "user_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
-    { append: true },
-  );
+  c.header("Set-Cookie", clearPanelSessionCookie(), { append: true });
+  c.header("Set-Cookie", clearUserSessionCookie(), { append: true });
   return c.json({ success: true });
 });
 
@@ -221,8 +219,7 @@ authRouter.get("/github/callback", async (c) => {
   });
 
   const { token } = await createSession(user.id);
-  const isSecure = config.NODE_ENV === "production";
-  c.header("Set-Cookie", buildUserSessionCookie(token, isSecure), { append: true });
+  c.header("Set-Cookie", buildUserSessionCookie(token, secureSessionCookies()), { append: true });
 
   void audit(
     "user.login",
@@ -250,10 +247,10 @@ authRouter.get("/check", async (c) => {
   if (!token) return c.json({ authenticated: true }); // no auth configured
 
   const clientKey = loginClientKey(c);
-  const panelCookie = parsePanelSessionCookie(c.req.header("Cookie"));
+  const panelCookie = presentedPanelSession(c.req.header("Cookie"));
   const limit = checkLoginBlocked(clientKey);
   if (limit.blocked) {
-    if (panelCookie !== null) c.header("Set-Cookie", CLEAR_PANEL_SESSION_COOKIE, { append: true });
+    if (panelCookie !== null) c.header("Set-Cookie", clearPanelSessionCookie(), { append: true });
     if (presentedUserSession(c.req.header("Cookie")).carried) {
       c.header("Set-Cookie", clearUserSessionCookie(), { append: true });
     }
@@ -273,7 +270,7 @@ authRouter.get("/check", async (c) => {
   if (panelCookie !== null) {
     if (validatePanelSession(panelCookie)) return c.json({ authenticated: true });
     recordLoginFailure(clientKey);
-    c.header("Set-Cookie", CLEAR_PANEL_SESSION_COOKIE, { append: true });
+    c.header("Set-Cookie", clearPanelSessionCookie(), { append: true });
   }
 
   return c.json({ authenticated: false }, 401);

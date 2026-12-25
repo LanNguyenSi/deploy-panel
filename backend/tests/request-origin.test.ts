@@ -4,7 +4,7 @@
  * and a body only as JSON.
  */
 import http from "node:http";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../src/lib/prisma.js", () => ({
   prisma: {
@@ -34,6 +34,7 @@ vi.mock("../src/config/index.js", () => ({
   allowedGitHubLogins: [],
 }));
 
+import { config } from "../src/config/index.js";
 import { prisma } from "../src/lib/prisma.js";
 import { createApp, MAX_API_REQUEST_BODY_BYTES } from "../src/app.js";
 import { _resetLoginRateLimit } from "../src/lib/login-rate-limit.js";
@@ -156,6 +157,24 @@ describe("what counts as carrying a session cookie, from another origin", () => 
     ["a session cookie next to a Bearer token", { Cookie: "panel_session=x", Authorization: `Bearer ${PANEL}` }, REFUSED],
     ["only an unrelated cookie", { Cookie: "theme=dark" }, PAST_ORIGIN],
     ["no cookie", {}, PAST_ORIGIN],
+  ])("%s", async (_name, headers, expected) => {
+    expect(await answer(await sendText("POST", "/api/auth/login", { ...headers, Origin: SIBLING }))).toEqual(expected);
+  });
+});
+
+describe("what counts as carrying a session cookie in production, from another origin", () => {
+  beforeEach(() => {
+    config.NODE_ENV = "production" as typeof config.NODE_ENV;
+  });
+  afterEach(() => {
+    config.NODE_ENV = "test";
+  });
+
+  it.each([
+    ["__Host-panel_session", { Cookie: "__Host-panel_session=x" }, REFUSED],
+    ["__Host-user_session", { Cookie: "__Host-user_session=x" }, REFUSED],
+    ["a plain panel_session", { Cookie: "panel_session=x" }, PAST_ORIGIN],
+    ["a plain user_session", { Cookie: "user_session=x" }, PAST_ORIGIN],
   ])("%s", async (_name, headers, expected) => {
     expect(await answer(await sendText("POST", "/api/auth/login", { ...headers, Origin: SIBLING }))).toEqual(expected);
   });

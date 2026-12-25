@@ -69,7 +69,9 @@ import {
   _panelSessionCount,
   _resetPanelSessions,
   buildPanelSessionCookie,
+  createPanelSession,
   createPanelSessionStore,
+  validatePanelSession,
 } from "../src/lib/panel-session.js";
 
 const PANEL = "panel-token-must-be-16chars";
@@ -216,7 +218,7 @@ describe("panel session store", () => {
       "panel_session=abc; Path=/; HttpOnly; SameSite=Strict; Max-Age=86400",
     );
     expect(buildPanelSessionCookie("abc", true)).toBe(
-      "panel_session=abc; Path=/; HttpOnly; SameSite=Strict; Max-Age=86400; Secure",
+      "__Host-panel_session=abc; Path=/; HttpOnly; SameSite=Strict; Max-Age=86400; Secure",
     );
   });
 });
@@ -269,10 +271,24 @@ describe("admin session flow through the app", () => {
       expect(header).toBe(`panel_session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=86400`);
     });
 
-    it("adds Secure in production", async () => {
+    it("sets the __Host- name with Secure, Path=/ and no Domain in production", async () => {
       config.NODE_ENV = "production" as typeof config.NODE_ENV;
       const res = await login();
-      expect(setCookies(res)[0]).toMatch(/; Max-Age=86400; Secure$/);
+      const [header, ...rest] = setCookies(res);
+      expect(rest).toEqual([]);
+      const token = header.slice("__Host-panel_session=".length).split(";")[0];
+      expect(token).toMatch(/^[0-9a-f]{64}$/);
+      expect(header).toBe(`__Host-panel_session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=86400; Secure`);
+    });
+
+    it.each([
+      ["the __Host- name", (old: string) => `__Host-panel_session=${old}`, false],
+      ["the plain name, which is ignored", (old: string) => `panel_session=${old}`, true],
+    ])("in production a login revokes the session presented under %s", async (_name, header, stillLive) => {
+      config.NODE_ENV = "production" as typeof config.NODE_ENV;
+      const old = createPanelSession();
+      expect((await login(PANEL, { Cookie: header(old) })).status).toBe(200);
+      expect(validatePanelSession(old)).toBe(stillLive);
     });
 
     it("two logins yield two different sessions, both live", async () => {

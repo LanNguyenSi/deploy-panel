@@ -21,6 +21,10 @@
  *   restart or a PANEL_TOKEN rotation) costs one failure per request (no
  *   dedupe), so one dashboard load with its two parallel requests costs 2.
  *
+ * In production the cookies are named __Host-panel_session and
+ * __Host-user_session; a cookie under the plain name is not read, cleared or
+ * counted there.
+ *
  * Direct app.request() calls have no socket, so every request here lands on
  * the shared "unknown" key (the key rule itself is tested in
  * login-rate-limit.test.ts).
@@ -55,6 +59,7 @@ import { prisma } from "../src/lib/prisma.js";
 import { config } from "../src/config/index.js";
 import { createApp } from "../src/app.js";
 import { _resetPanelSessions, createPanelSession } from "../src/lib/panel-session.js";
+import { hashSessionToken } from "../src/lib/session.js";
 import {
   LOGIN_RATE_MAX,
   UNKNOWN_CLIENT_KEY,
@@ -69,6 +74,9 @@ const CLEAR = "panel_session=; Path=/; HttpOnly; Max-Age=0";
 // Attributes of the cookie the OAuth callback issues (buildUserSessionCookie),
 // Secure only in production.
 const CLEAR_USER = "user_session=; HttpOnly; SameSite=Lax; Max-Age=0; Path=/";
+// The same two in production, where the names carry the __Host- prefix.
+const CLEAR_HOST = "__Host-panel_session=; Path=/; HttpOnly; Max-Age=0; Secure";
+const CLEAR_HOST_USER = "__Host-user_session=; HttpOnly; SameSite=Lax; Max-Age=0; Path=/; Secure";
 
 const mApiKey = prisma.apiKey as unknown as { findUnique: ReturnType<typeof vi.fn> };
 const mSession = prisma.session as unknown as { findUnique: ReturnType<typeof vi.fn> };
@@ -274,9 +282,9 @@ describe("requireAuth records failed presentations (GET /api/servers)", () => {
 
   it("in production the user_session clearing cookie carries Secure, like the issued cookie", async () => {
     config.NODE_ENV = "production" as typeof config.NODE_ENV;
-    const res = await servers({ Cookie: "user_session=gone" });
+    const res = await servers({ Cookie: "__Host-user_session=gone" });
     expect(res.status).toBe(401);
-    expect(setCookies(res)).toEqual([`${CLEAR_USER}; Secure`]);
+    expect(setCookies(res)).toEqual([CLEAR_HOST_USER]);
   });
 
   it("a user_session lookup that throws records nothing and clears nothing", async () => {
@@ -478,9 +486,79 @@ describe("/check 429 in production", () => {
   it("clears a carried user_session with Secure, like the issued cookie", async () => {
     config.NODE_ENV = "production" as typeof config.NODE_ENV;
     block();
-    const res = await check({ Cookie: "user_session=live" });
+    const res = await check({ Cookie: "__Host-user_session=live" });
     expect(res.status).toBe(429);
-    expect(setCookies(res)).toEqual([`${CLEAR_USER}; Secure`]);
+    expect(setCookies(res)).toEqual([CLEAR_HOST_USER]);
+  });
+});
+
+describe("session cookie names in production", () => {
+  beforeEach(() => {
+    config.NODE_ENV = "production" as typeof config.NODE_ENV;
+    // Exactly one GitHub session exists: the one with the token "live".
+    mSession.findUnique.mockImplementation(async ({ where }: { where: { tokenHash: string } }) =>
+      where.tokenHash === hashSessionToken("live")
+        ? { userId: "u1", expiresAt: new Date(Date.now() + 60_000) }
+        : null,
+    );
+  });
+
+  const SERVERS = "/api/servers";
+  const CHECK = "/api/auth/check";
+  // `LIVE` stands for the live admin session, STALE_SESSION is one the server
+  // does not hold.
+  it.each<[string, string, string, number, number, string[]]>([
+    ["plain admin name alone", SERVERS, "panel_session=LIVE", 401, 0, []],
+    ["plain user name alone", SERVERS, "user_session=live", 401, 0, []],
+    ["plain admin name alone", CHECK, "panel_session=LIVE", 401, 0, []],
+    ["prefixed admin name", SERVERS, "__Host-panel_session=LIVE", 200, 0, []],
+    ["prefixed user name", SERVERS, "__Host-user_session=live", 200, 0, []],
+    ["prefixed admin name", CHECK, "__Host-panel_session=LIVE", 200, 0, []],
+    ["prefixed admin name, stale", SERVERS, `__Host-panel_session=${STALE_SESSION}`, 401, 1, [CLEAR_HOST]],
+    ["prefixed admin name, stale", CHECK, `__Host-panel_session=${STALE_SESSION}`, 401, 1, [CLEAR_HOST]],
+    ["prefixed user name, no session", SERVERS, "__Host-user_session=gone", 401, 1, [CLEAR_HOST_USER]],
+    [
+      "both admin names, the prefixed one stale",
+      SERVERS,
+      `panel_session=LIVE; __Host-panel_session=${STALE_SESSION}`,
+      401,
+      1,
+      [CLEAR_HOST],
+    ],
+    [
+      "both admin names, the prefixed one live",
+      SERVERS,
+      `panel_session=${STALE_SESSION}; __Host-panel_session=LIVE`,
+      200,
+      0,
+      [],
+    ],
+    [
+      "both user names, the prefixed one without a session",
+      SERVERS,
+      "user_session=live; __Host-user_session=gone",
+      401,
+      1,
+      [CLEAR_HOST_USER],
+    ],
+    ["both user names, the prefixed one live", SERVERS, "user_session=gone; __Host-user_session=live", 200, 0, []],
+  ])("%s on %s", async (_name, route, cookie, status, recorded, cleared) => {
+    const res = await app.request(route, { headers: { Cookie: cookie.replace("LIVE", session) } });
+    expect(res.status).toBe(status);
+    expect(failures()).toBe(recorded);
+    expect(setCookies(res)).toEqual(cleared);
+  });
+
+  it.each<[string, string, string, string[]]>([
+    ["plain names", SERVERS, "panel_session=x; user_session=live", []],
+    ["plain names", CHECK, "panel_session=x; user_session=live", []],
+    ["prefixed names", SERVERS, "__Host-panel_session=x; __Host-user_session=live", [CLEAR_HOST, CLEAR_HOST_USER]],
+    ["prefixed names", CHECK, "__Host-panel_session=x; __Host-user_session=live", [CLEAR_HOST, CLEAR_HOST_USER]],
+  ])("the 429 of a blocked client with %s on %s clears only prefixed cookies", async (_name, route, cookie, cleared) => {
+    block();
+    const res = await app.request(route, { headers: { Cookie: cookie } });
+    expect(res.status).toBe(429);
+    expect(setCookies(res)).toEqual(cleared);
   });
 });
 

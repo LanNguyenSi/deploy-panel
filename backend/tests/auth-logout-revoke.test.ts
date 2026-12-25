@@ -27,6 +27,7 @@ vi.mock("../src/config/index.js", () => ({
   hasGitHubOAuthConfigured: false,
 }));
 
+import { config } from "../src/config/index.js";
 import { prisma } from "../src/lib/prisma.js";
 import { authRouter } from "../src/routes/auth.js";
 import { hashSessionToken, validateSession } from "../src/lib/session.js";
@@ -71,7 +72,66 @@ describe("POST /auth/logout revokes the user session", () => {
   });
 
   afterEach(() => {
+    config.NODE_ENV = "test";
     errorSpy.mockRestore();
+  });
+
+  const PLAIN_CLEARS = [
+    "panel_session=; Path=/; HttpOnly; Max-Age=0",
+    "user_session=; HttpOnly; SameSite=Lax; Max-Age=0; Path=/",
+  ];
+  // __Host- names need Secure, Path=/ and no Domain, or the browser drops the
+  // Set-Cookie and the cookie stays.
+  const HOST_CLEARS = [
+    "__Host-panel_session=; Path=/; HttpOnly; Max-Age=0; Secure",
+    "__Host-user_session=; HttpOnly; SameSite=Lax; Max-Age=0; Path=/; Secure",
+  ];
+  const OTHER = "b".repeat(64);
+
+  it.each([
+    {
+      name: "outside production, plain names",
+      mode: "test",
+      cookie: (mine: string) => `panel_session=${mine}; user_session=${RAW}`,
+      clears: PLAIN_CLEARS,
+      revoked: true,
+      deleted: [RAW],
+    },
+    {
+      name: "in production, plain names only",
+      mode: "production",
+      cookie: (mine: string) => `panel_session=${mine}; user_session=${RAW}`,
+      clears: HOST_CLEARS,
+      revoked: false,
+      deleted: [],
+    },
+    {
+      name: "in production, prefixed names",
+      mode: "production",
+      cookie: (mine: string) => `__Host-panel_session=${mine}; __Host-user_session=${RAW}`,
+      clears: HOST_CLEARS,
+      revoked: true,
+      deleted: [RAW],
+    },
+    {
+      name: "in production, both names with different values",
+      mode: "production",
+      cookie: (mine: string) =>
+        `panel_session=x; __Host-panel_session=${mine}; user_session=${OTHER}; __Host-user_session=${RAW}`,
+      clears: HOST_CLEARS,
+      revoked: true,
+      deleted: [RAW],
+    },
+  ])("logout $name", async ({ mode, cookie, clears, revoked, deleted }) => {
+    config.NODE_ENV = mode as typeof config.NODE_ENV;
+    const mine = createPanelSession();
+    const res = await logout(cookie(mine));
+    expect(res.status).toBe(200);
+    expect(setCookies(res)).toEqual(clears);
+    expect(validatePanelSession(mine)).toBe(!revoked);
+    expect(mSession.deleteMany.mock.calls).toEqual(
+      deleted.map((raw) => [{ where: { tokenHash: hashSessionToken(raw) } }]),
+    );
   });
 
   it("deletes the sessions row of the presented user_session cookie and clears both cookies", async () => {
