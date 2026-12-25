@@ -8,10 +8,13 @@ import Sidebar from "./Sidebar";
 import { ConfirmProvider, useConfirm } from "./ConfirmDialog";
 
 let currentPath = "/";
+// One shared spy: useRouter is called on every render, so a fresh vi.fn()
+// per call would make the navigation unobservable from the test.
+const pushMock = vi.fn();
 
 vi.mock("next/navigation", () => ({
   usePathname: () => currentPath,
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push: pushMock }),
 }));
 
 // Real next/link needs router context and would ask jsdom to navigate;
@@ -61,6 +64,8 @@ function frames() {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  pushMock.mockReset();
   currentPath = "/";
 });
 
@@ -791,5 +796,75 @@ describe("Sidebar unmount and shell scoping of the drawer's inert holds", () => 
     await user.click(screen.getByRole("button", { name: "Toggle menu" }));
     expect(screen.getByTestId("foreign-content")).not.toHaveAttribute("inert");
     expect(screen.getByTestId("foreign-skip")).not.toHaveAttribute("inert");
+  });
+});
+
+describe("Sidebar logout", () => {
+  const ALERT = "Logout failed. Your session is still active.";
+
+  function stubFetch() {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
+
+  it.each([
+    { name: "answered 200: goes to /login, no alert", answer: () => Promise.resolve({ ok: true, status: 200 }), toLogin: true },
+    { name: "answered 403: stays and shows the alert", answer: () => Promise.resolve({ ok: false, status: 403 }), toLogin: false },
+    { name: "answered 500: stays and shows the alert", answer: () => Promise.resolve({ ok: false, status: 500 }), toLogin: false },
+    { name: "network error: stays and shows the alert", answer: () => Promise.reject(new TypeError("Failed to fetch")), toLogin: false },
+  ])("$name", async ({ answer, toLogin }) => {
+    mockViewport(false);
+    const fetchMock = stubFetch();
+    fetchMock.mockImplementationOnce(answer);
+    const user = userEvent.setup();
+    render(<Sidebar />);
+
+    await user.click(screen.getByRole("button", { name: "Logout" }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(fetchMock).toHaveBeenCalledWith(expect.stringMatching(/\/api\/auth\/logout$/), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+    });
+    if (toLogin) {
+      await waitFor(() => expect(pushMock).toHaveBeenCalledWith("/login"));
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    } else {
+      expect(await screen.findByRole("alert")).toHaveTextContent(ALERT);
+      expect(pushMock).not.toHaveBeenCalled();
+    }
+  });
+
+  it("the alert stays until the next attempt, which removes it while it runs and decides anew", async () => {
+    mockViewport(false);
+    const fetchMock = stubFetch();
+    let answerSecond: (response: { ok: boolean; status: number }) => void = () => {};
+    fetchMock
+      .mockResolvedValueOnce({ ok: false, status: 403 })
+      .mockImplementationOnce(() => new Promise((resolve) => { answerSecond = resolve; }))
+      .mockResolvedValueOnce({ ok: true, status: 200 });
+    const user = userEvent.setup();
+    render(<Sidebar />);
+    const logout = screen.getByRole("button", { name: "Logout" });
+
+    await user.click(logout);
+    expect(await screen.findByRole("alert")).toHaveTextContent(ALERT);
+
+    // Second attempt, not answered yet: the alert of the first one is gone.
+    await user.click(logout);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    // It fails too: the alert is back and nothing navigated.
+    answerSecond({ ok: false, status: 403 });
+    expect(await screen.findByRole("alert")).toHaveTextContent(ALERT);
+    expect(pushMock).not.toHaveBeenCalled();
+
+    // Third attempt succeeds: no alert, and the panel goes to /login.
+    await user.click(logout);
+    await waitFor(() => expect(pushMock).toHaveBeenCalledWith("/login"));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });
