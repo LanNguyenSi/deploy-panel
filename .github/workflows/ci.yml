@@ -384,13 +384,21 @@ jobs:
       - name: Check frontend serves /login
         run: |
           # /login is served without a session. Follow redirects and
-          # require a 2xx on the final response.
-          code=$(curl -sS -L -o /dev/null -w '%{http_code}' --max-time 30 http://localhost:3000/login)
-          echo "frontend GET /login -> HTTP $code"
-          case "$code" in
-            2??) ;;
+          # require a 2xx on the final response, with both headers that
+          # keep a page from being framed (frontend/next.config.ts).
+          reply=$(curl -sS -L -o /dev/null -w '%{http_code} csp=%header{content-security-policy} xfo=%header{x-frame-options}' --max-time 30 http://localhost:3000/login)
+          echo "frontend GET /login -> HTTP $reply"
+          case "$reply" in
+            2??" "*) ;;
             *)
               echo "frontend /login did not answer 2xx" >&2
+              exit 1
+              ;;
+          esac
+          case "$reply" in
+            *" csp=frame-ancestors 'none' xfo=DENY") ;;
+            *)
+              echo "frontend /login lacks a frame protection header" >&2
               exit 1
               ;;
           esac

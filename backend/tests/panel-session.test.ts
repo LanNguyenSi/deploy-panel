@@ -223,10 +223,11 @@ describe("panel session store", () => {
 
 describe("admin session flow through the app", () => {
   const app = createApp("http://localhost:3000");
+  // Sent from the panel's origin, as the browser does.
   const post = (path: string, headers: Record<string, string> = {}, body?: unknown) =>
     app.request(path, {
       method: "POST",
-      headers: { "Content-Type": "application/json", ...headers },
+      headers: { "Content-Type": "application/json", Origin: "http://localhost:3000", ...headers },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   const login = (token: string = PANEL, headers: Record<string, string> = {}) =>
@@ -408,7 +409,7 @@ describe("admin session flow through the app", () => {
     it("logging out one admin leaves the other session live", async () => {
       const a = sessionOf(await login());
       const b = sessionOf(await login());
-      await post("/api/auth/logout", cookie(a));
+      expect((await post("/api/auth/logout", cookie(a))).status).toBe(200);
       expect((await servers(cookie(b))).status).toBe(200);
     });
   });

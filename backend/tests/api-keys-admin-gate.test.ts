@@ -65,11 +65,13 @@ const app = createApp("http://localhost:3000");
 
 type Creds = Record<string, string>;
 const panelBearer: Creds = { Authorization: `Bearer ${PANEL}` };
+// A browser on the panel: a session cookie changes state only with its Origin.
+const fromPanel: Creds = { Origin: "http://localhost:3000" };
 // A live admin session, as POST /api/auth/login issues it.
-const panelCookie: Creds = { Cookie: `panel_session=${createPanelSession()}` };
+const panelCookie: Creds = { ...fromPanel, Cookie: `panel_session=${createPanelSession()}` };
 // The raw PANEL_TOKEN is a Bearer credential only, not a session cookie.
-const rawTokenCookie: Creds = { Cookie: `panel_session=${PANEL}` };
-const userSession: Creds = { Cookie: "user_session=raw-user-session-token" };
+const rawTokenCookie: Creds = { ...fromPanel, Cookie: `panel_session=${PANEL}` };
+const userSession: Creds = { ...fromPanel, Cookie: "user_session=raw-user-session-token" };
 const adminApiKey: Creds = { Authorization: "Bearer dp_legacyadminkey" };
 const userApiKey: Creds = { Authorization: "Bearer dp_userboundkey" };
 
