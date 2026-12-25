@@ -86,9 +86,9 @@ panel's JSON error body, read `the panel answered HTTP 404 (Not Found)`.
 The parenthesis holds the status text when the body is not JSON (over
 HTTP/1.1; HTTP/2 has none) and the body's `message`, or its `error` when
 there is no `message`, when it is JSON; without either it reads `no detail`.
-A `404` with the panel's JSON error body stays a plain error, with the
-panel's message when the body has one, the `error` value followed by
-`(HTTP 404)` when it has only an `error`, and `HTTP 404` otherwise.
+A `404` with the panel's JSON error body (one with a non-blank `message`
+or `error`) stays a plain error, with the panel's message when the body
+has one and the `error` value followed by `(HTTP 404)` otherwise.
 That precedence applies to JSON error bodies only: a non-blank
 `message` wins, then a non-blank string `error` with the status, then
 `HTTP <status>`; a blank or non-string `error` is not used as text. A
