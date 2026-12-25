@@ -276,6 +276,50 @@ describe("deploy_app", () => {
       expect(message).toContain("HTTP 502");
     });
 
+    it.each([
+      ["text/plain", new Response("Not Found", { status: 404, statusText: "Not Found", headers: { "content-type": "text/plain" } })],
+      ["HTML", new Response("<html>not found</html>", { status: 404, statusText: "", headers: { "content-type": "text/html" } })],
+    ])("a non-JSON 404 from in front of the panel while polling (%s) is reported like a dropped connection", async (_label, response) => {
+      vi.spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce(started())
+        .mockResolvedValueOnce(response);
+
+      const result = await cb({ server: "s", app: "a" });
+
+      expect(result.isError).toBe(true);
+      const message: string = textOf(result).error;
+      expect(message).toContain("deploy d1");
+      expect(message).toContain("deploy_status d1");
+      expect(message).toContain("HTTP 404");
+      expect(message).toContain("restarted during its own deploy");
+    });
+
+    it("a non-JSON 404 on the trigger says no deploy id is known and points at deploy_list", async () => {
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        new Response("Not Found", { status: 404, statusText: "Not Found", headers: { "content-type": "text/plain" } }),
+      );
+
+      const result = await cb({ server: "srv-1", app: "app-1" });
+
+      expect(result.isError).toBe(true);
+      const message: string = textOf(result).error;
+      expect(message).toContain("before it returned a deploy id");
+      expect(message).toContain("deploy_list (app app-1, server srv-1)");
+      expect(message).toContain("HTTP 404");
+      expect(message).not.toContain("deploy_status d");
+    });
+
+    it("a JSON 404 from the panel while polling is reported with the panel's message, not as a dropped connection", async () => {
+      vi.spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce(started())
+        .mockResolvedValueOnce(jsonResponse({ error: "not_found", message: 'Deploy "d1" not found' }, 404));
+
+      const result = await cb({ server: "s", app: "a" });
+
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toEqual({ error: 'Deploy "d1" not found' });
+    });
+
     it("a drop before the deploy id is known says so and points at deploy_list", async () => {
       vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(new TypeError("fetch failed"));
 
