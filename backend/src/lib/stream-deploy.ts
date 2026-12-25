@@ -9,6 +9,7 @@ import {
 } from "./relay-body.js";
 import { BUILD_CACHE_PRUNE_STEP_NAME, hasRollbackOrFailedStep, isBuildCachePruneStep, recoverBrokenDeploy, registerActiveDeploy, releaseActiveDeploy } from "./deploy-recovery.js";
 import { verifyDeployHealth } from "./post-deploy-gate.js";
+import { keptHistoryWarning } from "./history-warning.js";
 import { provisionAndCheckAppSecrets, type ProvisionResult } from "./provision-secrets.js";
 import { envUnreadableRelayMessage, RelayError } from "./relay.js";
 import { InvalidAppNameError, relayAppPath } from "./relay-path.js";
@@ -743,19 +744,6 @@ const NEWLINE_BYTE = 0x0a;
 // passes through unchanged, while still bounding anything a future relay
 // version (or a different step type) sends uncapped.
 const STEP_OUTPUT_MAX_CHARS = 8000;
-
-/**
- * The relay's `historyWarning` as it is stored and answered: a non-blank
- * string, cut like the output of a step. Anything else is dropped. NUL
- * characters are removed, because the database column cannot hold them and
- * the write that finishes the deploy must not fail on the relay's text.
- * The two rollback routes (routes/apps.ts, routes/v1.ts) keep the same rule.
- */
-function keptHistoryWarning(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const text = value.replaceAll("\u0000", "").slice(0, STEP_OUTPUT_MAX_CHARS);
-  return text.trim() === "" ? undefined : text;
-}
 
 /**
  * Bounds of the step list the stream accumulates and writes to the database

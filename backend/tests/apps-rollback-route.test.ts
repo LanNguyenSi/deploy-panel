@@ -262,15 +262,18 @@ describe("POST /:name/rollback — agent-relay result shape", () => {
   });
 
   // The relay's own value is spread into the answer, so the row and the answer are checked together.
-  it.each<[string, unknown, string | undefined]>([
+  it.each<[string, unknown, string | undefined, boolean?]>([
     ["a warning", "history entry for my-app was not saved (EISDIR)", "history entry for my-app was not saved (EISDIR)"],
     ["no field", undefined, undefined],
     ["a number", 7, undefined],
     ["a blank string", " ", undefined],
     ["a string over the cap", "w".repeat(8001), "w".repeat(8000)],
     ["a string with NUL characters", "not\u0000 saved", "not saved"],
-  ])("history warning, %s: row and answer carry only usable text", async (_label, sent, kept) => {
-    mRelay.mockResolvedValueOnce({ success: true, commitBefore: "abc123", commitAfter: "def456", historyWarning: sent });
+    ["a string whose cut falls inside a surrogate pair", `${"w".repeat(7999)}\u{1F600}`, "w".repeat(7999)],
+    ["a string with unpaired surrogates", "not \uD800saved\uDC00", "not saved"],
+    ["a warning on a failed rollback", "not saved", "not saved", false],
+  ])("history warning, %s: row and answer carry only usable text", async (_label, sent, kept, success = true) => {
+    mRelay.mockResolvedValueOnce({ success, commitBefore: "abc123", commitAfter: "def456", historyWarning: sent });
 
     const res = await app().request("/servers/srv-a/apps/my-app/rollback", {
       method: "POST",
@@ -278,11 +281,13 @@ describe("POST /:name/rollback — agent-relay result shape", () => {
       body: JSON.stringify({}),
     });
 
-    expect(mDeployUpdate.mock.calls[0][0].data.historyWarning).toBe(kept);
+    const { data } = mDeployUpdate.mock.calls[0][0];
+    expect(data.status).toBe(success ? "rolled_back" : "failed");
+    expect(data.historyWarning).toBe(kept);
     const body = await res.json();
     expect(body.deploy).toEqual({
       id: "deploy-1",
-      success: true,
+      success,
       commitBefore: "abc123",
       commitAfter: "def456",
       ...(kept ? { historyWarning: kept } : {}),

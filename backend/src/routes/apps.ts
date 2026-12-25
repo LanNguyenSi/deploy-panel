@@ -15,6 +15,7 @@ import { isPrivateOrLoopbackHost } from "../services/probe-guard.js";
 import { listMaskedAppSecrets, setAppSecret, deleteAppSecret } from "../lib/app-secrets.js";
 import { evaluateRequiredEnv } from "../lib/required-env-gate.js";
 import { classifyDeployLogOutcome } from "../lib/deploy-log.js";
+import { keptHistoryWarning } from "../lib/history-warning.js";
 import { fetchUpstreamByApp, upstreamForApp, type Upstream } from "../lib/upstream.js";
 import { COMMIT_SHA_PATTERN } from "../lib/deploy-target.js";
 import { relayAppPath, InvalidAppNameError } from "../lib/relay-path.js";
@@ -335,17 +336,6 @@ interface RollbackRelayPayload {
 // relay's job: it answers a before_reset 4xx and the row ends failed.
 function isValidRollbackTarget(value: unknown): boolean {
   return typeof value === "string" && COMMIT_SHA_PATTERN.test(value);
-}
-
-// What a rollback keeps of the relay's `historyWarning` (same rule in
-// routes/v1.ts and for deploys in lib/stream-deploy.ts): a non-blank string,
-// NUL characters removed (the column cannot hold them), cut like the output of
-// a step. Local rather than imported so it stays available where the stream
-// module is replaced in a test.
-function keptHistoryWarning(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const text = value.replaceAll("\u0000", "").slice(0, 8000);
-  return text.trim() === "" ? undefined : text;
 }
 
 // POST /api/servers/:serverId/apps/:name/rollback — trigger rollback

@@ -1538,15 +1538,18 @@ describe("v1 POST /rollback: agent-relay result shape", () => {
     expect(updateData.commitAfter).toBe("def");
   });
 
-  it.each<[string, unknown, string | undefined]>([
+  it.each<[string, unknown, string | undefined, boolean?]>([
     ["a warning", "history entry for my-app was not saved (EISDIR)", "history entry for my-app was not saved (EISDIR)"],
     ["no field", undefined, undefined],
     ["an object", { message: "not saved" }, undefined],
     ["a blank string", " ", undefined],
     ["a string over the cap", "w".repeat(8001), "w".repeat(8000)],
     ["a string with NUL characters", "not\u0000 saved", "not saved"],
-  ])("history warning, %s: the rollback row keeps only usable text", async (_label, sent, stored) => {
-    vi.mocked(relayRequest).mockResolvedValue({ success: true, historyWarning: sent });
+    ["a string whose cut falls inside a surrogate pair", `${"w".repeat(7999)}\u{1F600}`, "w".repeat(7999)],
+    ["a string with unpaired surrogates", "not \uD800saved\uDC00", "not saved"],
+    ["a warning on a failed rollback", "not saved", "not saved", false],
+  ])("history warning, %s: the rollback row keeps only usable text", async (_label, sent, stored, success = true) => {
+    vi.mocked(relayRequest).mockResolvedValue({ success, historyWarning: sent });
 
     const res = await appFor({ userId: "user-a", isAdmin: false }).request("/rollback", {
       method: "POST",
@@ -1557,7 +1560,9 @@ describe("v1 POST /rollback: agent-relay result shape", () => {
     expect(res.status).toBe(202);
     await new Promise((r) => setTimeout(r, 0));
 
-    expect(mDeploy.update.mock.calls[0][0].data.historyWarning).toBe(stored);
+    const { data } = mDeploy.update.mock.calls[0][0];
+    expect(data.status).toBe(success ? "rolled_back" : "failed");
+    expect(data.historyWarning).toBe(stored);
   });
 });
 

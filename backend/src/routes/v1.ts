@@ -5,6 +5,7 @@ import { clampLogLines, RELAY_LOGS_MAX_BYTES } from "../lib/relay-body.js";
 import { recoverBrokenDeploy, registerActiveDeploy, releaseActiveDeploy } from "../lib/deploy-recovery.js";
 import { streamDeploy } from "../lib/stream-deploy.js";
 import { classifyDeployLogOutcome, normalizeDeployLog } from "../lib/deploy-log.js";
+import { keptHistoryWarning } from "../lib/history-warning.js";
 import { setAppStatusAfterRollback, setAppStatusAfterRollbackRejection } from "../lib/rollback-app-status.js";
 import { audit, getActorUserId } from "../lib/audit.js";
 import {
@@ -53,17 +54,6 @@ const INVALID_APP_NAME_BODY = { error: "invalid_app_name", message: "Invalid app
 // relay's job: it answers a before_reset 4xx and the row ends failed.
 function isValidRollbackTarget(value: unknown): boolean {
   return typeof value === "string" && COMMIT_SHA_PATTERN.test(value);
-}
-
-// What a rollback keeps of the relay's `historyWarning` (same rule in
-// routes/apps.ts and for deploys in lib/stream-deploy.ts): a non-blank string,
-// NUL characters removed (the column cannot hold them), cut like the output of
-// a step. Local rather than imported so it stays available where the stream
-// module is replaced in a test.
-function keptHistoryWarning(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const text = value.replaceAll("\u0000", "").slice(0, 8000);
-  return text.trim() === "" ? undefined : text;
 }
 
 // The answer for a server identifier that did not resolve to one server.

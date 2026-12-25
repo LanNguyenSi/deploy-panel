@@ -379,7 +379,10 @@ describe("DeploysPage - stored history warning", () => {
 
     await screen.findByText("Deploy Steps");
     const note = screen.queryByTestId("history-warning-note");
-    if (historyWarning) expect(note).toHaveTextContent(historyWarning);
-    else expect(note).not.toBeInTheDocument();
+    if (historyWarning) {
+      expect(note).toHaveTextContent(historyWarning);
+      // A long token without a break point must wrap inside the note.
+      expect(note?.style.overflowWrap).toBe("anywhere");
+    } else expect(note).not.toBeInTheDocument();
   });
 });
