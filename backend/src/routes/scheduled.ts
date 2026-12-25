@@ -2,7 +2,8 @@ import { Hono } from "hono";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma.js";
 import { audit, getActor, getActorUserId } from "../lib/audit.js";
-import { getActorContext } from "../lib/ownership.js";
+import { AMBIGUOUS_SERVER_BODY, findOwnedServerByIdOrName, getActorContext } from "../lib/ownership.js";
+import { badRequestBody, scheduledBodySchema } from "../lib/deploy-request-schemas.js";
 import { isValidAppName } from "../lib/app-name.js";
 
 export const scheduledRouter = new Hono();
@@ -32,11 +33,14 @@ scheduledRouter.post("/", async (c) => {
     server?: string; app?: string; scheduledFor?: string; force?: boolean;
   };
 
-  // The typeof arm matters: `app: 123` reaches isValidAppName, whose regex
-  // coerces it to "123" and passes, then Prisma, which 500s on a non-string.
-  if (!server || !app || typeof app !== "string" || !scheduledFor) {
+  if (!server || !app || !scheduledFor) {
     return c.json({ error: "bad_request", message: "server, app, and scheduledFor are required" }, 400);
   }
+
+  // The type check matters: `app: 123` would reach isValidAppName, whose regex
+  // coerces it to "123" and passes, then Prisma, which 500s on a non-string.
+  const parsed = scheduledBodySchema.safeParse(body);
+  if (!parsed.success) return c.json(badRequestBody(parsed.error), 400);
 
   // The scheduler later puts this name into an app row path
   // (`/home/deploy/apps/${appName}`) and into streamDeploy's relay deploy
@@ -52,13 +56,12 @@ scheduledRouter.post("/", async (c) => {
   }
 
   // Resolve + ownership-gate server.
-  const srv = await prisma.server.findFirst({
-    where: { OR: [{ id: server }, { name: server }] },
-  });
-  if (!srv) return c.json({ error: "not_found", message: `Server "${server}" not found` }, 404);
-  if (!actor.isAdmin && srv.userId !== actor.userId) {
+  const resolved = await findOwnedServerByIdOrName(actor, server);
+  if (resolved.kind === "ambiguous") return c.json(AMBIGUOUS_SERVER_BODY, 409);
+  if (resolved.kind !== "found") {
     return c.json({ error: "not_found", message: `Server "${server}" not found` }, 404);
   }
+  const srv = resolved.server;
 
   const entry = await prisma.scheduledDeploy.create({
     data: {

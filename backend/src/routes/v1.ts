@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { prisma } from "../lib/prisma.js";
 import { relayRequest, RelayError } from "../lib/relay.js";
 import { clampLogLines, RELAY_LOGS_MAX_BYTES } from "../lib/relay-body.js";
@@ -8,10 +8,12 @@ import { classifyDeployLogOutcome, normalizeDeployLog } from "../lib/deploy-log.
 import { setAppStatusAfterRollback, setAppStatusAfterRollbackRejection } from "../lib/rollback-app-status.js";
 import { audit, getActorUserId } from "../lib/audit.js";
 import {
+  AMBIGUOUS_SERVER_BODY,
   findOwnedServerByIdOrName,
   getActorContext,
   serverOwnershipWhere,
 } from "../lib/ownership.js";
+import { badRequestBody, deployBodySchema, serverAppBodySchema } from "../lib/deploy-request-schemas.js";
 import { evaluateRequiredEnv } from "../lib/required-env-gate.js";
 import { APP_NAME_PATTERN } from "../lib/app-name.js";
 import { relayAppPath, InvalidAppNameError } from "../lib/relay-path.js";
@@ -52,6 +54,12 @@ function isValidRollbackTarget(value: unknown): boolean {
   return typeof value === "string" && COMMIT_SHA_PATTERN.test(value);
 }
 
+// The answer for a server identifier that did not resolve to one server.
+function serverRefusal(c: Context<Env>, kind: "not_found" | "ambiguous", identifier: string) {
+  if (kind === "ambiguous") return c.json(AMBIGUOUS_SERVER_BODY, 409);
+  return c.json({ error: "not_found", message: `Server "${identifier}" not found` }, 404);
+}
+
 // ── List servers ─────────────────────────────────────────────────────────────
 
 v1Router.get("/servers", async (c) => {
@@ -81,15 +89,14 @@ v1Router.get("/apps", async (c) => {
   // (findOwnedServerByIdOrName), a raw Prisma `{ serverId }` filter only
   // ever matched an id, so passing a server name here used to silently
   // return an empty list. An unresolvable server_id now 404s, matching the
-  // five sibling v1 routes and findOwnedServerByIdOrName's own docstring
-  // ("callers should render a 404 ... to avoid leaking existence"), rather
-  // than degrading to an empty {apps: []} that reads the same as "this
-  // server legitimately has zero apps".
+  // five sibling v1 routes (serverRefusal), rather than degrading to an
+  // empty {apps: []} that reads the same as "this server legitimately has
+  // zero apps".
   const where: Record<string, unknown> = {};
   if (serverIdentifier) {
-    const srv = await findOwnedServerByIdOrName(actor, serverIdentifier);
-    if (!srv) return c.json({ error: "not_found", message: `Server "${serverIdentifier}" not found` }, 404);
-    where.serverId = srv.id;
+    const resolved = await findOwnedServerByIdOrName(actor, serverIdentifier);
+    if (resolved.kind !== "found") return serverRefusal(c, resolved.kind, serverIdentifier);
+    where.serverId = resolved.server.id;
   }
   if (!actor.isAdmin) {
     where.server = { userId: actor.userId ?? "__no_access__" };
@@ -130,20 +137,20 @@ v1Router.post("/deploy", async (c) => {
   // would throw on the non-string, which app.onError answers as a 500.
   // Refused with the same `bad_request` body the missing-value check above
   // answers.
-  if (typeof server !== "string" || typeof appName !== "string") {
-    return c.json({ error: "bad_request", message: "server and app must be strings" }, 400);
-  }
+  const parsed = deployBodySchema.safeParse(body);
+  if (!parsed.success) return c.json(badRequestBody(parsed.error), 400);
 
   // Kept body: this route's pattern refusal is unchanged, still the 400
   // bad_request it always answered (not the INVALID_APP_NAME_BODY the
-  // relay-path routes answer); what is new is the typeof guard above it.
+  // relay-path routes answer); what is new is the type check above it.
   if (!APP_NAME_PATTERN.test(appName)) {
     return c.json({ error: "bad_request", message: "Invalid app name: must be alphanumeric, dots, hyphens, or underscores" }, 400);
   }
 
   const actor = getActorContext(c);
-  const srv = await findOwnedServerByIdOrName(actor, server);
-  if (!srv) return c.json({ error: "not_found", message: `Server "${server}" not found` }, 404);
+  const resolved = await findOwnedServerByIdOrName(actor, server);
+  if (resolved.kind !== "found") return serverRefusal(c, resolved.kind, server);
+  const srv = resolved.server;
   // A non-admin must not make the panel call a private relayUrl (rows stored before
   // registration was checked, or a DNS change since).
   const denied = await denyPrivateServerTargets(c, actor, { relayUrl: srv.relayUrl }, srv.id);
@@ -282,9 +289,9 @@ v1Router.get("/deploys", async (c) => {
   // GET /api/deploys (routes/deploys.ts) filters appId the same raw way.
   const where: Record<string, unknown> = {};
   if (serverIdentifier) {
-    const srv = await findOwnedServerByIdOrName(actor, serverIdentifier);
-    if (!srv) return c.json({ error: "not_found", message: `Server "${serverIdentifier}" not found` }, 404);
-    where.serverId = srv.id;
+    const resolved = await findOwnedServerByIdOrName(actor, serverIdentifier);
+    if (resolved.kind !== "found") return serverRefusal(c, resolved.kind, serverIdentifier);
+    where.serverId = resolved.server.id;
   }
   if (appName) where.app = { name: appName };
   if (appId) where.appId = appId;
@@ -351,6 +358,9 @@ v1Router.post("/rollback", async (c) => {
     return c.json({ error: "bad_request", message: "server and app are required" }, 400);
   }
 
+  const parsed = serverAppBodySchema.safeParse(body);
+  if (!parsed.success) return c.json(badRequestBody(parsed.error), 400);
+
   if (!APP_NAME_PATTERN.test(appName)) {
     return c.json({ error: "bad_request", message: "Invalid app name" }, 400);
   }
@@ -363,8 +373,9 @@ v1Router.post("/rollback", async (c) => {
   }
 
   const actor = getActorContext(c);
-  const srv = await findOwnedServerByIdOrName(actor, server);
-  if (!srv) return c.json({ error: "not_found", message: `Server "${server}" not found` }, 404);
+  const resolved = await findOwnedServerByIdOrName(actor, server);
+  if (resolved.kind !== "found") return serverRefusal(c, resolved.kind, server);
+  const srv = resolved.server;
   // A non-admin must not make the panel call a private relayUrl (rows stored before
   // registration was checked, or a DNS change since).
   const denied = await denyPrivateServerTargets(c, actor, { relayUrl: srv.relayUrl }, srv.id);
@@ -521,8 +532,9 @@ v1Router.get("/logs", async (c) => {
   }
 
   const actor = getActorContext(c);
-  const srv = await findOwnedServerByIdOrName(actor, server);
-  if (!srv) return c.json({ error: "not_found", message: `Server "${server}" not found` }, 404);
+  const resolved = await findOwnedServerByIdOrName(actor, server);
+  if (resolved.kind !== "found") return serverRefusal(c, resolved.kind, server);
+  const srv = resolved.server;
   // A non-admin must not make the panel call a private relayUrl (rows stored before
   // registration was checked, or a DNS change since).
   const denied = await denyPrivateServerTargets(c, actor, { relayUrl: srv.relayUrl }, srv.id);
@@ -555,13 +567,17 @@ v1Router.post("/preflight", async (c) => {
     return c.json({ error: "bad_request", message: "server and app are required" }, 400);
   }
 
+  const parsed = serverAppBodySchema.safeParse(body);
+  if (!parsed.success) return c.json(badRequestBody(parsed.error), 400);
+
   if (!APP_NAME_PATTERN.test(appName)) {
     return c.json({ error: "bad_request", message: "Invalid app name" }, 400);
   }
 
   const actor = getActorContext(c);
-  const srv = await findOwnedServerByIdOrName(actor, server);
-  if (!srv) return c.json({ error: "not_found", message: `Server "${server}" not found` }, 404);
+  const resolved = await findOwnedServerByIdOrName(actor, server);
+  if (resolved.kind !== "found") return serverRefusal(c, resolved.kind, server);
+  const srv = resolved.server;
   // A non-admin must not make the panel call a private relayUrl (rows stored before
   // registration was checked, or a DNS change since).
   const denied = await denyPrivateServerTargets(c, actor, { relayUrl: srv.relayUrl }, srv.id);

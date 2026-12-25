@@ -15,6 +15,7 @@
  *     panel-managed fleet.
  */
 import type { Context } from "hono";
+import type { Server } from "@prisma/client";
 import { prisma } from "./prisma.js";
 
 export interface ActorContext {
@@ -78,21 +79,45 @@ export async function findOwnedServerByHost(actor: ActorContext, host: string) {
 }
 
 /**
- * Resolve a Server by UUID OR by human-readable name, then ownership-gate
- * it. Used by v1 endpoints that accept either a server id or a name in the
- * request body (`deploy`, `rollback`, `logs`, `preflight`). Returns null
- * when not found OR when foreign to the actor — callers should render a
- * 404 in both cases to avoid leaking existence.
+ * Outcome of resolving a server identifier. A foreign server and a missing one
+ * are both `not_found`, so a caller cannot tell them apart.
+ */
+export type ServerResolution =
+  | { kind: "found"; server: Server }
+  | { kind: "not_found" }
+  | { kind: "ambiguous" };
+
+/** Body of the 409 that answers an `ambiguous` resolution. */
+export const AMBIGUOUS_SERVER_BODY = {
+  error: "ambiguous_server",
+  message: "More than one server has this name. Use the server id instead.",
+} as const;
+
+/**
+ * Resolve a server id or name from request input to at most one Server the
+ * actor may use. The ownership filter is part of both queries. An id match
+ * wins over a name match; a name shared by several visible servers is
+ * `ambiguous`, for admin and non-admin actors alike. The id is looked up on
+ * its own, so that a row limit on the name lookup cannot cut it off.
+ *
+ * Every route that accepts an id or a name resolves it here: GET /apps,
+ * /deploys and /logs and POST /deploy, /rollback and /preflight of /api/v1,
+ * and POST /api/scheduled.
  */
 export async function findOwnedServerByIdOrName(
   actor: ActorContext,
   identifier: string,
-) {
-  const server = await prisma.server.findFirst({
-    where: { OR: [{ id: identifier }, { name: identifier }] },
+): Promise<ServerResolution> {
+  const byId = await prisma.server.findFirst({
+    where: serverOwnershipWhere(actor, { id: identifier }),
   });
-  if (!server) return null;
-  if (actor.isAdmin) return server;
-  if (server.userId && server.userId === actor.userId) return server;
-  return null;
+  if (byId) return { kind: "found", server: byId };
+
+  const byName = await prisma.server.findMany({
+    where: serverOwnershipWhere(actor, { name: identifier }),
+    take: 2,
+  });
+  if (byName.length > 1) return { kind: "ambiguous" };
+  if (byName.length === 0) return { kind: "not_found" };
+  return { kind: "found", server: byName[0] };
 }

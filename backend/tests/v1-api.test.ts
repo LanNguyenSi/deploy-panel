@@ -107,6 +107,7 @@ import { provisionAndCheckAppSecrets } from "../src/lib/provision-secrets.js";
 import { ConnectDeniedError } from "../src/lib/connect-guard.js";
 import { __resetSecretCryptoStateForTests, encryptSecretValue } from "../src/lib/secret-crypto.js";
 import { Hono } from "hono";
+import { serverStore, type StoredServer } from "./helpers/server-store.js";
 
 type ActorVars = {
   Variables: {
@@ -183,6 +184,14 @@ const appRecord = {
   createdAt: new Date(),
   updatedAt: new Date(),
 };
+
+/** Puts `rows`, in this order, behind the server lookups. */
+function useServers(...rows: StoredServer[]) {
+  const store = serverStore(rows);
+  mServer.findFirst.mockImplementation(store.findFirst);
+  mServer.findMany.mockImplementation(store.findMany);
+  mServer.findUnique.mockImplementation(store.findUnique);
+}
 
 // ── Shared app-secrets harness ────────────────────────────────────────────────
 //
@@ -277,33 +286,30 @@ describe("v1 GET /apps — ownership filtering", () => {
   // NAME (rather than its id) silently matched zero apps. It must now
   // resolve through findOwnedServerByIdOrName like the other v1 routes.
   it("server_id=<name>: resolves via findOwnedServerByIdOrName and filters by the resolved id", async () => {
-    mServer.findFirst.mockResolvedValue(ownedServer);
+    useServers(ownedServer);
     mApp.findMany.mockResolvedValue([]);
 
-    await appFor({ userId: "user-a", isAdmin: false }).request("/apps?server_id=my-server");
+    const res = await appFor({ userId: "user-a", isAdmin: false }).request("/apps?server_id=my-server");
 
-    expect(mServer.findFirst).toHaveBeenCalledWith({
-      where: { OR: [{ id: "my-server" }, { name: "my-server" }] },
-    });
+    expect(res.status).toBe(200);
     const where = mApp.findMany.mock.calls[0]?.[0]?.where;
     expect(where?.serverId).toBe("srv-a");
   });
 
   it("server_id=<id>: resolves the same way when passed the server's actual id", async () => {
-    mServer.findFirst.mockResolvedValue(ownedServer);
+    useServers(ownedServer);
     mApp.findMany.mockResolvedValue([]);
 
-    await appFor({ userId: "user-a", isAdmin: false }).request("/apps?server_id=srv-a");
+    const res = await appFor({ userId: "user-a", isAdmin: false }).request("/apps?server_id=srv-a");
 
-    expect(mServer.findFirst).toHaveBeenCalledWith({
-      where: { OR: [{ id: "srv-a" }, { name: "srv-a" }] },
-    });
+    expect(res.status).toBe(200);
     const where = mApp.findMany.mock.calls[0]?.[0]?.where;
     expect(where?.serverId).toBe("srv-a");
   });
 
   it("server_id that does not resolve (unowned or unknown): 404s like the five sibling v1 routes, without ever calling app.findMany with a raw unresolved filter", async () => {
     mServer.findFirst.mockResolvedValue(null);
+    mServer.findMany.mockResolvedValue([]);
 
     const res = await appFor({ userId: "user-a", isAdmin: false }).request("/apps?server_id=nope");
 
@@ -352,35 +358,32 @@ describe("v1 GET /deploys — ownership filtering", () => {
   // zero deploys. It must now resolve through findOwnedServerByIdOrName
   // like the other v1 routes.
   it("server_id=<name>: resolves via findOwnedServerByIdOrName and filters by the resolved id", async () => {
-    mServer.findFirst.mockResolvedValue(ownedServer);
+    useServers(ownedServer);
     mDeploy.findMany.mockResolvedValue([]);
     mDeploy.count.mockResolvedValue(0);
 
-    await appFor({ userId: "user-a", isAdmin: false }).request("/deploys?server_id=my-server");
+    const res = await appFor({ userId: "user-a", isAdmin: false }).request("/deploys?server_id=my-server");
 
-    expect(mServer.findFirst).toHaveBeenCalledWith({
-      where: { OR: [{ id: "my-server" }, { name: "my-server" }] },
-    });
+    expect(res.status).toBe(200);
     const where = mDeploy.findMany.mock.calls[0]?.[0]?.where;
     expect(where?.serverId).toBe("srv-a");
   });
 
   it("server_id=<id>: resolves the same way when passed the server's actual id", async () => {
-    mServer.findFirst.mockResolvedValue(ownedServer);
+    useServers(ownedServer);
     mDeploy.findMany.mockResolvedValue([]);
     mDeploy.count.mockResolvedValue(0);
 
-    await appFor({ userId: "user-a", isAdmin: false }).request("/deploys?server_id=srv-a");
+    const res = await appFor({ userId: "user-a", isAdmin: false }).request("/deploys?server_id=srv-a");
 
-    expect(mServer.findFirst).toHaveBeenCalledWith({
-      where: { OR: [{ id: "srv-a" }, { name: "srv-a" }] },
-    });
+    expect(res.status).toBe(200);
     const where = mDeploy.findMany.mock.calls[0]?.[0]?.where;
     expect(where?.serverId).toBe("srv-a");
   });
 
   it("server_id that does not resolve (unowned or unknown): 404s without ever calling deploy.findMany with a raw unresolved filter", async () => {
     mServer.findFirst.mockResolvedValue(null);
+    mServer.findMany.mockResolvedValue([]);
 
     const res = await appFor({ userId: "user-a", isAdmin: false }).request("/deploys?server_id=nope");
 
@@ -392,7 +395,7 @@ describe("v1 GET /deploys — ownership filtering", () => {
   });
 
   it("server_id belonging to a different owner: 404, deploy.findMany not called", async () => {
-    mServer.findFirst.mockResolvedValue({ ...ownedServer, userId: "user-b" });
+    useServers({ ...ownedServer, userId: "user-b" });
 
     const res = await appFor({ userId: "user-a", isAdmin: false }).request("/deploys?server_id=my-server");
 
@@ -614,8 +617,8 @@ describe("v1 POST /deploy — core flow and ownership", () => {
   });
 
   it("non-owned server: 404, no deploy created (ownership gate)", async () => {
-    // Server exists but belongs to a different user — findOwnedServerByIdOrName returns null
-    mServer.findFirst.mockResolvedValue({ ...ownedServer, userId: "user-b" });
+    // Server exists but belongs to a different user, so it does not resolve
+    useServers({ ...ownedServer, id: "srv-b", userId: "user-b" });
 
     const res = await appFor({ userId: "user-a", isAdmin: false }).request("/deploy", {
       method: "POST",
@@ -718,6 +721,162 @@ describe("v1 POST /deploy — core flow and ownership", () => {
     expect(body.error).toBe("bad_request");
     expect(mDeploy.create).not.toHaveBeenCalled();
     expect(streamDeploy).not.toHaveBeenCalled();
+  });
+});
+
+// ── Server identifier ────────────────────────────────────────────────────────
+
+describe("v1 server identifier", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mApp.findMany.mockResolvedValue([]);
+    mApp.findUnique.mockResolvedValue({ ...appRecord, requiredEnvKeys: [] });
+    mApp.update.mockResolvedValue({});
+    mDeploy.findMany.mockResolvedValue([]);
+    mDeploy.count.mockResolvedValue(0);
+    mDeploy.create.mockResolvedValue({ id: "deploy-1", status: "running" });
+    mDeploy.update.mockResolvedValue({});
+    vi.mocked(relayRequest).mockResolvedValue({ success: true, passed: true, checks: [] });
+  });
+
+  const userA = { userId: "user-a", isAdmin: false };
+  const userB = { userId: "user-b", isAdmin: false };
+  const admin = { userId: null, isAdmin: true };
+  const row = (id: string, name: string, userId: string | null): StoredServer => ({ ...ownedServer, id, name, userId });
+
+  type Actor = Parameters<typeof appFor>[0];
+  const post = async (actor: Actor, path: string, body: unknown) => {
+    const res = await appFor(actor).request(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    return res;
+  };
+  const q = encodeURIComponent;
+
+  // Every v1 route that resolves a server, with where the resolved id shows up.
+  const ROUTES: Array<[string, (actor: Actor, server: string) => Promise<Response>, () => unknown]> = [
+    ["GET /apps", async (a, s) => appFor(a).request(`/apps?server_id=${q(s)}`), () => mApp.findMany.mock.calls[0]?.[0].where.serverId],
+    ["GET /deploys", async (a, s) => appFor(a).request(`/deploys?server_id=${q(s)}`), () => mDeploy.findMany.mock.calls[0]?.[0].where.serverId],
+    ["GET /logs", async (a, s) => appFor(a).request(`/logs?server=${q(s)}&app=my-app`), () => vi.mocked(relayRequest).mock.calls[0]?.[0].serverId],
+    ["POST /deploy", (a, s) => post(a, "/deploy", { server: s, app: "my-app" }), () => mDeploy.create.mock.calls[0]?.[0].data.serverId],
+    ["POST /rollback", (a, s) => post(a, "/rollback", { server: s, app: "my-app" }), () => mDeploy.create.mock.calls[0]?.[0].data.serverId],
+    ["POST /preflight", (a, s) => post(a, "/preflight", { server: s, app: "my-app" }), () => vi.mocked(relayRequest).mock.calls[0]?.[0].serverId],
+  ];
+
+  it.each(ROUTES)("%s: a name shared by two usable servers is 409, for the owner and for an admin", async (_route, call, resolvedId) => {
+    useServers(row("srv-a", "twin", "user-a"), row("srv-c", "twin", "user-a"));
+
+    for (const actor of [userA, admin]) {
+      const res = await call(actor, "twin");
+
+      expect(res.status).toBe(409);
+      expect(await res.json()).toEqual({ error: "ambiguous_server", message: expect.stringContaining("server id") });
+    }
+    expect(resolvedId()).toBeUndefined();
+  });
+
+  it.each(ROUTES)("%s: a foreign server and a missing one get the same 404, by name and by id", async (_route, call, resolvedId) => {
+    useServers(row("srv-b", "theirs", "user-b"), row("srv-c", "theirs", "user-b"));
+
+    for (const [foreign, missing] of [["theirs", "nobodys"], ["srv-b", "srv-z"]]) {
+      const answers = [];
+      for (const server of [foreign, missing]) {
+        const res = await call(userA, server);
+        answers.push({ status: res.status, body: (await res.text()).replace(server, "<server>") });
+      }
+      expect(answers[0].status).toBe(404);
+      expect(answers[0]).toEqual(answers[1]);
+    }
+    expect(resolvedId()).toBeUndefined();
+  });
+
+  const mine = row("srv-a", "prod", "user-a");
+  const theirs = row("srv-b", "prod", "user-b");
+  // A row whose name is the id of another row.
+  const namedLikeId = row("srv-x", "srv-y", "user-a");
+  const idRow = row("srv-y", "other", "user-a");
+
+  // [case, rows in table order, actor, identifier, resolved id or status]
+  it.each<[string, StoredServer[], Actor, string, string | number]>([
+    ["two owners, own row first: user-a", [mine, theirs], userA, "prod", "srv-a"],
+    ["two owners, own row last: user-a", [theirs, mine], userA, "prod", "srv-a"],
+    ["two owners, own row first: user-b", [theirs, mine], userB, "prod", "srv-b"],
+    ["two owners, own row last: user-b", [mine, theirs], userB, "prod", "srv-b"],
+    ["admin, shared name", [mine, theirs], admin, "prod", 409],
+    ["admin, first id", [mine, theirs], admin, "srv-a", "srv-a"],
+    ["admin, second id", [mine, theirs], admin, "srv-b", "srv-b"],
+    ["id over name, id row last", [namedLikeId, idRow], userA, "srv-y", "srv-y"],
+    ["id over name, id row first", [idRow, namedLikeId], userA, "srv-y", "srv-y"],
+    ["id over a name two rows share", [namedLikeId, row("srv-w", "srv-y", "user-a"), idRow], userA, "srv-y", "srv-y"],
+    ["foreign id, own name: the owner gets the own row", [row("prod-id", "other", "user-b"), row("srv-a", "prod-id", "user-a")], userA, "prod-id", "srv-a"],
+    ["foreign id, own name: an admin gets the id", [row("srv-a", "prod-id", "user-a"), row("prod-id", "other", "user-b")], admin, "prod-id", "prod-id"],
+    ["actor without userId, admin-shared row by id", [row("srv-n", "shared", null)], { userId: null, isAdmin: false }, "srv-n", 404],
+    ["actor without userId, admin-shared row by name", [row("srv-n", "shared", null)], { userId: null, isAdmin: false }, "shared", 404],
+  ])("%s", async (_case, rows, actor, identifier, expected) => {
+    useServers(...rows);
+
+    const res = await post(actor, "/deploy", { server: identifier, app: "my-app" });
+
+    if (typeof expected === "number") {
+      expect(res.status).toBe(expected);
+      expect(mDeploy.create).not.toHaveBeenCalled();
+    } else {
+      expect(res.status).toBe(202);
+      expect(mDeploy.create.mock.calls[0][0].data.serverId).toBe(expected);
+    }
+  });
+
+  const NOT_A_STRING = "server and app must be strings";
+  const REFUSED: Array<[string, Record<string, unknown>, string]> = [
+    ["server: a filter that matches a row", { server: { startsWith: "srv-" } }, NOT_A_STRING],
+    ["server: a filter that matches nothing", { server: { equals: "nobodys" } }, NOT_A_STRING],
+    ["server: an array", { server: ["srv-a"] }, NOT_A_STRING],
+    ["server: a number", { server: 7 }, NOT_A_STRING],
+    ["app: a number", { app: 123 }, NOT_A_STRING],
+    ["server: 256 characters", { server: "s".repeat(256) }, "server and app must be at most 255 characters"],
+    ["app: 256 characters", { app: "a".repeat(256) }, "server and app must be at most 255 characters"],
+  ];
+
+  it.each(
+    ["/deploy", "/rollback", "/preflight"].flatMap((path) => REFUSED.map((r) => [path, ...r] as const)),
+  )("POST %s, %s: 400 before any server lookup", async (path, _case, override, message) => {
+    useServers(row("srv-a", "my-server", "user-a"));
+
+    const res = await post(userA, path, { server: "my-server", app: "my-app", ...override });
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "bad_request", message });
+    expect(mServer.findFirst).not.toHaveBeenCalled();
+    expect(mServer.findMany).not.toHaveBeenCalled();
+  });
+
+  it.each<[Record<string, unknown>, string]>([
+    [{ force: "true" }, "force must be a boolean"],
+    [{ ref: 7 }, "ref must be a string"],
+    // Several refused values: the message is that of the first one.
+    [{ server: 7, force: "true" }, "server and app must be strings"],
+  ])("POST /deploy with %j: 400 before any server lookup", async (override, message) => {
+    useServers(row("srv-a", "my-server", "user-a"));
+
+    const res = await post(userA, "/deploy", { server: "my-server", app: "my-app", ...override });
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "bad_request", message });
+    expect(mServer.findFirst).not.toHaveBeenCalled();
+    expect(mDeploy.create).not.toHaveBeenCalled();
+  });
+
+  it("POST /deploy takes a name of 255 characters, and a boolean force with a string ref", async () => {
+    const longName = "s".repeat(255);
+    useServers(row("srv-a", longName, "user-a"));
+
+    const res = await post(userA, "/deploy", { server: longName, app: "my-app", force: true, ref: "release" });
+
+    expect(res.status).toBe(202);
+    expect(vi.mocked(streamDeploy).mock.calls[0][0].body).toEqual({ branch: "release", force: true });
   });
 });
 
@@ -996,7 +1155,7 @@ describe("v1 POST /rollback — owned server flow", () => {
   });
 
   it("non-owned server: 404, no deploy created", async () => {
-    mServer.findFirst.mockResolvedValue({ ...ownedServer, userId: "user-b" });
+    useServers({ ...ownedServer, id: "srv-b", userId: "user-b" });
 
     const res = await appFor({ userId: "user-a", isAdmin: false }).request("/rollback", {
       method: "POST",
