@@ -3,7 +3,7 @@ type: invariant
 title: Auth and ownership model — three credential shapes, one actor context
 description: requireAuth resolves API key / PANEL_TOKEN / session cookie into a single { userId, isAdmin } actor context that lib/ownership.ts uses to gate every server-scoped route; admin-shared servers (userId = null) are invisible to non-admin actors by design, and requirePanelAuth restricts the api-keys management routes to admin actors (panel token or a live panel_session admin session), refusing API keys and non-admin GitHub sessions.
 tags: [auth, authz, ownership, security]
-timestamp: 2026-12-25T09:09:32Z
+timestamp: 2026-12-25T17:05:09Z
 sources:
   - backend/src/middleware/auth.ts
   - backend/src/lib/ownership.ts
@@ -32,7 +32,7 @@ A credential that fails does not just draw a 401: each failed presentation (an u
 
 - `serverOwnershipWhere` (ownership.ts:43-54#"return { ...baseWhere, userId: actor.userId };") — admin gets the base `where` unfiltered; non-admin gets `{ userId: actor.userId }` appended; a non-admin actor with no `userId` (misconfiguration) gets a where that matches nothing (`id: "__no_access__"`), never a silent fall-through to "see all".
 - `findOwnedServer` / `findOwnedServerByHost` (ownership.ts:61-65#"if (server.userId && server.userId === actor.userId) return server;", ownership.ts:73-77#"if (server.userId && server.userId === actor.userId) return server;") — admin sees any row; non-admin sees a row only if `server.userId === actor.userId`. Both return `null` (not a 403) on a foreign or missing server, so callers render a uniform 404 that doesn't leak existence to a probing non-admin.
-- `findOwnedServerByIdOrName` (ownership.ts:114-134#"server: byName[0] };") — the resolver of a server id or name from request input (the `/api/v1` routes and `POST /api/scheduled`). `serverOwnershipWhere` is part of both of its queries, an id match wins over a name match, and it returns `found`, `not_found` (foreign and missing alike, a 404) or `ambiguous` (a name that more than one visible server has, a 409 for every actor).
+- `findOwnedServerByIdOrName` (ownership.ts:114-134#"server: byName[0] };") — the resolver of a server id or name from request input (the `/api/v1` routes and `POST /api/scheduled`). `serverOwnershipWhere` is part of both of its queries, an id match wins over a name match, and it returns `found`, `not_found` (foreign and missing alike, a 404) or `ambiguous` (a name that more than one visible server has, a 409 for every actor). A value the database cannot take (a NUL character or an unpaired surrogate) is `not_found` without a query.
 
 **Non-obvious rule: admin-shared servers are invisible to non-admin actors.** `Server.userId = null` means "admin-shared, part of the existing panel-managed fleet" (schema.prisma:53-59, ownership.ts:1-16 doc comment). `findOwnedServer` and `findOwnedServerByHost` test `server.userId && server.userId === actor.userId`, and `serverOwnershipWhere` filters on the actor's `userId` (or on nothing that exists, without one), so a null-owned server NEVER matches a non-admin actor, regardless of their `userId`. This is deliberate: a non-admin actor (a GitHub OAuth session, or a `dp_` key bound to a user) gets resources of its own; signing in is not a grant of access to servers an admin already manages via `PANEL_TOKEN`. A non-admin actor's fleet is exactly the servers created under their own `userId` (see `install-relay`'s `userId: actor.isAdmin ? null : actor.userId`, routes/servers.ts:814).
 
