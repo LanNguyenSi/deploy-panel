@@ -100,6 +100,7 @@ deploysRouter.get("/:id", async (c) => {
     deploy: {
       ...deploy,
       steps,
+      historyWarning: deploy.historyWarning ?? undefined,
       outcome: classifyDeployLogOutcome(deploy.status, deploy.log),
       compareUrl,
       log: undefined, // Don't send raw log, send parsed steps instead

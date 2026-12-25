@@ -15,6 +15,7 @@ import { isPrivateOrLoopbackHost } from "../services/probe-guard.js";
 import { listMaskedAppSecrets, setAppSecret, deleteAppSecret } from "../lib/app-secrets.js";
 import { evaluateRequiredEnv } from "../lib/required-env-gate.js";
 import { classifyDeployLogOutcome } from "../lib/deploy-log.js";
+import { keptHistoryWarning } from "../lib/history-warning.js";
 import { fetchUpstreamByApp, upstreamForApp, type Upstream } from "../lib/upstream.js";
 import { COMMIT_SHA_PATTERN } from "../lib/deploy-target.js";
 import { relayAppPath, InvalidAppNameError } from "../lib/relay-path.js";
@@ -307,7 +308,8 @@ appsRouter.get("/:name/deploys/:deployId", async (c) => {
   const deployId = c.req.param("deployId");
   const deploy = await prisma.deploy.findFirst({ where: { id: deployId, serverId } });
   if (!deploy) return c.json({ error: "not_found" }, 404);
-  return c.json({ deploy: { ...deploy, outcome: classifyDeployLogOutcome(deploy.status, deploy.log) } });
+  // A row without a history warning answers without the key.
+  return c.json({ deploy: { ...deploy, historyWarning: deploy.historyWarning ?? undefined, outcome: classifyDeployLogOutcome(deploy.status, deploy.log) } });
 });
 
 // Shape of agent-relay's rollback result (see agent-relay
@@ -320,6 +322,8 @@ interface RollbackRelayPayload {
   commitBefore?: string;
   commitAfter?: string;
   preflight?: { passed: boolean; checks: Array<{ name: string; passed: boolean; message: string; critical?: boolean }> };
+  /** The relay could not save its history entry. Sent at the top level only; a blocked rollback carries none. */
+  historyWarning?: unknown;
 }
 
 // Rollback target guard (same rule in routes/routes/v1.ts): a present `to_commit`
@@ -419,6 +423,7 @@ appsRouter.post("/:name/rollback", async (c) => {
     // Kept in case a future relay version starts reporting failures this way.
     const payload = raw.result ?? raw;
     const success = payload.success === true;
+    const historyWarning = keptHistoryWarning(raw.historyWarning);
 
     await prisma.deploy.update({
       where: { id: deploy.id },
@@ -427,6 +432,7 @@ appsRouter.post("/:name/rollback", async (c) => {
         commitBefore: payload.commitBefore,
         commitAfter: payload.commitAfter,
         log: JSON.stringify(raw),
+        historyWarning,
       },
     });
 
@@ -445,7 +451,9 @@ appsRouter.post("/:name/rollback", async (c) => {
       tag: "apps rollback",
     });
 
-    return c.json({ deploy: { id: deploy.id, ...payload } });
+    // Set after the spread: it replaces the relay's unchecked value, and an
+    // `undefined` one leaves the key out of the answer.
+    return c.json({ deploy: { id: deploy.id, ...payload, historyWarning } });
   } catch (err) {
     // A RelayError with a 4xx status means agent-relay (or our own relay
     // lookup) already gave a definite answer — the request was received

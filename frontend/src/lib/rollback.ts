@@ -25,6 +25,7 @@ export interface RollbackDeployResult {
   success?: boolean;
   blocked?: boolean;
   preflight?: { passed: boolean; checks: RollbackPreflightCheck[] };
+  historyWarning?: string;
 }
 
 export interface RollbackOutcome {
@@ -33,6 +34,14 @@ export interface RollbackOutcome {
 }
 
 export function describeRollbackResult(deploy: RollbackDeployResult): RollbackOutcome {
+  const outcome = rollbackOutcome(deploy);
+  // The relay could not record the rollback in its own history: named after the
+  // result, which it does not change.
+  if (!deploy.historyWarning) return outcome;
+  return { ...outcome, message: `${outcome.message}. History warning: ${deploy.historyWarning}` };
+}
+
+function rollbackOutcome(deploy: RollbackDeployResult): RollbackOutcome {
   if (deploy.success === true) {
     return { ok: true, message: "Rollback triggered" };
   }

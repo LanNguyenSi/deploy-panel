@@ -9,6 +9,7 @@ import {
 } from "./relay-body.js";
 import { BUILD_CACHE_PRUNE_STEP_NAME, hasRollbackOrFailedStep, isBuildCachePruneStep, recoverBrokenDeploy, registerActiveDeploy, releaseActiveDeploy } from "./deploy-recovery.js";
 import { verifyDeployHealth } from "./post-deploy-gate.js";
+import { keptHistoryWarning } from "./history-warning.js";
 import { provisionAndCheckAppSecrets, type ProvisionResult } from "./provision-secrets.js";
 import { envUnreadableRelayMessage, RelayError } from "./relay.js";
 import { InvalidAppNameError, relayAppPath } from "./relay-path.js";
@@ -174,6 +175,8 @@ export interface FinalizeDeployOpts {
   commitAfter?: string | null;
   duration?: number | null;
   steps: Step[];
+  /** The relay's `historyWarning` as received, unchecked (see keptHistoryWarning). */
+  historyWarning?: unknown;
 }
 
 /**
@@ -235,6 +238,7 @@ export async function finalizeDeploy(opts: FinalizeDeployOpts): Promise<void> {
       commitAfter: opts.commitAfter,
       duration: opts.duration,
       log: JSON.stringify(steps),
+      historyWarning: keptHistoryWarning(opts.historyWarning),
     },
   });
   // A failed deploy whose relay rolled back AND passed its `rollback: health
@@ -537,6 +541,7 @@ export async function streamDeploy(opts: {
         commitAfter: data?.result?.commitAfter ?? data?.deploy?.commitAfter ?? null,
         duration,
         steps: [...steps, ...jsonSteps],
+        historyWarning: data?.historyWarning,
       });
       return;
     }
@@ -921,6 +926,7 @@ async function handleEvent(
       commitAfter: data.commitAfter,
       duration: data.durationMs,
       steps: data.steps ?? steps,
+      historyWarning: data.historyWarning,
     });
   } else if (event === "blocked") {
     await finalizeBlockedDeploy({

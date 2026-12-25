@@ -5,6 +5,7 @@ import { clampLogLines, RELAY_LOGS_MAX_BYTES } from "../lib/relay-body.js";
 import { recoverBrokenDeploy, registerActiveDeploy, releaseActiveDeploy } from "../lib/deploy-recovery.js";
 import { streamDeploy } from "../lib/stream-deploy.js";
 import { classifyDeployLogOutcome, normalizeDeployLog } from "../lib/deploy-log.js";
+import { keptHistoryWarning } from "../lib/history-warning.js";
 import { setAppStatusAfterRollback, setAppStatusAfterRollbackRejection } from "../lib/rollback-app-status.js";
 import { audit, getActorUserId } from "../lib/audit.js";
 import {
@@ -240,6 +241,7 @@ v1Router.get("/deploy/:id", async (c) => {
       duration: deploy.duration,
       outcome: classifyDeployLogOutcome(deploy.status, deploy.log),
       steps,
+      historyWarning: deploy.historyWarning ?? undefined,
       triggeredBy: deploy.triggeredBy,
       createdAt: deploy.createdAt,
     },
@@ -428,6 +430,7 @@ v1Router.post("/rollback", async (c) => {
       const raw = await relayRequest<
         { success?: boolean; commitBefore?: string; commitAfter?: string } & {
           result?: { success?: boolean; commitBefore?: string; commitAfter?: string };
+          historyWarning?: unknown;
         }
       >({
         serverId: srv.id,
@@ -453,6 +456,7 @@ v1Router.post("/rollback", async (c) => {
           commitBefore: payload.commitBefore,
           commitAfter: payload.commitAfter,
           log: JSON.stringify(raw),
+          historyWarning: keptHistoryWarning(raw.historyWarning),
         },
       });
 

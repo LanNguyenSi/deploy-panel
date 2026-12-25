@@ -594,6 +594,51 @@ describe("streamDeploy: relay response handling", () => {
     fetchSpy.mockRestore();
   });
 
+  // The relay's `historyWarning` rides on its plain answer and on the `done` event.
+  const historyWarningValues: Array<[string, unknown, string | undefined]> = [
+    ["a warning", "history entry for thd was not saved (ENOSPC)", "history entry for thd was not saved (ENOSPC)"],
+    ["no field", undefined, undefined],
+    ["null", null, undefined],
+    ["a blank string", "  \n ", undefined],
+    ["a number", 7, undefined],
+    ["an object", { message: "not saved" }, undefined],
+    ["a string over the step output cap", "w".repeat(8001), "w".repeat(8000)],
+    ["a string with NUL characters", "not\u0000 saved", "not saved"],
+    ["a string whose cut falls inside a surrogate pair", `${"w".repeat(7999)}\u{1F600}`, "w".repeat(7999)],
+    ["a string with unpaired surrogates", "not \uD800saved\uDC00", "not saved"],
+    ["white space around text with a surrogate pair", "  not saved \u{1F600} \n", "  not saved \u{1F600} \n"],
+  ];
+  const historyWarningAnswers: Array<[string, (historyWarning: unknown, success: boolean) => Response]> = [
+    ["plain answer", (historyWarning, success) => jsonResponse({ deploy: { status: success ? "success" : "failed" }, result: { success, steps: [] }, historyWarning })],
+    ["stream `done` event", (historyWarning, success) => sseResponse(`event: done\ndata: ${JSON.stringify({ success, steps: [], historyWarning })}\n\n`)],
+  ];
+
+  describe.each(historyWarningAnswers)("history warning of the %s", (_shape, answer) => {
+    it.each(historyWarningValues)("%s: the finished deploy row keeps only usable text", async (_label, sent, stored) => {
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(answer(sent, true));
+
+      await streamDeploy(baseOpts);
+
+      const { data } = lastCall(mDeployUpdate);
+      expect(data.status).toBe("success");
+      expect(data.historyWarning).toBe(stored);
+
+      fetchSpy.mockRestore();
+    });
+
+    it("a failed deploy keeps its warning", async () => {
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(answer("history entry for thd was not saved", false));
+
+      await streamDeploy(baseOpts);
+
+      const { data } = lastCall(mDeployUpdate);
+      expect(data.status).toBe("failed");
+      expect(data.historyWarning).toBe("history entry for thd was not saved");
+
+      fetchSpy.mockRestore();
+    });
+  });
+
   describe("status restored after a blocked deploy", () => {
     const blockedSse = () => sseResponse(`event: blocked\ndata: ${JSON.stringify(blockedPreflight)}\n\n`);
     const okLog = JSON.stringify([{ name: "deploy", status: "success", durationMs: 1 }]);

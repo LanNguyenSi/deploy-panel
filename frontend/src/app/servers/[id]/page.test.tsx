@@ -271,6 +271,19 @@ describe("ServerDetailPage — Rollback result surfacing", () => {
     expect(alert).toHaveTextContent("Rollback triggered");
     expect(alert.textContent?.startsWith("✓ ")).toBe(true);
   });
+
+  it("names the relay's history warning in the rollback result", async () => {
+    const user = await renderPage();
+    mRollbackApp.mockResolvedValueOnce({
+      deploy: { id: "deploy-1", success: true, historyWarning: "history entry for my-app was not saved (ENOSPC)" },
+    });
+
+    await clickRollbackAndConfirm(user);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Rollback triggered. History warning: history entry for my-app was not saved (ENOSPC)");
+    expect(alert.textContent?.startsWith("✓ ")).toBe(true);
+  });
 });
 
 // A failed deploy step's stored output (agent-relay rejection text or an
@@ -778,6 +791,30 @@ describe("ServerDetailPage - blocked deploys", () => {
     expect(await screen.findByText("503", {}, { timeout: 3000 })).toBeVisible();
     expect(screen.queryByTestId("deploy-outcome-note")).not.toBeInTheDocument();
     expect(screen.queryByText("Failed, rolled back (healthy)")).not.toBeInTheDocument();
+  });
+
+  // The text is the relay's: markup in it must show as characters.
+  it.each([
+    ["with a history warning", "history entry for <b>my-app</b> was not saved (ENOSPC)"],
+    ["without one", undefined],
+  ])("the deploy log view of a finished deploy %s", async (_label, historyWarning) => {
+    const user = await renderPage();
+    mDeployApp.mockResolvedValueOnce({ deploy: { id: "deploy-1" } });
+    mGetDeployStatus.mockResolvedValueOnce({
+      deploy: { id: "deploy-1", status: "success", log: JSON.stringify([{ name: "compose up", status: "success", durationMs: 1 }]), historyWarning },
+    });
+
+    await clickDeployAndConfirm(user);
+
+    expect(await screen.findByText("compose up", {}, { timeout: 3000 })).toBeVisible();
+    const note = screen.queryByTestId("history-warning-note");
+    if (historyWarning) {
+      expect(note).toHaveTextContent(historyWarning);
+      expect(note).toHaveClass("alert", "alert-warning");
+      expect(note).toHaveAttribute("role", "status");
+    } else {
+      expect(note).not.toBeInTheDocument();
+    }
   });
 
   it("the deploy log view still renders an old-format preflight report log", async () => {

@@ -104,7 +104,12 @@ A deploy's steps carry the full build output, which can run to tens of
 thousands of characters and overflow an MCP client's tool-result limit.
 `deploy_app` therefore returns `id`, `status`, `server`, `app`,
 `commitBefore`, `commitAfter`, `duration` and, per step, `name`, `status` and
-`durationMs`. A failing step (`failure`, `failed`, `error`, `timeout`) also
+`durationMs`. A `historyWarning` (the relay ran the deploy or rollback but could
+not save its own history entry) is included when the deploy has one, also by
+`deploy_status` and by `deploy_rollback`, which return the deploy as the panel
+answers it (with `wait: false`, `deploy_rollback` returns only a message, the
+deploy id and the status, and the warning is read later through
+`deploy_status`). A failing step (`failure`, `failed`, `error`, `timeout`) also
 carries `outputTail`, its last 20 lines capped at 1500 characters. A step
 with an unrecognised shape is returned as a `raw` excerpt of at most 1000
 characters (including a trailing `...` when cut). A preflight-blocked deploy
