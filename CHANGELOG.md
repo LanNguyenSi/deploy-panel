@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Upgrade notes
 
-- A panel that browsers reach over plain http by name or IP address must list its own origin in `CORS_ORIGINS`, or changes made in the UI answer 403: browsers send `Sec-Fetch-Site` only over https or to localhost. `docker-compose.prod.yml` fills `CORS_ORIGINS` from `PANEL_PUBLIC_ORIGIN`. A client of your own that sends a body under `/api` must send `Content-Type: application/json` (`curl -d` alone does not).
+- A panel that browsers reach over plain http by name or IP address must list its own origin in `CORS_ORIGINS`, or changes made in the UI answer 403: browsers send `Sec-Fetch-Site` only over https or to localhost. Logout is one of these changes: the UI still moves to the login page, but the session stays valid until it expires (an admin session also ends when the backend restarts), so list the origin. `docker-compose.prod.yml` fills `CORS_ORIGINS` from `PANEL_PUBLIC_ORIGIN`. A client of your own that sends a body under `/api` must send `Content-Type: application/json` (`curl -d` alone does not).
 
 ### Removed
 

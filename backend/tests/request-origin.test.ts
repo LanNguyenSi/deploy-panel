@@ -11,6 +11,7 @@ vi.mock("../src/lib/prisma.js", () => ({
     apiKey: { findMany: vi.fn(), findUnique: vi.fn(), create: vi.fn(), delete: vi.fn(), update: vi.fn() },
     server: { findUnique: vi.fn(), findFirst: vi.fn(), update: vi.fn(), delete: vi.fn() },
     session: { findUnique: vi.fn(), deleteMany: vi.fn() },
+    scheduledDeploy: { findUnique: vi.fn(), update: vi.fn() },
     auditLog: { create: vi.fn() },
   },
 }));
@@ -34,7 +35,7 @@ vi.mock("../src/config/index.js", () => ({
 }));
 
 import { prisma } from "../src/lib/prisma.js";
-import { createApp } from "../src/app.js";
+import { createApp, MAX_API_REQUEST_BODY_BYTES } from "../src/app.js";
 import { _resetLoginRateLimit } from "../src/lib/login-rate-limit.js";
 import { _resetPanelSessions, createPanelSession } from "../src/lib/panel-session.js";
 import { startNodeServer, type RunningServer } from "./helpers/node-server.js";
@@ -87,6 +88,8 @@ beforeEach(() => {
   (prisma.server.findFirst as Mock).mockResolvedValue(null);
   (prisma.session.findUnique as Mock).mockResolvedValue({ userId: "user-1", expiresAt: new Date(Date.now() + 60_000) });
   (prisma.session.deleteMany as Mock).mockResolvedValue({ count: 1 });
+  (prisma.scheduledDeploy.findUnique as Mock).mockResolvedValue({ status: "pending", server: { userId: null } });
+  (prisma.scheduledDeploy.update as Mock).mockResolvedValue({ appName: "web" });
 });
 
 describe.each([
@@ -176,10 +179,11 @@ describe("methods", () => {
     ["PATCH", "/api/servers/s1", 404],
     ["DELETE", "/api/api-keys/key-1", 200],
     ["DELETE", "/api/servers/s1", 404],
+    ["DELETE", "/api/scheduled/sd-1", 200],
   ])("%s %s is checked", async (method, path, routeStatus) => {
     const cookie = panelCookie();
     expect(await answer(await sendJson(method, path, { ...cookie, Origin: SIBLING }))).toEqual(REFUSED);
-    for (const write of [prisma.apiKey.delete, prisma.server.update, prisma.server.delete]) {
+    for (const write of [prisma.apiKey.delete, prisma.server.update, prisma.server.delete, prisma.scheduledDeploy.update]) {
       expect(write).not.toHaveBeenCalled();
     }
     expect((await sendJson(method, path, { ...cookie, Origin: OWN })).status).toBe(routeStatus);
@@ -188,6 +192,20 @@ describe("methods", () => {
   it.each(["GET", "HEAD"])("%s is not checked", async (method) => {
     const res = await app.request("/api/api-keys", { method, headers: { ...panelCookie(), Origin: SIBLING } });
     expect(res.status).toBe(200);
+  });
+});
+
+// The guard sits after CORS and before the body limit (app.ts).
+describe("order among the other middleware", () => {
+  it("a 415 to a listed origin carries the CORS header, so the panel can read it", async () => {
+    const res = await sendText("POST", "/api/api-keys", { ...panelCookie(), Origin: OWN });
+    expect(res.status).toBe(415);
+    expect(res.headers.get("Access-Control-Allow-Origin")).toBe(OWN);
+  });
+
+  it("an oversized body from another origin is refused for its origin, not its size", async () => {
+    const headers = { ...panelCookie(), Origin: SIBLING, "Content-Length": String(MAX_API_REQUEST_BODY_BYTES + 1) };
+    expect(await answer(await sendText("POST", "/api/api-keys", headers))).toEqual(REFUSED);
   });
 });
 

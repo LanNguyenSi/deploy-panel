@@ -317,7 +317,7 @@ Browsers count every subdomain of one registrable domain, and every port of one 
 - With a `panel_session` or `user_session` cookie, valid or not, the request passes only when its `Origin` is exactly one of the `CORS_ORIGINS` entries or its `Sec-Fetch-Site` is `same-origin`. Everything else answers `403` with `{ error: "origin_not_allowed", message }`, a request with neither header or with `Origin: null` included. Nothing is derived from `Host`, `X-Forwarded-*` or the request URL.
 - Browsers send `Sec-Fetch-Site` only over https or to localhost, so a panel reached over plain http by name or IP address must list its origin in `CORS_ORIGINS`.
 - A request without a session cookie (a Bearer client: the GitHub Action, the MCP server, `curl`) is not checked for its origin.
-- With any credential, a request that has a body must send it as `application/json`, otherwise it answers `415` with `{ error: "unsupported_media_type", message }`. A request without a body needs no `Content-Type`.
+- With any credential, a request that has a body must send it as `application/json`, otherwise it answers `415` with `{ error: "unsupported_media_type", message }`. A request without a body needs no `Content-Type`; a chunked request (any `Transfer-Encoding` header) counts as having a body, also when it carries no data.
 - Without `PANEL_TOKEN` outside production every request is admin without a cookie; the origin check does not cover that mode.
 - The cookie names carry no `__Host-` prefix yet: the prefix requires `Secure` cookies, which the development setup over plain http does not set, and renaming the cookies signs every signed-in user out once, while the origin check does not depend on it.
 
