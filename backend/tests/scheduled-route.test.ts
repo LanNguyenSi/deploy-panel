@@ -4,6 +4,7 @@ vi.mock("../src/lib/prisma.js", () => ({
   prisma: {
     server: {
       findFirst: vi.fn(),
+      findMany: vi.fn(),
     },
     scheduledDeploy: {
       findMany: vi.fn(),
@@ -25,6 +26,7 @@ import { prisma } from "../src/lib/prisma.js";
 import { audit } from "../src/lib/audit.js";
 import { scheduledRouter } from "../src/routes/scheduled.js";
 import { Hono } from "hono";
+import { serverStore, type StoredServer } from "./helpers/server-store.js";
 
 type ActorVars = {
   Variables: {
@@ -35,6 +37,7 @@ type ActorVars = {
 
 const mServer = prisma.server as unknown as {
   findFirst: ReturnType<typeof vi.fn>;
+  findMany: ReturnType<typeof vi.fn>;
 };
 const mScheduled = prisma.scheduledDeploy as unknown as {
   findMany: ReturnType<typeof vi.fn>;
@@ -60,6 +63,13 @@ const ownedServer = {
   name: "my-server",
 };
 
+/** Puts `rows`, in this order, behind the server lookups. */
+function useServers(...rows: StoredServer[]) {
+  const store = serverStore(rows);
+  mServer.findFirst.mockImplementation(store.findFirst);
+  mServer.findMany.mockImplementation(store.findMany);
+}
+
 const futureDate = new Date(Date.now() + 60 * 60 * 1000).toISOString();
 const pastDate = new Date(Date.now() - 60 * 60 * 1000).toISOString();
 
@@ -71,7 +81,7 @@ describe("scheduled POST / — create", () => {
   });
 
   it("owned server + valid future date: creates row scoped to the actor's own server (ownership)", async () => {
-    mServer.findFirst.mockResolvedValue(ownedServer);
+    useServers(ownedServer);
     mScheduled.create.mockResolvedValue({
       id: "sched-1",
       serverId: "srv-a",
@@ -89,14 +99,10 @@ describe("scheduled POST / — create", () => {
 
     expect(res.status).toBe(201);
 
-    // Server lookup is unfiltered by ownership at the query level — the
-    // ownership gate happens after fetch, on srv.userId vs actor.userId.
-    expect(mServer.findFirst).toHaveBeenCalledWith({ where: { OR: [{ id: "my-server" }, { name: "my-server" }] } });
-
     expect(mScheduled.create).toHaveBeenCalledOnce();
     const createData = mScheduled.create.mock.calls[0][0].data;
     // OWNERSHIP: the created row's serverId is the id of the server that
-    // was verified to belong to the acting actor (srv.userId === "user-a").
+    // belongs to the acting actor (userId "user-a").
     expect(createData.serverId).toBe(ownedServer.id);
     expect(createData.appName).toBe("my-app");
     expect(createData.scheduledFor).toEqual(new Date(futureDate));
@@ -133,7 +139,7 @@ describe("scheduled POST / — create", () => {
   });
 
   it("non-owned server: 404, no row created", async () => {
-    mServer.findFirst.mockResolvedValue({ ...ownedServer, userId: "user-b" });
+    useServers({ ...ownedServer, userId: "user-b" });
 
     const res = await appFor({ userId: "user-a", isAdmin: false }).request("/", {
       method: "POST",
@@ -149,6 +155,7 @@ describe("scheduled POST / — create", () => {
 
   it("server not found: 404, no row created", async () => {
     mServer.findFirst.mockResolvedValue(null);
+    mServer.findMany.mockResolvedValue([]);
 
     const res = await appFor({ userId: "user-a", isAdmin: false }).request("/", {
       method: "POST",
@@ -267,6 +274,87 @@ describe("scheduled POST / — create", () => {
     expect(res.status).toBe(201);
     expect(mScheduled.create).toHaveBeenCalledOnce();
     expect(mScheduled.create.mock.calls[0][0].data.appName).toBe("my.app");
+  });
+});
+
+// ── POST / — server identifier ───────────────────────────────────────────────
+
+describe("scheduled POST / — server identifier", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mScheduled.create.mockResolvedValue({ id: "sched-1" });
+  });
+
+  const userA = { userId: "user-a", isAdmin: false };
+  const userB = { userId: "user-b", isAdmin: false };
+  const admin = { userId: null, isAdmin: true };
+  const mine = { id: "srv-a", name: "prod", userId: "user-a" };
+  const theirs = { id: "srv-b", name: "prod", userId: "user-b" };
+
+  const schedule = async (actor: Parameters<typeof appFor>[0], override: Record<string, unknown>) =>
+    appFor(actor).request("/", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ server: "prod", app: "my-app", scheduledFor: futureDate, ...override }),
+    });
+
+  it.each<[string, StoredServer[], typeof userA | typeof admin, string, string | number]>([
+    ["own row first: user-a", [mine, theirs], userA, "prod", "srv-a"],
+    ["own row last: user-a", [theirs, mine], userA, "prod", "srv-a"],
+    ["own row first: user-b", [theirs, mine], userB, "prod", "srv-b"],
+    ["own row last: user-b", [mine, theirs], userB, "prod", "srv-b"],
+    ["admin, shared name", [mine, theirs], admin, "prod", 409],
+    ["admin, by id", [mine, theirs], admin, "srv-b", "srv-b"],
+  ])("%s", async (_case, rows, actor, server, expected) => {
+    useServers(...rows);
+
+    const res = await schedule(actor, { server });
+
+    if (typeof expected === "number") {
+      expect(res.status).toBe(expected);
+      expect(((await res.json()) as { error: string }).error).toBe("ambiguous_server");
+      expect(mScheduled.create).not.toHaveBeenCalled();
+    } else {
+      expect(res.status).toBe(201);
+      expect(mScheduled.create.mock.calls[0][0].data.serverId).toBe(expected);
+    }
+  });
+
+  it.each([
+    ["name", "theirs", "nobodys"],
+    ["id", "srv-b", "srv-z"],
+  ])("a foreign server and a missing one get the same 404, by %s", async (_by, foreign, missing) => {
+    useServers({ ...theirs, name: "theirs" });
+
+    const answers = [];
+    for (const server of [foreign, missing]) {
+      const res = await schedule(userA, { server });
+      answers.push({ status: res.status, body: (await res.text()).replace(server, "<server>") });
+    }
+
+    expect(answers[0].status).toBe(404);
+    expect(answers[0]).toEqual(answers[1]);
+    expect(mScheduled.create).not.toHaveBeenCalled();
+  });
+
+  it.each<[Record<string, unknown>, string]>([
+    [{ server: { startsWith: "srv-" } }, "server and app must be strings"],
+    [{ server: { equals: "nobodys" } }, "server and app must be strings"],
+    [{ server: ["srv-a"] }, "server and app must be strings"],
+    [{ server: 7 }, "server and app must be strings"],
+    [{ server: "s".repeat(256) }, "server and app must be at most 255 characters"],
+    [{ scheduledFor: Date.parse(futureDate) }, "scheduledFor must be a string"],
+    [{ force: "true" }, "force must be a boolean"],
+  ])("%j: 400 before any server lookup, no row created", async (override, message) => {
+    useServers(mine);
+
+    const res = await schedule(userA, override);
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "bad_request", message });
+    expect(mServer.findFirst).not.toHaveBeenCalled();
+    expect(mServer.findMany).not.toHaveBeenCalled();
+    expect(mScheduled.create).not.toHaveBeenCalled();
   });
 });
 
