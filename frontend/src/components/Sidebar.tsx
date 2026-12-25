@@ -32,6 +32,7 @@ export default function Sidebar() {
   const pathname = usePathname();
   const router = useRouter();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [logoutFailed, setLogoutFailed] = useState(false);
   // Mirrors the 768px breakpoint in globals.css: below it the sidebar is an
   // off-canvas drawer and must leave the tab order while closed. Read through
   // useSyncExternalStore so a client render sees the real viewport at once and
@@ -177,8 +178,23 @@ export default function Sidebar() {
   if (pathname === "/login") return null;
 
   async function handleLogout() {
-    await fetch(`${BASE}/api/auth/logout`, { method: "POST", credentials: "include" });
-    router.push("/login");
+    // A new attempt removes the alert of the last one, so a second failure
+    // shows it again instead of leaving the old one standing unchanged.
+    setLogoutFailed(false);
+    try {
+      const res = await fetch(`${BASE}/api/auth/logout`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+      });
+      if (!res.ok) {
+        setLogoutFailed(true);
+        return;
+      }
+      router.push("/login");
+    } catch {
+      setLogoutFailed(true);
+    }
   }
 
   function navClass(path: string) {
@@ -310,6 +326,11 @@ export default function Sidebar() {
             </svg>
             Settings
           </Link>
+          {logoutFailed && (
+            <p role="alert" className="form-error" style={{ marginBottom: "var(--space-2)" }}>
+              Logout failed. Your session is still active.
+            </p>
+          )}
           {/* Logout — arrow exiting a box */}
           <button onClick={handleLogout} className="sidebar-link sidebar-logout">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
