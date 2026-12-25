@@ -351,3 +351,35 @@ describe("DeploysPage - mobile column marking", () => {
     expect(detailCell).not.toHaveClass("col-hide-mobile");
   });
 });
+
+describe("DeploysPage - stored history warning", () => {
+  const warning = "history entry for my-app was not saved (ENOSPC)";
+  const steps = [{ name: "compose up", status: "success", durationMs: 1 }];
+
+  // A rollback row keeps the raw relay answer as its log, which holds no steps.
+  it.each<[string, unknown, string | undefined]>([
+    ["a deploy with a warning", steps, warning],
+    ["a rollback with a warning and no step list", { success: true }, warning],
+    ["a deploy without one", steps, undefined],
+  ])("%s", async (_label, stored, historyWarning) => {
+    const user = await renderPage();
+    mGetDeployDetail.mockResolvedValueOnce({
+      deploy: {
+        ...DEPLOYS_LIST.deploys[0],
+        status: "success",
+        log: null,
+        app: { name: "my-app", repoUrl: null, branch: "main" },
+        compareUrl: null,
+        steps: stored,
+        historyWarning,
+      },
+    });
+
+    await user.click(screen.getByText("my-app"));
+
+    await screen.findByText("Deploy Steps");
+    const note = screen.queryByTestId("history-warning-note");
+    if (historyWarning) expect(note).toHaveTextContent(historyWarning);
+    else expect(note).not.toBeInTheDocument();
+  });
+});

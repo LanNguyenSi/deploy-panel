@@ -104,6 +104,19 @@ export function DeployOutcomeNote({
   return null;
 }
 
+/**
+ * The relay ran the deploy or rollback but could not save its own history
+ * entry. Its text is rendered as plain text; nothing is rendered without one.
+ */
+export function HistoryWarningNote({ warning, style }: { warning: string | null | undefined; style?: CSSProperties }) {
+  if (!warning) return null;
+  return (
+    <div className="alert alert-warning" role="status" style={{ overflowWrap: "anywhere", ...style }} data-testid="history-warning-note">
+      <strong>History warning.</strong> {warning}
+    </div>
+  );
+}
+
 function statusModifier(status: string): "success" | "skipped" | "failed" {
   return status === "success" ? "success" : status === "skipped" ? "skipped" : "failed";
 }

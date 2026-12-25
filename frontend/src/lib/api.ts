@@ -88,6 +88,8 @@ export interface Deploy {
   createdAt: string;
   /** How a finished deploy ended (single-deploy status endpoint); null when there is no verdict. */
   outcome?: import("./status").DeployOutcome | null;
+  /** The relay ran the deploy or rollback but could not save its own history entry; absent or null without a warning. */
+  historyWarning?: string | null;
 }
 
 // ── API Functions ───────────────────────────────────────────────────────────
@@ -487,6 +489,7 @@ export interface RollbackResponse {
     commitBefore?: string | null;
     commitAfter?: string | null;
     preflight?: { passed: boolean; checks: Array<{ name: string; passed: boolean; message: string }> };
+    historyWarning?: string;
   };
 }
 

@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useState } from "react";
 import { getDeploys, getDeployDetail, type DeployWithRelations, type DeployDetail } from "@/lib/api";
 import { deployStatusBadge, type DeployOutcome } from "@/lib/status";
-import { DeployOutcomeNote, DeployStepList, normalizeDeploySteps } from "@/components/DeploySteps";
+import { DeployOutcomeNote, DeployStepList, HistoryWarningNote, normalizeDeploySteps } from "@/components/DeploySteps";
 import { EmptyStateIcon } from "@/components/EmptyStateIcon";
 
 export default function DeploysPage() {
@@ -296,6 +296,8 @@ function DeployDetailPanel({ detail, loading }: { detail: DeployDetail | null; l
 
   return (
     <div className="animate-slide-up" style={{ padding: "var(--space-4) var(--space-5)", background: "var(--bg-subtle)" }}>
+      {/* Above both columns and outside the step list: a rollback row has no steps. */}
+      <HistoryWarningNote warning={detail.historyWarning} style={{ marginBottom: "var(--space-4)" }} />
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "var(--space-6)" }}>
         {/* Left: Commit info */}
         <div>

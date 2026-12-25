@@ -14,14 +14,14 @@ import { requestPermission, notifyDeployResult } from "@/lib/notifications";
 import { isPinned, togglePin } from "@/lib/pinned";
 import EnvVarsPanel from "@/components/EnvVarsPanel";
 import AppSecretsPanel from "@/components/AppSecretsPanel";
-import { DeployOutcomeNote, DeployStepList, isBlockedSteps, normalizeDeploySteps, type DeployStep } from "@/components/DeploySteps";
+import { DeployOutcomeNote, DeployStepList, HistoryWarningNote, isBlockedSteps, normalizeDeploySteps, type DeployStep } from "@/components/DeploySteps";
 import { BULK_POLL_MS, UNKNOWN_BADGE, UNKNOWN_HINT, bulkSummary, describeFailures, failuresFromLog, initialBulkEntries, isBlockedEntry, isRolledBackEntry, isSettled, isUnknownEntry, pollingStopped, type BulkResult } from "@/lib/bulk-deploy";
 import { ServerReinstallDialog } from "@/components/ServerReinstallDialog";
 import { ServerUpdateImageDialog } from "@/components/ServerUpdateImageDialog";
 import { countOutdated, describeUpstream, failedUpstream, formatCheckedAt, githubCompareUrl, shortSha } from "@/lib/upstream";
 import { EmptyStateIcon } from "@/components/EmptyStateIcon";
 
-type DeployLogState = { status: string; steps: DeployStep[] };
+type DeployLogState = { status: string; steps: DeployStep[]; historyWarning?: string | null };
 type Panel = { type: "logs" | "deploy" | "preflight" | "env" | "secrets"; app: string };
 
 // Single-app deploy polling: 2 s while polls succeed; after a failed poll the
@@ -332,7 +332,7 @@ export default function ServerDetailPage() {
               steps = normalizeDeploySteps(JSON.parse(d.log));
             } catch {}
           }
-          setDeployLogFor(name, { status: d.status, steps });
+          setDeployLogFor(name, { status: d.status, steps, historyWarning: d.historyWarning });
           if (d.status !== "running") terminal = { status: d.status, steps };
           failedPolls = 0;
         } catch {
@@ -865,6 +865,7 @@ export default function ServerDetailPage() {
                         steps={deployLog.steps}
                         style={{ marginBottom: "var(--space-3)" }}
                       />
+                      <HistoryWarningNote warning={deployLog.historyWarning} style={{ marginBottom: "var(--space-3)" }} />
                       {deployLog.steps.length === 0 && deployLog.status === "running" && (
                         <div style={{ color: "var(--muted)", fontSize: "var(--text-sm)" }}>Waiting for steps...</div>
                       )}

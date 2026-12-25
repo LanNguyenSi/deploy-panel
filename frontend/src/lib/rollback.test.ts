@@ -111,6 +111,16 @@ describe("describeRollbackResult", () => {
     });
   });
 
+  it.each([
+    ["a successful rollback", true, "Rollback triggered"],
+    ["a failed rollback", false, "Rollback failed"],
+  ])("a history warning is named after %s, which keeps its verdict", (_label, success, result) => {
+    expect(describeRollbackResult({ success, historyWarning: "history entry for my-app was not saved (ENOSPC)" })).toEqual({
+      ok: success,
+      message: `${result}. History warning: history entry for my-app was not saved (ENOSPC)`,
+    });
+  });
+
   it("success omitted (defensive default) is treated as a failure, not a success", () => {
     expect(describeRollbackResult({})).toEqual({
       ok: false,
