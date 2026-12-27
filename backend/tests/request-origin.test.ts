@@ -11,6 +11,7 @@ vi.mock("../src/lib/prisma.js", () => ({
     apiKey: { findMany: vi.fn(), findUnique: vi.fn(), create: vi.fn(), delete: vi.fn(), update: vi.fn() },
     server: { findUnique: vi.fn(), findFirst: vi.fn(), update: vi.fn(), delete: vi.fn() },
     session: { findUnique: vi.fn(), deleteMany: vi.fn() },
+    user: { findUnique: vi.fn() },
     scheduledDeploy: { findUnique: vi.fn(), update: vi.fn() },
     auditLog: { create: vi.fn() },
   },
