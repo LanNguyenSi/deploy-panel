@@ -1,6 +1,8 @@
 # Log
 
 <!-- Add new entries at the top, newest first. -->
+- 2026-12-27T12:34:47Z, token minimum in config/index.ts, comments in schema.prisma, servers.ts and probe-guard.ts, configuration docs: the claims on config, ownership and the probe guard were re-read against the code. Re-stamped: app-secrets-config-footgun.md, auth-and-ownership-model.md, realtime-update-strategy.md, schema-migrations-mechanism.md, vps-onboarding-relay-provisioning.md.
+
 - 2026-12-27T11:25:57Z, the server routes hide the relay token in progress lines, store the host key a first install saw, share one SSH budget for non-admins and audit edits of a server (`backend/src/routes/servers.ts`, `backend/src/lib/progress-relay.ts`, `backend/src/services/probe-guard.ts`, `docs/api.md`): the docs were read against the change, their statements on the streams, the pin, the budget and the token describe it, and line references follow; the statements of `app-secrets-config-footgun.md` hold. Re-stamped: app-secrets-config-footgun.md, realtime-update-strategy.md, vps-onboarding-relay-provisioning.md.
 
 - 2026-12-27T10:27:13Z, the login allowlist now also applies to stored sessions, user-bound API keys and due scheduled deploys (`backend/src/middleware/auth.ts`, `backend/src/lib/scheduler.ts`, a comment in `backend/src/config/index.ts`, `docs/configuration.md`): `auth-and-ownership-model.md` describes the rule, `deploy-outcome-trust-chain.md` names the new refusal, line references follow; `app-secrets-config-footgun.md` read against the change, its claims hold. Re-stamped: app-secrets-config-footgun.md, auth-and-ownership-model.md, deploy-outcome-trust-chain.md.

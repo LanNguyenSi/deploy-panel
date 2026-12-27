@@ -16,6 +16,9 @@ const configSchema = z.object({
   CORS_ORIGINS: z.string().default("http://localhost:3000"),
   FRONTEND_URL: z.string().default("http://localhost:3000"),
   NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
+  // Admin credential (UI login token + Bearer). Unset is allowed: every
+  // authenticated route then answers 500 in production. The production minimum
+  // length is checked below the parse, so a short value still starts elsewhere.
   PANEL_TOKEN: z.string().min(1).optional(),
   // Comma-separated GitHub logins that may use the panel as a user: it gates
   // the OAuth callback (routes/auth.ts), their sessions and user-bound API
@@ -92,6 +95,21 @@ if (config.NODE_ENV === "production" && allowedGitHubLogins.length === 0) {
     "Invalid config: ALLOWED_GITHUB_LOGINS must list at least one GitHub login when NODE_ENV=production " +
       "(unset, empty, or only spaces and commas all count as empty); set it to the logins to admit, " +
       "or one login you control on a PANEL_TOKEN-only panel",
+  );
+  process.exit(1);
+}
+
+// Fail closed in production on an admin token short enough to be guessed. An
+// unset token is left alone. The message never holds the value.
+const PANEL_TOKEN_MIN_LENGTH = 32;
+if (
+  config.NODE_ENV === "production" &&
+  config.PANEL_TOKEN !== undefined &&
+  config.PANEL_TOKEN.length < PANEL_TOKEN_MIN_LENGTH
+) {
+  console.error(
+    `Invalid config: PANEL_TOKEN must be at least ${PANEL_TOKEN_MIN_LENGTH} characters when NODE_ENV=production; ` +
+      "generate one with `openssl rand -hex 32`",
   );
   process.exit(1);
 }

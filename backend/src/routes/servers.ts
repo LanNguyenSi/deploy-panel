@@ -569,7 +569,7 @@ export const probeVpsSchema = z
 // ephemeral SSH and return the parsed state (what's on :80 / :443,
 // running docker containers, suggested install mode).
 //
-// Open to non-admin actors (broker-issued ApiKey with userId) so a
+// Open to non-admin actors (user-bound API key or OAuth session) so a
 // per-user onboarding flow can run the same wizard. Two SSRF-style
 // guards apply *only* to non-admin callers:
 //   - Literal-IP host filter via `isPrivateOrLoopbackHost` rejects

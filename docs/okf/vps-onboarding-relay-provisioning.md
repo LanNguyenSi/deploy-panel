@@ -3,7 +3,7 @@ type: module
 title: VPS onboarding and relay provisioning — TOFU-then-pin, SSRF-guarded, concurrency-locked
 description: probeVps captures a SHA-256 host-key fingerprint on first contact and install/re-install pin against it (mismatch = host_key_rejected); non-admin SSH requests (probe, install, re-install, image update) share a 5-req/60s budget and both probe and install apply an SSRF guard, while admins may target arbitrary hosts; persisted install metadata on Server drives re-install/update-image so they don't clobber hand-customized setups, guarded by per-server/per-actor concurrency locks.
 tags: [ssh, onboarding, relay, security, module]
-timestamp: 2026-12-27T11:25:57Z
+timestamp: 2026-12-27T12:34:47Z
 sources:
   - backend/src/services/ssh-executor.ts
   - backend/src/services/install-relay.ts
@@ -26,7 +26,7 @@ Re-install (`POST /api/servers/:id/install-relay`) does the same pin, but source
 
 ## Non-admin actors are SSRF-guarded and rate-limited; admins are not
 
-`probe-guard.ts` exists specifically because the probe and install routes accept an arbitrary `host:port` from the request body and open a real SSH connection to it — fine for an admin, but an open internal-network prober for a broker-issued non-admin actor (probe-guard.ts:1-21 doc comment). Two independent mitigations, both skipped when `actor.isAdmin`:
+`probe-guard.ts` exists specifically because the probe and install routes accept an arbitrary `host:port` from the request body and open a real SSH connection to it — fine for an admin, but an open internal-network prober for a non-admin actor (probe-guard.ts:1-21 doc comment). Two independent mitigations, both skipped when `actor.isAdmin`:
 
 - **Resolve-and-check.** `assertHostAllowedForNonAdmin` (probe-guard.ts:158-174) rejects a literal private/loopback/link-local/IPv6-ULA/IPv4-mapped address up front via `isPrivateOrLoopbackHost` (probe-guard.ts:107-142), then resolves the hostname through `dns.lookup` and re-checks EVERY returned address — catching DNS-rebinding-style attacks where the hostname itself looks public but resolves to internal space. A DNS-lookup failure passes through as allowed at this pre-check, a deliberate fail-open distinct from the stricter fail-closed posture `post-deploy-gate.ts`'s route probe uses for the same private-host check; the connect-time check below refuses a failed lookup for guarded servers.
 - **Sliding-window rate limit.** `consumeProbeQuota` (probe-guard.ts:281-292) caps a non-admin actor at 5 SSH requests per 60-second window, one budget for `probe-vps`, `install-relay`, `:id/install-relay` and `:id/update-relay-image` (answer: 429 `rate_limited`, before the SSE stream and any SSH; a request refused by validation, ownership, target or lock checks uses none), keyed by `actor.userId`, in-memory only (single-instance; a multi-replica deploy is a known follow-up per the module doc comment).
