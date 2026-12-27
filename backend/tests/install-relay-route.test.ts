@@ -390,13 +390,14 @@ describe("POST /servers/install-relay (stream): exit code of the install command
     mockSsh({
       stdout: [
         "Using existing auth token",
+        "\u001b[32mStarting the relay\u001b[0m",
         "  URL:   https://relay.example.com",
         "  Token: \u001b[1;33msecret-coloured\u001b[0m",
         "  \u001b[1mToken:\u001b[0m secret-after-coloured-label",
-        // Codes inside the label: the parser still reads these as token lines.
+        // Codes inside the label.
         "  Token\u001b[0m: secret-code-before-colon",
-        "  Tok\u001b[1men\u001b[0m: secret-code-inside-label",
-        // Lines the parser does not read: the label rule alone hides them.
+        "  Tok\u001b[1men\u001b[0m: hand set secret value",
+        "    Relay To\u001b[1mken: hand set secret value",
         "  Token: hand set secret value",
         "relay | Token: \u001b[1;33msecret-prefixed\u001b[0m",
         "    Relay Token: hand set secret value",
@@ -408,17 +409,19 @@ describe("POST /servers/install-relay (stream): exit code of the install command
     const events = await run();
     expect(events.filter((e) => e.event === "progress").map((e) => e.data.line)).toEqual([
       "Using existing auth token",
+      "\u001b[32mStarting the relay\u001b[0m",
       "  URL:   https://relay.example.com",
       "  Token: <hidden>",
       "  Token: <hidden>",
       "  Token: <hidden>",
       "  Token: <hidden>",
+      "    Relay Token: <hidden>",
       "  Token: <hidden>",
       "relay | Token: <hidden>",
       "    Relay Token: <hidden>",
       "    Relay Token: <hidden>",
       "  API:       curl -s -H 'Authorization: Bearer $TOKEN' $URL/api/apps",
-      "  Token: <hidden>",
+      "Token: <hidden>",
     ]);
     expect(JSON.stringify(events)).not.toContain("secret");
     expect(openRelayToken(mServer.create.mock.calls[0]?.[0].data.relayToken)).toBe("secret-coloured");

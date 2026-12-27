@@ -68,29 +68,25 @@ function sanitizeServer(server: any) {
  */
 const SSH_QUOTA_EXCEEDED = { error: "rate_limited", message: "SSH rate limit exceeded; retry shortly" };
 
-/** A host or relay URL as the audit log may show it: without userinfo. */
-function withoutUserinfo(value: string): string {
-  if (!value.includes("@")) return value;
+/**
+ * A host or relay URL split into its userinfo ("" when it has none) and the
+ * form the audit log may show, without it.
+ */
+function splitUserinfo(value: string): { userinfo: string; shown: string } {
+  if (!value.includes("@")) return { userinfo: "", shown: value };
   try {
     const url = new URL(value);
     if (url.host) {
+      const userinfo = url.password ? `${url.username}:${url.password}` : url.username;
       url.username = "";
       url.password = "";
-      return url.toString();
+      return { userinfo, shown: url.toString() };
     }
   } catch {
     // Not a URL: cut below.
   }
-  return value.slice(value.lastIndexOf("@") + 1);
-}
-
-/** The canonical spelling of a URL; a value that is no URL stays as it is. */
-function canonicalUrl(value: string): string {
-  try {
-    return new URL(value).href;
-  } catch {
-    return value;
-  }
+  const at = value.lastIndexOf("@");
+  return { userinfo: value.slice(0, at), shown: value.slice(at + 1) };
 }
 
 /**
@@ -108,8 +104,8 @@ function relayTokenChanges(stored: string | null, next: string): boolean {
 /**
  * Audit detail of a server edit: the fields whose value differs from the
  * stored row, "" when none does. Host and relay URL carry old and new value
- * without userinfo, or `userinfo changed` when nothing else differs; the token
- * only says whether it was set or cleared.
+ * without userinfo, followed by `(userinfo changed)` when that differs; the
+ * token only says whether it was set or cleared.
  */
 function serverChangeDetail(
   before: {
@@ -127,11 +123,10 @@ function serverChangeDetail(
     const next = data[field];
     const previous = before[field];
     if (next === undefined || next === previous) continue;
-    const from = previous ? withoutUserinfo(previous) : "(none)";
-    const to = withoutUserinfo(next);
-    // Old and new would read the same: only the userinfo differs.
-    const userinfoOnly = (from !== previous || to !== next) && canonicalUrl(from) === canonicalUrl(to);
-    changed.push(userinfoOnly ? `${field}: userinfo changed` : `${field}: ${from} -> ${to}`);
+    const from = previous ? splitUserinfo(previous) : { userinfo: "", shown: "(none)" };
+    const to = splitUserinfo(next);
+    const note = from.userinfo === to.userinfo ? "" : " (userinfo changed)";
+    changed.push(`${field}: ${from.shown} -> ${to.shown}${note}`);
   }
   if (data.sshKeyPath !== undefined && data.sshKeyPath !== before.sshKeyPath) changed.push("sshKeyPath");
   if (data.relayToken !== undefined && relayTokenChanges(before.relayToken, data.relayToken)) {
@@ -288,7 +283,7 @@ serversRouter.patch("/:id", validatedJson(updateServerSchema), async (c) => {
     if (changes) {
       await audit(
         "server.update",
-        `${server.name} (${withoutUserinfo(server.host)})`,
+        `${server.name} (${splitUserinfo(server.host).shown})`,
         changes,
         getActor(c),
         getActorUserId(c),

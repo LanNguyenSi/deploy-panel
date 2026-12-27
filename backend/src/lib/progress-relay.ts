@@ -23,7 +23,7 @@
  * writes to a gone client at once, so the writer never waits on it.
  */
 
-import { extractEmittedToken } from "../services/install-relay.js";
+import { stripAnsi } from "../services/install-relay.js";
 
 export interface ProgressSink {
   writeSSE(message: { event: string; data: string }): Promise<void>;
@@ -42,14 +42,14 @@ export interface ProgressRelay {
  * The line with everything after a `Token:` label replaced. The installer
  * prints its token as `Token: <value>` (coloured) and as `Relay Token:
  * <value>`; a hand-set value can contain spaces, so the rest of the line goes.
- * A line the installer-output parser reads as its token line is replaced as a
- * whole: the parser strips colour codes first, so the label itself may carry
- * them. Such a line holds only blanks, codes, the label and the value.
+ * The label is looked for with the colour codes stripped, as the output parser
+ * reads it, and such a line is returned without them. A line without the label
+ * is returned unchanged.
  */
 export function hideRelayToken(line: string): string {
-  // The line break tells the parser that the line is complete.
-  if (extractEmittedToken(`${line}\n`) !== null) return "  Token: <hidden>";
-  return line.replace(/(Token:)[\s\S]+/, "$1 <hidden>");
+  const bare = stripAnsi(line);
+  if (!bare.includes("Token:")) return line;
+  return bare.replace(/(Token:)[\s\S]+/, "$1 <hidden>");
 }
 
 /** Sent entries are dropped from the front once at least this many are consumed and they are over half of the array. */

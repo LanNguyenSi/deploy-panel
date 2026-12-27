@@ -196,33 +196,41 @@ describe("PATCH /api/servers/:id audit entry", () => {
     {
       name: "host with userinfo",
       body: { host: "root:secret-pw@b.example" },
-      detail: "host: a.example -> b.example",
+      detail: "host: a.example -> b.example (userinfo changed)",
     },
     {
-      name: "relay URL, userinfo removed from both",
-      body: { relayUrl: "https://user:secret-pw@new.example.com/x" },
-      detail: "relayUrl: https://relay.example.com/base -> https://new.example.com/x",
+      name: "userinfo and path of the relay URL changed together",
+      body: { relayUrl: "https://user:secret-pw@relay.example.com/other" },
+      detail:
+        "relayUrl: https://relay.example.com/base -> https://relay.example.com/other (userinfo changed)",
+    },
+    {
+      name: "only the path, the userinfo unchanged",
+      body: { relayUrl: "https://user:pw-old@relay.example.com/other" },
+      detail: "relayUrl: https://relay.example.com/base -> https://relay.example.com/other",
     },
     {
       name: "only the userinfo of the relay URL",
       body: { relayUrl: "https://user:secret-pw@relay.example.com/base" },
-      detail: "relayUrl: userinfo changed",
+      detail:
+        "relayUrl: https://relay.example.com/base -> https://relay.example.com/base (userinfo changed)",
     },
     {
       name: "only the userinfo of the relay URL removed",
       body: { relayUrl: "https://relay.example.com/base" },
-      detail: "relayUrl: userinfo changed",
+      detail:
+        "relayUrl: https://relay.example.com/base -> https://relay.example.com/base (userinfo changed)",
+    },
+    {
+      name: "only a user name added",
+      body: { relayUrl: "http://secret-user@new.example.com" },
+      detail: "relayUrl: http://new.example.com -> http://new.example.com/ (userinfo changed)",
+      before: () => ({ ...row(null), relayUrl: "http://new.example.com" }),
     },
     {
       name: "only userinfo added to the host",
       body: { host: "root:secret-pw@a.example" },
-      detail: "host: userinfo changed",
-    },
-    {
-      name: "only userinfo added to a relay URL without a path",
-      body: { relayUrl: "http://user:secret-pw@new.example.com" },
-      detail: "relayUrl: userinfo changed",
-      before: () => ({ ...row(null), relayUrl: "http://new.example.com" }),
+      detail: "host: a.example -> a.example (userinfo changed)",
     },
     {
       name: "another spelling of a relay URL without userinfo shows both",
@@ -233,12 +241,13 @@ describe("PATCH /api/servers/:id audit entry", () => {
     {
       name: "relay URL without a host part, userinfo still removed",
       body: { relayUrl: "user:secret-pw@new.example.com:3001" },
-      detail: "relayUrl: https://relay.example.com/base -> new.example.com:3001",
+      detail: "relayUrl: https://relay.example.com/base -> new.example.com:3001 (userinfo changed)",
     },
     {
-      name: "relay URL with an @ in its path is kept",
+      name: "an @ in the path is no userinfo",
       body: { relayUrl: "https://new.example.com/a@b" },
-      detail: "relayUrl: https://relay.example.com/base -> https://new.example.com/a@b",
+      detail: "relayUrl: https://new.example.com/old -> https://new.example.com/a@b",
+      before: () => ({ ...row(null), relayUrl: "https://new.example.com/old" }),
     },
     {
       name: "first relay URL",
