@@ -21,6 +21,7 @@ vi.mock("../src/lib/prisma.js", () => ({
       update: vi.fn().mockResolvedValue({}),
     },
     session: { findUnique: vi.fn() },
+    user: { findUnique: vi.fn() },
     server: { findMany: vi.fn().mockResolvedValue([]) },
     auditLog: { create: vi.fn().mockResolvedValue({}) },
   },

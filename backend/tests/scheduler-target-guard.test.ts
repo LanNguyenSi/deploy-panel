@@ -19,9 +19,14 @@ vi.mock("node:dns", () => ({
 vi.mock("../src/lib/stream-deploy.js", () => ({ streamDeploy: vi.fn() }));
 
 const trusted = vi.hoisted(() => [] as string[]);
+const allowlist = vi.hoisted(() => [] as string[]);
 vi.mock("../src/config/index.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/config/index.js")>();
-  return { ...actual, config: { ...actual.config, TRUSTED_RELAY_SERVER_IDS: trusted } };
+  return {
+    ...actual,
+    allowedGitHubLogins: allowlist,
+    config: { ...actual.config, TRUSTED_RELAY_SERVER_IDS: trusted },
+  };
 });
 
 import { prisma } from "../src/lib/prisma.js";
@@ -61,6 +66,7 @@ function entry(server: Record<string, unknown>) {
 beforeEach(() => {
   vi.clearAllMocks();
   trusted.length = 0;
+  allowlist.length = 0;
   vi.stubGlobal("fetch", fetchMock);
   lookupMock.mockReset();
   lookupMock.mockResolvedValue([{ address: "203.0.113.4", family: 4 }]);
@@ -187,5 +193,43 @@ describe("checkScheduled: TRUSTED_RELAY_SERVER_IDS", () => {
     await checkScheduled();
     expect(mStream).not.toHaveBeenCalled();
     expect(mDeploy.update.mock.calls.some((c) => c[0].data.status === "failed")).toBe(true);
+  });
+});
+
+describe("checkScheduled: the owner of the server and ALLOWED_GITHUB_LOGINS", () => {
+  it.each([
+    { name: "a listed owner, in another casing", list: ["alice"], userId: "user-a", login: "Alice", runs: true },
+    { name: "an owner who is not listed", list: ["alice"], userId: "user-a", login: "mallory", runs: false },
+    { name: "an owner with an empty stored login", list: ["alice"], userId: "user-a", login: "", runs: false },
+    { name: "an owner without a user row", list: ["alice"], userId: "user-a", login: null, runs: false },
+    { name: "any owner with an empty list", list: [], userId: "user-a", login: "mallory", runs: true },
+    { name: "a server without an owner", list: ["alice"], userId: null, login: null, runs: true },
+  ])("$name: runs $runs", async ({ list, userId, login, runs }) => {
+    allowlist.push(...list);
+    const due = entry({ userId, relayUrl: "https://relay.example.com" });
+    // Answer like the database: the owner row only when the query includes it.
+    mScheduled.findMany.mockImplementation(
+      async ({ include }: { include: { server: { include?: { user?: unknown } } } }) => [
+        include.server.include?.user
+          ? { ...due, server: { ...due.server, user: login === null ? null : { githubLogin: login } } }
+          : due,
+      ],
+    );
+
+    await checkScheduled();
+
+    const failed = mDeploy.update.mock.calls.filter((c) => c[0].data.status === "failed");
+    if (runs) {
+      expect(mStream).toHaveBeenCalledTimes(1);
+      expect(failed).toHaveLength(0);
+      return;
+    }
+    expect(mStream).not.toHaveBeenCalled();
+    expect(mApp.update).not.toHaveBeenCalled();
+    expect(failed).toHaveLength(1);
+    expect(failed[0][0]).toMatchObject({ where: { id: "deploy-1" }, data: { kind: "refused" } });
+    expect(JSON.parse(failed[0][0].data.log)).toEqual([
+      expect.objectContaining({ status: "failure", output: expect.stringContaining("owner_not_allowed") }),
+    ]);
   });
 });

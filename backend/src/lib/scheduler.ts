@@ -5,6 +5,7 @@ import { assertServerTargetsAllowed } from "../services/probe-guard.js";
 import { isValidAppName } from "./app-name.js";
 import { connectGuardRequired } from "./connect-guard.js";
 import { audit } from "./audit.js";
+import { isAllowedUser } from "../middleware/auth.js";
 
 const CHECK_INTERVAL = 60_000; // 1 minute
 
@@ -47,7 +48,7 @@ export async function checkScheduled() {
       status: "pending",
       scheduledFor: { lte: now },
     },
-    include: { server: true },
+    include: { server: { include: { user: { select: { githubLogin: true } } } } },
   });
 
   for (const entry of due) {
@@ -99,22 +100,33 @@ export async function checkScheduled() {
     });
 
     // A server owned by a non-admin (userId set; null is the admin-shared
-    // fleet) gets the same relayUrl host check as the request paths. This
-    // runs with no request actor, so the owner's rights decide: a stored
-    // private or loopback relayUrl fails the deploy here instead of making
-    // the panel call it. The scheduled entry stays `triggered` and points at
-    // the failed deploy row, like any other failed deploy.
+    // fleet) is checked with the owner's rights, since this runs with no
+    // request actor. The owner has to pass the login allowlist (the rule of
+    // requireAuth; the row does not say who scheduled the deploy), and the
+    // server gets the same relayUrl host check as the request paths, so a
+    // stored private or loopback relayUrl fails the deploy here instead of
+    // making the panel call it. Either refusal leaves the scheduled entry
+    // `triggered`, pointing at the failed deploy row, like any other failed
+    // deploy.
     if (entry.server.userId) {
-      const check = await assertServerTargetsAllowed(
-        { isAdmin: false },
-        { relayUrl: entry.server.relayUrl },
-        entry.server.id,
-      );
-      if (!check.ok) {
-        const reason =
-          check.reason === "unparsable"
-            ? "scheduled deploy not run: the stored relayUrl is not a valid URL"
-            : "scheduled deploy not run: private_host, the stored relayUrl points at a private or loopback address";
+      let reason: string | null = null;
+      if (!isAllowedUser(entry.server.user)) {
+        reason =
+          "scheduled deploy not run: owner_not_allowed, the GitHub login of the server owner is not in ALLOWED_GITHUB_LOGINS";
+      } else {
+        const check = await assertServerTargetsAllowed(
+          { isAdmin: false },
+          { relayUrl: entry.server.relayUrl },
+          entry.server.id,
+        );
+        if (!check.ok) {
+          reason =
+            check.reason === "unparsable"
+              ? "scheduled deploy not run: the stored relayUrl is not a valid URL"
+              : "scheduled deploy not run: private_host, the stored relayUrl points at a private or loopback address";
+        }
+      }
+      if (reason) {
         console.warn(`[scheduler] ${entry.appName} on ${entry.server.name}: ${reason}`);
         await prisma.deploy.update({
           where: { id: deploy.id },
