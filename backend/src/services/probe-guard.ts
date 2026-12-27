@@ -3,7 +3,7 @@
  *
  * The probe accepts an arbitrary host:port from the request body and
  * opens an SSH connection to it. For an admin that's the intended use;
- * for a broker-issued non-admin actor it would be an open network
+ * for a non-admin actor it would be an open network
  * prober (think: "scan our internal LAN by submitting RFC1918 hosts").
  *
  * Two cheap mitigations live here:

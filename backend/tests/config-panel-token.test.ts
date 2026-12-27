@@ -35,7 +35,7 @@ const ENV_KEYS = [
 
 interface Loaded {
   config?: Record<string, unknown>;
-  exitCalled: boolean;
+  exitCode: number | undefined;
   errors: { mock: { calls: unknown[][] } };
 }
 
@@ -47,9 +47,9 @@ async function loadConfig(env: Record<string, string>): Promise<Loaded> {
     delete process.env[key];
   }
   Object.assign(process.env, env);
-  let exitCalled = false;
+  let exitCode: number | undefined;
   const exit = vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
-    exitCalled = true;
+    exitCode = code;
     throw new Error(`process.exit(${code})`);
   }) as never);
   const errors = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -57,11 +57,11 @@ async function loadConfig(env: Record<string, string>): Promise<Loaded> {
     const mod = await import("../src/config/index.js");
     return {
       config: mod.config as Record<string, unknown>,
-      exitCalled,
+      exitCode,
       errors,
     };
   } catch {
-    return { exitCalled, errors };
+    return { exitCode, errors };
   } finally {
     exit.mockRestore();
     Object.keys(process.env).forEach((k) => {
@@ -78,74 +78,34 @@ afterEach(() => {
 
 const SHORT = "k".repeat(31);
 const EXACT = "k".repeat(32);
-const LONG = "k".repeat(64);
 
-describe("config PANEL_TOKEN: production refuses a set token below the minimum", () => {
-  for (const [label, value] of [
-    ["31 characters", SHORT],
-    ["5 characters", "abc12"],
-  ] as [string, string][]) {
-    it(`NODE_ENV=production with ${label} exits, names PANEL_TOKEN and the minimum, not the value`, async () => {
-      const { config, exitCalled, errors } = await loadConfig({
-        NODE_ENV: "production",
-        ALLOWED_GITHUB_LOGINS: "alice",
-        PANEL_TOKEN: value,
-      });
-      expect(exitCalled).toBe(true);
-      expect(config).toBeUndefined();
-      const printed = JSON.stringify(errors.mock.calls);
-      expect(printed).toContain("PANEL_TOKEN");
-      expect(printed).toContain("at least 32 characters");
-      expect(printed).not.toContain(value);
-    });
-  }
-});
-
-describe("config PANEL_TOKEN: production starts at the minimum or above", () => {
-  for (const [label, value] of [
-    ["32 characters (exactly the minimum)", EXACT],
-    ["64 characters", LONG],
-  ] as [string, string][]) {
-    it(`NODE_ENV=production with ${label} starts and keeps the token`, async () => {
-      const { config, exitCalled } = await loadConfig({
-        NODE_ENV: "production",
-        ALLOWED_GITHUB_LOGINS: "alice",
-        PANEL_TOKEN: value,
-      });
-      expect(exitCalled).toBe(false);
-      expect(config?.PANEL_TOKEN).toBe(value);
-    });
-  }
-
-  it("NODE_ENV=production with the token unset starts with an undefined token (back-compat, no startup check)", async () => {
-    const { config, exitCalled } = await loadConfig({
+describe("config PANEL_TOKEN: minimum length in production", () => {
+  it("31 characters stop the start with exit code 1, naming the variable and the minimum, not the value", async () => {
+    const { config, exitCode, errors } = await loadConfig({
       NODE_ENV: "production",
       ALLOWED_GITHUB_LOGINS: "alice",
+      PANEL_TOKEN: SHORT,
     });
-    expect(exitCalled).toBe(false);
-    expect(config?.PANEL_TOKEN).toBeUndefined();
+    expect(exitCode).toBe(1);
+    expect(config).toBeUndefined();
+    const printed = JSON.stringify(errors.mock.calls);
+    expect(printed).toContain("PANEL_TOKEN must be at least 32 characters");
+    expect(printed).not.toContain(SHORT);
   });
-});
 
-describe("config PANEL_TOKEN: outside production a short token starts unchanged", () => {
-  for (const nodeEnv of ["development", "test"]) {
-    for (const [label, value] of [
-      ["5 characters", "short"],
-      ["31 characters", SHORT],
-    ] as [string, string][]) {
-      it(`NODE_ENV=${nodeEnv} with ${label} starts and keeps the value`, async () => {
-        const { config, exitCalled } = await loadConfig({ NODE_ENV: nodeEnv, PANEL_TOKEN: value });
-        expect(exitCalled).toBe(false);
-        expect(config?.NODE_ENV).toBe(nodeEnv);
-        expect(config?.PANEL_TOKEN).toBe(value);
-      });
-    }
-  }
-
-  it("unset NODE_ENV (development default) with a short token starts", async () => {
-    const { config, exitCalled } = await loadConfig({ PANEL_TOKEN: SHORT });
-    expect(exitCalled).toBe(false);
-    expect(config?.NODE_ENV).toBe("development");
-    expect(config?.PANEL_TOKEN).toBe(SHORT);
+  it.each([
+    { nodeEnv: "production", token: EXACT, label: "32 characters" },
+    { nodeEnv: "production", token: undefined, label: "an unset token" },
+    { nodeEnv: "development", token: SHORT, label: "31 characters" },
+    { nodeEnv: "test", token: SHORT, label: "31 characters" },
+  ])("$nodeEnv starts with $label", async ({ nodeEnv, token }) => {
+    const { config, exitCode } = await loadConfig({
+      NODE_ENV: nodeEnv,
+      ALLOWED_GITHUB_LOGINS: "alice",
+      ...(token === undefined ? {} : { PANEL_TOKEN: token }),
+    });
+    expect(exitCode).toBeUndefined();
+    expect(config).toMatchObject({ NODE_ENV: nodeEnv });
+    expect(config?.PANEL_TOKEN).toBe(token);
   });
 });

@@ -50,7 +50,7 @@ model Server {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
-  // Ownership. Non-null for broker-registered users (they only see their own).
+  // Ownership. Non-null for a server a user owns (users only see their own).
   // Null = admin-shared (visible to panel-token / session admins; legacy rows
   // before this migration also land here). Ownership propagates via serverId
   // to App, Deploy, EnvVarChange, and ScheduledDeploy — those don't carry
@@ -170,8 +170,8 @@ model User {
 // Browser sessions issued by the native GitHub OAuth flow. Distinct from
 // the `panel_session` admin cookie, whose random session token lives in the
 // backend's memory (lib/panel-session.ts), not in this table. A Session row
-// is the canonical proof-of-login for broker-registered users who sign in
-// directly at deploy-panel.
+// is the canonical proof-of-login for users who sign in through the GitHub
+// OAuth flow.
 model Session {
   id        String   @id @default(uuid())
   tokenHash String   @unique
