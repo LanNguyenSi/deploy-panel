@@ -95,6 +95,7 @@ describe("config PANEL_TOKEN: minimum length in production", () => {
 
   it.each([
     { nodeEnv: "production", token: EXACT, label: "32 characters" },
+    { nodeEnv: "production", token: "k".repeat(64), label: "64 characters" },
     { nodeEnv: "production", token: undefined, label: "an unset token" },
     { nodeEnv: "development", token: SHORT, label: "31 characters" },
     { nodeEnv: "test", token: SHORT, label: "31 characters" },
