@@ -17,13 +17,13 @@ const configSchema = z.object({
   FRONTEND_URL: z.string().default("http://localhost:3000"),
   NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
   PANEL_TOKEN: z.string().min(1).optional(),
-  // Comma-separated GitHub logins allowed through the GitHub sign-in: the
-  // native OAuth callback (routes/auth.ts).
-  // Empty/unset = any verified GitHub user (back-compat) in development and
-  // test only; production refuses to start with an empty allowlist (see the
-  // guard below the parse). Stop-gap until per-user data isolation lands;
-  // with real isolation the allowlist becomes optional product policy rather
-  // than a security guardrail.
+  // Comma-separated GitHub logins that may use the panel as a user: it gates
+  // the OAuth callback (routes/auth.ts), their sessions and user-bound API
+  // keys (middleware/auth.ts) and scheduled deploys on their servers
+  // (lib/scheduler.ts). Read once, at startup. Empty/unset = any verified
+  // GitHub user (back-compat) in development and test only; production
+  // refuses to start with an empty allowlist (see the guard below the
+  // parse). PANEL_TOKEN and the admin session are not subject to the list.
   ALLOWED_GITHUB_LOGINS: z.string().default(""),
   // Native GitHub OAuth App for the GitHub sign-in (routes/auth.ts): the
   // callback exchanges its code with these credentials for the user's

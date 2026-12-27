@@ -12,6 +12,7 @@ import {
   recordLoginFailure,
   type LookupSlotResult,
 } from "../lib/login-rate-limit.js";
+import { isAllowedGitHubLogin } from "../lib/github-login.js";
 
 /**
  * Whether the session cookies are Secure: in production. The same answer picks
@@ -59,6 +60,17 @@ export function clearUserSessionCookie(): string {
   return buildClearUserSessionCookie(secureSessionCookies());
 }
 
+/**
+ * The allowlist rule for a credential bound to a user (a `user_session`
+ * cookie, a `dp_` key with a userId) and for the owner of a server whose
+ * scheduled deploy is due: the login stored at the user's last GitHub sign-in
+ * has to be admitted by ALLOWED_GITHUB_LOGINS. An empty allowlist admits
+ * everyone; otherwise a missing user row or an empty login is refused.
+ */
+export function isAllowedUser(user: { githubLogin: string } | null | undefined): boolean {
+  return isAllowedGitHubLogin(user?.githubLogin ?? "");
+}
+
 export function hashApiKey(key: string): string {
   return createHash("sha256").update(key).digest("hex");
 }
@@ -75,6 +87,13 @@ export function hashApiKey(key: string): string {
  * `__Host-user_session` (lib/session-cookie-names.ts); `panel_session` and
  * `user_session` below stand for the cookie under its current name.
  *
+ * A credential bound to a user (a `user_session` cookie, a `dp_` key with a
+ * userId) is accepted only while `isAllowedUser` admits that user; otherwise
+ * it is answered and counted like a dead session or a revoked key. Nothing is
+ * deleted, so the same credential works again once the login is back on the
+ * list. PANEL_TOKEN, the admin session and `dp_` keys without a userId are
+ * not subject to the allowlist.
+ *
  * Sets on the request context:
  *   authType     — "api_key" | "panel" | "session"
  *   apiKeyName   — when authType === "api_key"
@@ -90,17 +109,17 @@ export function hashApiKey(key: string): string {
  * (lib/login-rate-limit.ts, same client key and constants): a blocked key
  * gets 429 `rate_limited` with Retry-After before any credential is
  * compared or looked up, valid ones included. Each presented credential that
- * fails records one failure: a `dp_` key that is unknown or revoked, a
- * non-`dp_` Bearer that is not the PANEL_TOKEN (also when a cookie then
- * succeeds; an admin session token as Bearer is such a Bearer), a
- * `panel_session` cookie that is not a live admin session (the PANEL_TOKEN
- * itself included), and a `user_session` cookie without a valid session (a
- * malformed value included). Successful presentations
- * never record. A failed `panel_session` or `user_session` cookie is cleared
- * with a Set-Cookie on the response (and on the 429 when the request carried
- * it), so a browser holding a stale cookie (an admin session the server
- * dropped after a restart, logout or expiry, a revoked or expired GitHub
- * session) stops spending the budget.
+ * fails records one failure: a `dp_` key that is unknown, revoked or of a
+ * user the allowlist does not admit, a non-`dp_` Bearer that is not the
+ * PANEL_TOKEN (also when a cookie then succeeds; an admin session token as
+ * Bearer is such a Bearer), a `panel_session` cookie that is not a live admin
+ * session (the PANEL_TOKEN itself included), and a `user_session` cookie
+ * without a valid session of an admitted user (a malformed value included).
+ * Successful presentations never record. A failed `panel_session` or
+ * `user_session` cookie is cleared with a Set-Cookie on the response (and on
+ * the 429 when the request carried it), so a browser holding a stale cookie
+ * (an admin session the server dropped after a restart, logout or expiry, a
+ * revoked or expired GitHub session) stops spending the budget.
  *
  * The two awaited lookups (a `dp_` key, a `user_session` cookie) each take a
  * lookup slot of the client key first (`acquireLookupSlot`): at most the
@@ -186,12 +205,16 @@ export async function requireAuth(c: Context, next: Next) {
       const { slot } = acquired;
       let apiKey;
       try {
-        apiKey = await prisma.apiKey.findUnique({ where: { keyHash } });
+        apiKey = await prisma.apiKey.findUnique({
+          where: { keyHash },
+          include: { user: { select: { githubLogin: true } } },
+        });
       } catch (err) {
         slot.release();
         throw err;
       }
-      if (apiKey && !apiKey.revokedAt) {
+      // A key without a userId has no user the allowlist could apply to.
+      if (apiKey && !apiKey.revokedAt && (!apiKey.userId || isAllowedUser(apiKey.user))) {
         slot.release();
         // Update lastUsedAt (fire-and-forget)
         prisma.apiKey.update({ where: { id: apiKey.id }, data: { lastUsedAt: new Date() } }).catch(() => {});
@@ -243,6 +266,13 @@ export async function requireAuth(c: Context, next: Next) {
       const { slot } = acquired;
       try {
         userId = await validateSession(userSession.token);
+        if (userId) {
+          const user = await prisma.user.findUnique({
+            where: { id: userId },
+            select: { githubLogin: true },
+          });
+          if (!isAllowedUser(user)) userId = null;
+        }
       } catch (err) {
         slot.release();
         throw err;
