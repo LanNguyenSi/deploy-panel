@@ -169,6 +169,100 @@ describe("PATCH /api/servers/:id seals a submitted relayToken", () => {
   });
 });
 
+describe("PATCH /api/servers/:id audit entry", () => {
+  const stored = () => ({
+    ...row(sealRelayToken("stored-secret")),
+    relayUrl: "https://user:pw-old@relay.example.com/base",
+    sshKeyPath: "/keys/a",
+  });
+  const patch = async (
+    before: ReturnType<typeof row> | ReturnType<typeof stored>,
+    body: Record<string, unknown>,
+  ) => {
+    mServer.findUnique.mockResolvedValue(before);
+    mServer.update.mockResolvedValue({ ...before, ...body, relayToken: before.relayToken });
+    const res = await appFor().request("/servers/srv-a", asJson("PATCH", body));
+    expect(res.status).toBe(200);
+    return vi.mocked(prisma.auditLog.create).mock.calls.map((c) => c[0].data);
+  };
+
+  it.each<{ name: string; body: Record<string, unknown>; detail: string; before?: () => ReturnType<typeof row> }>([
+    { name: "name", body: { name: "b" }, detail: "name" },
+    { name: "key path", body: { sshKeyPath: "/keys/b" }, detail: "sshKeyPath" },
+    { name: "host", body: { host: "b.example" }, detail: "host: a.example -> b.example" },
+    {
+      name: "host with userinfo",
+      body: { host: "root:secret-pw@b.example" },
+      detail: "host: a.example -> b.example",
+    },
+    {
+      name: "relay URL, userinfo removed from both",
+      body: { relayUrl: "https://user:secret-pw@new.example.com/x" },
+      detail: "relayUrl: https://relay.example.com/base -> https://new.example.com/x",
+    },
+    {
+      name: "relay URL without a host part, userinfo still removed",
+      body: { relayUrl: "user:secret-pw@new.example.com:3001" },
+      detail: "relayUrl: https://relay.example.com/base -> new.example.com:3001",
+    },
+    {
+      name: "relay URL with an @ in its path is kept",
+      body: { relayUrl: "https://new.example.com/a@b" },
+      detail: "relayUrl: https://relay.example.com/base -> https://new.example.com/a@b",
+    },
+    {
+      name: "first relay URL",
+      body: { relayUrl: "http://new.example.com" },
+      detail: "relayUrl: (none) -> http://new.example.com",
+      before: () => ({ ...row(null), relayUrl: null as unknown as string }),
+    },
+    { name: "new token", body: { relayToken: "new-secret" }, detail: "relayToken: set" },
+    { name: "cleared token", body: { relayToken: "" }, detail: "relayToken: cleared" },
+    {
+      name: "token over a value that does not open",
+      body: { relayToken: "new-secret" },
+      detail: "relayToken: set",
+      before: () => row("v1:AAA:BBB:CCC"),
+    },
+    {
+      name: "several fields, one of them unchanged",
+      body: { name: "b", host: "a.example", relayToken: "new-secret" },
+      detail: "name, relayToken: set",
+    },
+  ])("names what changed: $name", async ({ body, detail, before }) => {
+    const entries = await patch(before ? before() : stored(), body);
+    expect(entries).toEqual([
+      expect.objectContaining({ action: "server.update", detail }),
+    ]);
+    expect(JSON.stringify(entries)).not.toMatch(/secret|pw-old/);
+  });
+
+  it.each<{ name: string; body: Record<string, unknown>; before?: () => ReturnType<typeof row> }>([
+    { name: "empty body", body: {} },
+    {
+      name: "every stored value resent, the token included",
+      body: {
+        name: "a",
+        host: "a.example",
+        relayUrl: "https://user:pw-old@relay.example.com/base",
+        sshKeyPath: "/keys/a",
+        relayToken: "stored-secret",
+      },
+    },
+    { name: "clearing a token that is not set", body: { relayToken: "" }, before: () => row(null) },
+  ])("writes none when nothing changes: $name", async ({ body, before }) => {
+    expect(await patch(before ? before() : stored(), body)).toEqual([]);
+  });
+
+  it("writes none when the update fails", async () => {
+    mServer.findUnique.mockResolvedValue(stored());
+    mServer.update.mockRejectedValue(new Error("gone"));
+    const res = await appFor().request("/servers/srv-a", asJson("PATCH", { name: "b" }));
+    expect(res.status).toBe(404);
+    expect(prisma.auditLog.create).not.toHaveBeenCalled();
+  });
+});
+
 describe("GET /api/servers/:id/system", () => {
   it("opens the sealed stored token before sending the bearer", async () => {
     mServer.findUnique.mockResolvedValue(row(sealRelayToken("system-bearer-token")));

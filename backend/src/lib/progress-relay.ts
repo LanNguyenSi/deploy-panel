@@ -6,13 +6,16 @@
  * `stream.writeSSE` only settles once the client has taken the chunk. Starting
  * one write per line therefore left one pending write (event object, JSON,
  * encoded bytes, promise) per line with a client that does not read. This
- * relay keeps the raw lines (kind and string, nothing else) in a queue, and
+ * relay keeps the lines (kind and string, nothing else) in a queue, and
  * one writer takes them in order, builds the event and awaits `writeSSE`
  * before it takes the next: at most one write is pending, and no line is left
  * out. What a stalled client costs is the queue, which the executor bounds
  * itself: it forwards at most `SSH_OUTPUT_MAX_LINES` lines and reads at most
  * `SSH_OUTPUT_MAX_BYTES` bytes per call, stdout and stderr together
  * (services/ssh-executor.ts).
+ *
+ * No progress line carries the relay token: `progress` hides it before the
+ * line is queued (`hideRelayToken`). The caller keeps its own raw line.
  *
  * The final `done` and `error` events go through `writeFinal`, which waits
  * until the queue is empty and so comes after every progress line. When the
@@ -31,6 +34,15 @@ export interface ProgressRelay {
   progress(streamKind: "stdout" | "stderr", line: string): void;
   /** Write a final event once every queued progress line has been written. */
   writeFinal(message: { event: string; data: string }): Promise<void>;
+}
+
+/**
+ * The line with everything after a `Token:` label replaced. The installer
+ * prints its token as `Token: <value>` (coloured) and as `Relay Token:
+ * <value>`; a hand-set value can contain spaces, so the rest of the line goes.
+ */
+export function hideRelayToken(line: string): string {
+  return line.replace(/(Token:)[\s\S]+/, "$1 <hidden>");
 }
 
 /** Sent entries are dropped from the front once at least this many are consumed and they are over half of the array. */
@@ -75,7 +87,7 @@ export function createProgressRelay(sink: ProgressSink): ProgressRelay {
   return {
     progress(streamKind, line) {
       kinds.push(streamKind);
-      lines.push(line);
+      lines.push(hideRelayToken(line));
       if (!active) {
         active = true;
         idle = pump();

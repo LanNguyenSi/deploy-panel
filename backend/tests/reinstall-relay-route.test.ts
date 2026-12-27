@@ -51,6 +51,7 @@ import { executeSshCommand, SshError } from "../src/services/ssh-executor.js";
 import { activeInstalls } from "../src/services/active-installs.js";
 import { isRelayTokenCiphertext, openRelayToken, sealRelayToken } from "../src/lib/relay-token.js";
 import { sseWrites } from "./helpers/sse-writes.js";
+import { _resetProbeQuota } from "../src/services/probe-guard.js";
 import { Hono } from "hono";
 
 const installOkOutput = (token: string) =>
@@ -126,6 +127,11 @@ function appFor(actor: { userId: string | null; isAdmin: boolean }) {
   app.route("/servers", serversRouter as unknown as Hono<ActorVars>);
   return app;
 }
+
+// Non-admin requests share one SSH budget per user; no test here is about it.
+beforeEach(() => {
+  _resetProbeQuota();
+});
 
 const validBody = {
   sshUser: "root",
@@ -653,6 +659,31 @@ describe("POST /servers/:id/install-relay (re-install): exit code of the install
     vi.clearAllMocks();
     config.TRUSTED_RELAY_SERVER_IDS.length = 0;
     mServer.findUnique.mockResolvedValue(ROW);
+  });
+
+  it.each([
+    { exitCode: 0, last: "done" },
+    { exitCode: 1, last: "error" },
+  ])("no SSE line carries the token (exit $exitCode)", async ({ exitCode, last }) => {
+    mockSshOk({
+      stdout: installOkOutput("\u001b[1;33msecret-coloured\u001b[0m"),
+      stderr: "    Relay Token: hand set secret value",
+      exitCode,
+    });
+    const events = await run();
+    const lines = events.filter((e) => e.event === "progress").map((e) => e.data.line);
+    expect(lines).toContain("  Token: <hidden>");
+    expect(lines).toContain("    Relay Token: <hidden>");
+    expect(events[events.length - 1]?.event).toBe(last);
+    expect(JSON.stringify(events)).not.toContain("secret");
+    if (exitCode === 0) {
+      const write = mServer.update.mock.calls.find((c) => c[0].data.relayToken);
+      expect(openRelayToken(write?.[0].data.relayToken)).toBe("secret-coloured");
+    } else {
+      expect(errorEvents(events)[0]?.data.message).toBe(
+        "the installer exited with code 1: Relay Token: <hidden>",
+      );
+    }
   });
 
   it("empty output + exit 97: installer_fetch_failed with curl's line, nothing stored", async () => {
@@ -1317,7 +1348,8 @@ describe("POST /servers/:id/install-relay with a refused installer relay URL", (
     expect(sseWrites.maxPending).toBe(1);
 
     const events = await readSse(res);
-    expect(events.filter((e) => e.event === "progress").map((e) => e.data.line)).toEqual([...lines, ...tail]);
+    const shown = tail.map((l) => (l.startsWith("  Token:") ? "  Token: <hidden>" : l));
+    expect(events.filter((e) => e.event === "progress").map((e) => e.data.line)).toEqual([...lines, ...shown]);
     expect(events[events.length - 1]?.event).toBe("done");
     expect(events[events.length - 1]?.data.tokenRotated).toBe(true);
     expect(sseWrites.maxPending).toBe(1);

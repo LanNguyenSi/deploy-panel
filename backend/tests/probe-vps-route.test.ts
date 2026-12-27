@@ -4,6 +4,8 @@ vi.mock("../src/lib/prisma.js", () => ({
   prisma: {
     server: {
       findUnique: vi.fn(),
+      create: vi.fn(),
+      update: vi.fn().mockResolvedValue({}),
     },
     auditLog: {
       create: vi.fn().mockResolvedValue({}),
@@ -28,6 +30,7 @@ vi.mock("../src/config/index.js", () => ({
     CORS_ORIGINS: "http://localhost:3000",
     FRONTEND_URL: "http://localhost:3000",
     PORT: 3001,
+    TRUSTED_RELAY_SERVER_IDS: [] as string[],
   },
   allowedGitHubLogins: [],
 }));
@@ -44,9 +47,19 @@ vi.mock("../src/services/probe-vps.js", async () => {
   };
 });
 
+// The routes that share the probe's budget open SSH through the executor.
+vi.mock("../src/services/ssh-executor.js", async () => {
+  const actual = await vi.importActual<typeof import("../src/services/ssh-executor.js")>(
+    "../src/services/ssh-executor.js",
+  );
+  return { ...actual, executeSshCommand: vi.fn() };
+});
+
 import { probeVps } from "../src/services/probe-vps.js";
+import { prisma } from "../src/lib/prisma.js";
+import { activeInstalls } from "../src/services/active-installs.js";
 import { serversRouter } from "../src/routes/servers.js";
-import { SshError } from "../src/services/ssh-executor.js";
+import { executeSshCommand, SshError } from "../src/services/ssh-executor.js";
 import { _resetProbeQuota } from "../src/services/probe-guard.js";
 import { Hono } from "hono";
 
@@ -296,5 +309,115 @@ describe("POST /servers/probe-vps", () => {
       message:
         "Invalid input: expected string, received undefined; exactly one of sshPassword or sshPrivateKey must be provided",
     });
+  });
+});
+
+// One budget of 5 SSH attempts per 60 s for a non-admin, shared by the probe,
+// first install, re-install and relay image update.
+describe("shared SSH budget of non-admins", () => {
+  const USER = { userId: "user-a", isAdmin: false };
+  const ADMIN = { userId: null, isAdmin: true };
+  const login = { sshUser: "root", sshPort: 22, sshPassword: "hunter2" };
+  const installBody = { ...login, name: "new", host: "1.2.3.4" };
+  const PROBE = { path: "/servers/probe-vps", body: validBody };
+  const INSTALL = { path: "/servers/install-relay", body: installBody };
+  const REINSTALL = { path: "/servers/srv-a/install-relay", body: login };
+  const UPDATE = { path: "/servers/srv-a/update-relay-image", body: login };
+
+  // No relayUrl: the image update then makes no health request.
+  const serverRow = (overrides: Record<string, unknown> = {}) => ({
+    id: "srv-a",
+    userId: "user-a",
+    name: "a",
+    host: "1.2.3.4",
+    relayUrl: null,
+    relayToken: null,
+    hostKeySha256: null,
+    relayMode: null,
+    relayDir: null,
+    relayComposeFile: null,
+    ...overrides,
+  });
+  // By id: the row under test. By host (first install): not registered yet.
+  const rows = (row: ReturnType<typeof serverRow> | null, registered = false) =>
+    vi.mocked(prisma.server.findUnique).mockImplementation((async ({ where }: any) =>
+      where.id ? row : registered ? serverRow() : null) as never);
+
+  const send = async (
+    target: { path: string; body: unknown },
+    actor: { userId: string | null; isAdmin: boolean } = USER,
+  ) => {
+    const res = await appFor(actor).request(target.path, asJson(target.body));
+    // Drain, so a streamed route has finished and released its lock.
+    return { status: res.status, type: res.headers.get("content-type") ?? "", text: await res.text() };
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    _resetProbeQuota();
+    activeInstalls.clear();
+    rows(serverRow());
+    vi.mocked(prisma.server.create).mockResolvedValue(serverRow({ id: "srv-new" }) as never);
+    vi.mocked(executeSshCommand).mockImplementation(async (opts) => {
+      if (opts.command.includes("grep -qE")) return { exitCode: 1, finished: true };
+      opts.onStdout?.("  URL:   https://relay.example.com");
+      opts.onStdout?.("  Token: tok");
+      return { exitCode: 0, finished: true };
+    });
+    vi.mocked(probeVps).mockResolvedValue({
+      probe: {
+        port80: { kind: "free" },
+        port443: { kind: "free" },
+        containers: [],
+        networks: [],
+        suggestedMode: "greenfield",
+      },
+    });
+  });
+
+  it("5 requests across the four routes use it up; then each route answers 429 and opens no SSH", async () => {
+    for (const target of [INSTALL, REINSTALL, UPDATE, PROBE, INSTALL]) {
+      expect((await send(target)).status).toBe(200);
+    }
+    vi.mocked(executeSshCommand).mockClear();
+    vi.mocked(probeVps).mockClear();
+    for (const target of [PROBE, INSTALL, REINSTALL, UPDATE]) {
+      const res = await send(target);
+      expect(res.status).toBe(429);
+      expect(res.type).toContain("application/json");
+      expect(JSON.parse(res.text)).toMatchObject({ error: "rate_limited" });
+    }
+    expect(executeSshCommand).not.toHaveBeenCalled();
+    expect(probeVps).not.toHaveBeenCalled();
+    expect(activeInstalls.size).toBe(0);
+  });
+
+  it.each([INSTALL, REINSTALL, UPDATE])("admins are not limited on $path", async (target) => {
+    for (let i = 0; i < 7; i++) expect((await send(target, ADMIN)).status).toBe(200);
+  });
+
+  const lock = (key: string) => () => void activeInstalls.add(key);
+  const badBody = (target: { path: string }) => ({ path: target.path, body: {} });
+  it.each([
+    { name: "install, validation", refused: badBody(INSTALL), status: 400, then: INSTALL },
+    { name: "install, private host", refused: { ...INSTALL, body: { ...installBody, host: "10.0.0.5" } }, status: 400, then: INSTALL },
+    { name: "install, host already registered", refused: INSTALL, status: 409, then: INSTALL, setup: () => void rows(null, true) },
+    { name: "install, actor lock", refused: INSTALL, status: 429, then: INSTALL, setup: lock("user-a") },
+    { name: "re-install, validation", refused: badBody(REINSTALL), status: 400, then: REINSTALL },
+    { name: "re-install, ownership", refused: REINSTALL, status: 404, then: REINSTALL, setup: () => void rows(serverRow({ userId: "user-b" })) },
+    { name: "re-install, target", refused: REINSTALL, status: 400, then: REINSTALL, setup: () => void rows(serverRow({ host: "10.0.0.5" })) },
+    { name: "re-install, server lock", refused: REINSTALL, status: 429, then: REINSTALL, setup: lock("update-image:srv-a") },
+    { name: "re-install, actor lock", refused: REINSTALL, status: 429, then: REINSTALL, setup: lock("reinstall-actor:user-a") },
+    { name: "update, validation", refused: badBody(UPDATE), status: 400, then: UPDATE },
+    { name: "update, ownership", refused: UPDATE, status: 404, then: UPDATE, setup: () => void rows(serverRow({ userId: "user-b" })) },
+    { name: "update, target", refused: UPDATE, status: 400, then: UPDATE, setup: () => void rows(serverRow({ host: "10.0.0.5" })) },
+    { name: "update, server lock", refused: UPDATE, status: 429, then: UPDATE, setup: lock("reinstall:srv-a") },
+    { name: "update, actor lock", refused: UPDATE, status: 429, then: UPDATE, setup: lock("update-image-actor:user-a") },
+  ])("a refused request uses no budget: $name", async ({ refused, status, then, setup }) => {
+    setup?.();
+    for (let i = 0; i < 5; i++) expect((await send(refused)).status).toBe(status);
+    activeInstalls.clear();
+    rows(serverRow());
+    for (let i = 0; i < 5; i++) expect((await send(then)).status).toBe(200);
   });
 });
