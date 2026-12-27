@@ -51,11 +51,14 @@ const mServer = prisma.server as unknown as {
 
 type ActorVars = { Variables: { userId?: string; isAdmin?: boolean; authType?: string } };
 
-function appFor(actor: { userId: string | null; isAdmin: boolean } = { userId: null, isAdmin: true }) {
+function appFor(
+  actor: { userId: string | null; isAdmin: boolean; authType?: string } = { userId: null, isAdmin: true },
+) {
   const app = new Hono<ActorVars>();
   app.use("/*", async (c, next) => {
     if (actor.userId) c.set("userId", actor.userId);
     c.set("isAdmin", actor.isAdmin);
+    if (actor.authType) c.set("authType", actor.authType);
     await next();
   });
   app.route("/servers", serversRouter as unknown as Hono<ActorVars>);
@@ -201,6 +204,33 @@ describe("PATCH /api/servers/:id audit entry", () => {
       detail: "relayUrl: https://relay.example.com/base -> https://new.example.com/x",
     },
     {
+      name: "only the userinfo of the relay URL",
+      body: { relayUrl: "https://user:secret-pw@relay.example.com/base" },
+      detail: "relayUrl: userinfo changed",
+    },
+    {
+      name: "only the userinfo of the relay URL removed",
+      body: { relayUrl: "https://relay.example.com/base" },
+      detail: "relayUrl: userinfo changed",
+    },
+    {
+      name: "only userinfo added to the host",
+      body: { host: "root:secret-pw@a.example" },
+      detail: "host: userinfo changed",
+    },
+    {
+      name: "only userinfo added to a relay URL without a path",
+      body: { relayUrl: "http://user:secret-pw@new.example.com" },
+      detail: "relayUrl: userinfo changed",
+      before: () => ({ ...row(null), relayUrl: "http://new.example.com" }),
+    },
+    {
+      name: "another spelling of a relay URL without userinfo shows both",
+      body: { relayUrl: "http://new.example.com/" },
+      detail: "relayUrl: http://new.example.com -> http://new.example.com/",
+      before: () => ({ ...row(null), relayUrl: "http://new.example.com" }),
+    },
+    {
       name: "relay URL without a host part, userinfo still removed",
       body: { relayUrl: "user:secret-pw@new.example.com:3001" },
       detail: "relayUrl: https://relay.example.com/base -> new.example.com:3001",
@@ -252,6 +282,25 @@ describe("PATCH /api/servers/:id audit entry", () => {
     { name: "clearing a token that is not set", body: { relayToken: "" }, before: () => row(null) },
   ])("writes none when nothing changes: $name", async ({ body, before }) => {
     expect(await patch(before ? before() : stored(), body)).toEqual([]);
+  });
+
+  // The audit page shows a non-admin the entries of their own actorUserId.
+  it("records the target, the actor and the owner who made the change", async () => {
+    const before = { ...row(null), userId: "user-a" as unknown as null };
+    mServer.findUnique.mockResolvedValue(before);
+    mServer.update.mockResolvedValue({ ...before, host: "b.example" });
+    const owner = { userId: "user-a", isAdmin: false, authType: "session" };
+    const res = await appFor(owner).request("/servers/srv-a", asJson("PATCH", { host: "b.example" }));
+    expect(res.status).toBe(200);
+    expect(vi.mocked(prisma.auditLog.create).mock.calls.map((c) => c[0].data)).toEqual([
+      {
+        action: "server.update",
+        target: "a (b.example)",
+        detail: "host: a.example -> b.example",
+        actor: "session",
+        actorUserId: "user-a",
+      },
+    ]);
   });
 
   it("writes none when the update fails", async () => {

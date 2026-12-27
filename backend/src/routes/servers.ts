@@ -84,6 +84,15 @@ function withoutUserinfo(value: string): string {
   return value.slice(value.lastIndexOf("@") + 1);
 }
 
+/** The canonical spelling of a URL; a value that is no URL stays as it is. */
+function canonicalUrl(value: string): string {
+  try {
+    return new URL(value).href;
+  } catch {
+    return value;
+  }
+}
+
 /**
  * Whether storing `next` ("" stores none) changes the relay token. Compared in
  * plaintext; a stored value that does not open counts as different.
@@ -98,8 +107,9 @@ function relayTokenChanges(stored: string | null, next: string): boolean {
 
 /**
  * Audit detail of a server edit: the fields whose value differs from the
- * stored row, "" when none does. Host and relay URL carry old and new value,
- * the token only whether it was set or cleared.
+ * stored row, "" when none does. Host and relay URL carry old and new value
+ * without userinfo, or `userinfo changed` when nothing else differs; the token
+ * only says whether it was set or cleared.
  */
 function serverChangeDetail(
   before: {
@@ -117,7 +127,11 @@ function serverChangeDetail(
     const next = data[field];
     const previous = before[field];
     if (next === undefined || next === previous) continue;
-    changed.push(`${field}: ${previous ? withoutUserinfo(previous) : "(none)"} -> ${withoutUserinfo(next)}`);
+    const from = previous ? withoutUserinfo(previous) : "(none)";
+    const to = withoutUserinfo(next);
+    // Old and new would read the same: only the userinfo differs.
+    const userinfoOnly = (from !== previous || to !== next) && canonicalUrl(from) === canonicalUrl(to);
+    changed.push(userinfoOnly ? `${field}: userinfo changed` : `${field}: ${from} -> ${to}`);
   }
   if (data.sshKeyPath !== undefined && data.sshKeyPath !== before.sshKeyPath) changed.push("sshKeyPath");
   if (data.relayToken !== undefined && relayTokenChanges(before.relayToken, data.relayToken)) {
