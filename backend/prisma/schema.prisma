@@ -144,12 +144,12 @@ model EnvVarChange {
 }
 
 // ── Users ───────────────────────────────────────────────────────────────────
-// Minimal multi-user layer provisioned via the identity-broker endpoint
-// (project-pilot). deploy-panel doesn't yet expose per-user UIs or per-user
-// deployment isolation — this table exists so that broker-issued API keys
-// can be attributed to a real identity for audit / later RBAC work. The
-// original PANEL_TOKEN single-secret flow remains the fallback for direct
-// admin access.
+// Multi-user layer. Users are provisioned by the native GitHub OAuth sign-in
+// (routes/auth.ts); rows the former project-pilot broker route created before
+// it was removed stay in place, with the API keys it issued. A
+// non-admin user sees only the servers under their own userId (see
+// lib/ownership.ts). The original PANEL_TOKEN single-secret flow remains the
+// fallback for direct admin access.
 model User {
   id          String   @id @default(uuid())
   githubId    String   @unique

@@ -14,6 +14,11 @@ dev-backend:
 dev-frontend:
 	cd frontend && npm run dev
 
+# docker-up and docker-down act on the DEVELOPMENT stack only. With no -f they
+# read docker-compose.yml, which pins name: deploy-panel-dev, so they never
+# touch the production stack. To stop production, run
+# `docker compose -f docker-compose.prod.yml down` in the production app
+# directory (that stack's project name comes from its directory, not here).
 docker-up:
 	docker compose up -d
 
