@@ -194,8 +194,8 @@ describe("PATCH /api/servers/:id audit entry", () => {
     { name: "key path", body: { sshKeyPath: "/keys/b" }, detail: "sshKeyPath" },
     { name: "host", body: { host: "b.example" }, detail: "host: a.example -> b.example" },
     {
-      name: "host with userinfo",
-      body: { host: "root:secret-pw@b.example" },
+      name: "host with userinfo, an @ in the password",
+      body: { host: "root:secret@secret-pw@b.example" },
       detail: "host: a.example -> b.example (userinfo changed)",
     },
     {
@@ -216,6 +216,23 @@ describe("PATCH /api/servers/:id audit entry", () => {
         "relayUrl: https://relay.example.com/base -> https://relay.example.com/base (userinfo changed)",
     },
     {
+      name: "port, query and fragment, the userinfo unchanged",
+      body: { relayUrl: "https://user:pw-old@relay.example.com:8443/base?a=1#top" },
+      detail: "relayUrl: https://relay.example.com/base -> https://relay.example.com:8443/base?a=1#top",
+    },
+    {
+      name: "only the user name, the password unchanged",
+      body: { relayUrl: "https://other:pw-old@relay.example.com/base" },
+      detail:
+        "relayUrl: https://relay.example.com/base -> https://relay.example.com/base (userinfo changed)",
+    },
+    {
+      name: "the colon between user name and password moved",
+      body: { relayUrl: "https://userp:w-old@relay.example.com/base" },
+      detail:
+        "relayUrl: https://relay.example.com/base -> https://relay.example.com/base (userinfo changed)",
+    },
+    {
       name: "only the userinfo of the relay URL removed",
       body: { relayUrl: "https://relay.example.com/base" },
       detail:
@@ -231,6 +248,18 @@ describe("PATCH /api/servers/:id audit entry", () => {
       name: "only userinfo added to the host",
       body: { host: "root:secret-pw@a.example" },
       detail: "host: a.example -> a.example (userinfo changed)",
+    },
+    {
+      name: "only the password of the host",
+      body: { host: "root:secret-pw@a.example" },
+      detail: "host: a.example -> a.example (userinfo changed)",
+      before: () => ({ ...row(null), host: "root:pw-old@a.example" }),
+    },
+    {
+      name: "only the user name of the host",
+      body: { host: "admin:pw-old@a.example" },
+      detail: "host: a.example -> a.example (userinfo changed)",
+      before: () => ({ ...row(null), host: "root:pw-old@a.example" }),
     },
     {
       name: "another spelling of a relay URL without userinfo shows both",

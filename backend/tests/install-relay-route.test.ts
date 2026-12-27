@@ -398,6 +398,8 @@ describe("POST /servers/install-relay (stream): exit code of the install command
         "  Token\u001b[0m: secret-code-before-colon",
         "  Tok\u001b[1men\u001b[0m: hand set secret value",
         "    Relay To\u001b[1mken: hand set secret value",
+        // An unfinished code takes the T with it when stripped.
+        "  \u001b[1;33Token: secret-unfinished-code",
         "  Token: hand set secret value",
         "relay | Token: \u001b[1;33msecret-prefixed\u001b[0m",
         "    Relay Token: hand set secret value",
@@ -416,6 +418,7 @@ describe("POST /servers/install-relay (stream): exit code of the install command
       "  Token: <hidden>",
       "  Token: <hidden>",
       "    Relay Token: <hidden>",
+      "  \u001b[1;33Token: <hidden>",
       "  Token: <hidden>",
       "relay | Token: <hidden>",
       "    Relay Token: <hidden>",

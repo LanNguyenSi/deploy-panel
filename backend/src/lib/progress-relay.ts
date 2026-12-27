@@ -38,18 +38,21 @@ export interface ProgressRelay {
   writeFinal(message: { event: string; data: string }): Promise<void>;
 }
 
+const AFTER_LABEL = /(Token:)[\s\S]+/;
+
 /**
  * The line with everything after a `Token:` label replaced. The installer
  * prints its token as `Token: <value>` (coloured) and as `Relay Token:
  * <value>`; a hand-set value can contain spaces, so the rest of the line goes.
  * The label is looked for with the colour codes stripped, as the output parser
- * reads it, and such a line is returned without them. A line without the label
- * is returned unchanged.
+ * reads it, and such a line is returned without them. Any other line keeps its
+ * codes: an unfinished code can take the first letter of the label with it, so
+ * the label is then looked for in the line as it came.
  */
 export function hideRelayToken(line: string): string {
   const bare = stripAnsi(line);
-  if (!bare.includes("Token:")) return line;
-  return bare.replace(/(Token:)[\s\S]+/, "$1 <hidden>");
+  if (!bare.includes("Token:")) return line.replace(AFTER_LABEL, "$1 <hidden>");
+  return bare.replace(AFTER_LABEL, "$1 <hidden>");
 }
 
 /** Sent entries are dropped from the front once at least this many are consumed and they are over half of the array. */
