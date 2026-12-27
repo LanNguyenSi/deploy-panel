@@ -177,7 +177,7 @@ function assertSafeAbsolutePath(p: string): string {
  * `${YELLOW}…${NC}` around the token; those escapes would otherwise
  * sit between the label and the value.
  */
-function stripAnsi(s: string): string {
+export function stripAnsi(s: string): string {
   // Covers CSI sequences (`\x1b[…m`, `\x1b[…H`, etc.) and OSC close.
   // Small regex; not a full ANSI parser, but install.sh uses only the
   // simple color forms.

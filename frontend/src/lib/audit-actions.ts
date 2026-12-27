@@ -9,6 +9,7 @@ export const AUDIT_ACTIONS: AuditAction[] = [
   { value: "rollback", label: "Rollback", badgeClass: "badge-warning" },
   { value: "bulk-deploy", label: "Bulk deploy", badgeClass: "badge-success" },
   { value: "server.create", label: "Server created", badgeClass: "badge-info" },
+  { value: "server.update", label: "Server updated", badgeClass: "badge-info" },
   { value: "server.delete", label: "Server deleted", badgeClass: "badge-danger" },
   { value: "server.probe-vps.success", label: "Probe VPS success", badgeClass: "badge-success" },
   { value: "server.probe-vps.failed", label: "Probe VPS failed", badgeClass: "badge-danger" },

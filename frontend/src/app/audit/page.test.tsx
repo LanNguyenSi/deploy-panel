@@ -25,6 +25,7 @@ const REAL_ACTIONS: Array<[value: string, label: string]> = [
   ["rollback", "Rollback"],
   ["bulk-deploy", "Bulk deploy"],
   ["server.create", "Server created"],
+  ["server.update", "Server updated"],
   ["server.delete", "Server deleted"],
   ["server.probe-vps.success", "Probe VPS success"],
   ["server.probe-vps.failed", "Probe VPS failed"],

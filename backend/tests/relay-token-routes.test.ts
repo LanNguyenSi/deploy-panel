@@ -51,11 +51,14 @@ const mServer = prisma.server as unknown as {
 
 type ActorVars = { Variables: { userId?: string; isAdmin?: boolean; authType?: string } };
 
-function appFor(actor: { userId: string | null; isAdmin: boolean } = { userId: null, isAdmin: true }) {
+function appFor(
+  actor: { userId: string | null; isAdmin: boolean; authType?: string } = { userId: null, isAdmin: true },
+) {
   const app = new Hono<ActorVars>();
   app.use("/*", async (c, next) => {
     if (actor.userId) c.set("userId", actor.userId);
     c.set("isAdmin", actor.isAdmin);
+    if (actor.authType) c.set("authType", actor.authType);
     await next();
   });
   app.route("/servers", serversRouter as unknown as Hono<ActorVars>);
@@ -166,6 +169,184 @@ describe("PATCH /api/servers/:id seals a submitted relayToken", () => {
     const data = mServer.update.mock.calls[0]?.[0].data;
     expect("relayToken" in data).toBe(true); // submitted: the column is written...
     expect(data.relayToken).toBeNull(); // ...with null, never with sealed ""
+  });
+});
+
+describe("PATCH /api/servers/:id audit entry", () => {
+  const stored = () => ({
+    ...row(sealRelayToken("stored-secret")),
+    relayUrl: "https://user:pw-old@relay.example.com/base",
+    sshKeyPath: "/keys/a",
+  });
+  const patch = async (
+    before: ReturnType<typeof row> | ReturnType<typeof stored>,
+    body: Record<string, unknown>,
+  ) => {
+    mServer.findUnique.mockResolvedValue(before);
+    mServer.update.mockResolvedValue({ ...before, ...body, relayToken: before.relayToken });
+    const res = await appFor().request("/servers/srv-a", asJson("PATCH", body));
+    expect(res.status).toBe(200);
+    return vi.mocked(prisma.auditLog.create).mock.calls.map((c) => c[0].data);
+  };
+
+  it.each<{ name: string; body: Record<string, unknown>; detail: string; before?: () => ReturnType<typeof row> }>([
+    { name: "name", body: { name: "b" }, detail: "name" },
+    { name: "key path", body: { sshKeyPath: "/keys/b" }, detail: "sshKeyPath" },
+    { name: "host", body: { host: "b.example" }, detail: "host: a.example -> b.example" },
+    {
+      name: "host with userinfo, an @ in the password",
+      body: { host: "root:secret@secret-pw@b.example" },
+      detail: "host: a.example -> b.example (userinfo changed)",
+    },
+    {
+      name: "userinfo and path of the relay URL changed together",
+      body: { relayUrl: "https://user:secret-pw@relay.example.com/other" },
+      detail:
+        "relayUrl: https://relay.example.com/base -> https://relay.example.com/other (userinfo changed)",
+    },
+    {
+      name: "only the path, the userinfo unchanged",
+      body: { relayUrl: "https://user:pw-old@relay.example.com/other" },
+      detail: "relayUrl: https://relay.example.com/base -> https://relay.example.com/other",
+    },
+    {
+      name: "only the userinfo of the relay URL",
+      body: { relayUrl: "https://user:secret-pw@relay.example.com/base" },
+      detail:
+        "relayUrl: https://relay.example.com/base -> https://relay.example.com/base (userinfo changed)",
+    },
+    {
+      name: "port, query and fragment, the userinfo unchanged",
+      body: { relayUrl: "https://user:pw-old@relay.example.com:8443/base?a=1#top" },
+      detail: "relayUrl: https://relay.example.com/base -> https://relay.example.com:8443/base?a=1#top",
+    },
+    {
+      name: "only the user name, the password unchanged",
+      body: { relayUrl: "https://other:pw-old@relay.example.com/base" },
+      detail:
+        "relayUrl: https://relay.example.com/base -> https://relay.example.com/base (userinfo changed)",
+    },
+    {
+      name: "the colon between user name and password moved",
+      body: { relayUrl: "https://userp:w-old@relay.example.com/base" },
+      detail:
+        "relayUrl: https://relay.example.com/base -> https://relay.example.com/base (userinfo changed)",
+    },
+    {
+      name: "only the userinfo of the relay URL removed",
+      body: { relayUrl: "https://relay.example.com/base" },
+      detail:
+        "relayUrl: https://relay.example.com/base -> https://relay.example.com/base (userinfo changed)",
+    },
+    {
+      name: "only a user name added",
+      body: { relayUrl: "http://secret-user@new.example.com" },
+      detail: "relayUrl: http://new.example.com -> http://new.example.com/ (userinfo changed)",
+      before: () => ({ ...row(null), relayUrl: "http://new.example.com" }),
+    },
+    {
+      name: "only userinfo added to the host",
+      body: { host: "root:secret-pw@a.example" },
+      detail: "host: a.example -> a.example (userinfo changed)",
+    },
+    {
+      name: "only the password of the host",
+      body: { host: "root:secret-pw@a.example" },
+      detail: "host: a.example -> a.example (userinfo changed)",
+      before: () => ({ ...row(null), host: "root:pw-old@a.example" }),
+    },
+    {
+      name: "only the user name of the host",
+      body: { host: "admin:pw-old@a.example" },
+      detail: "host: a.example -> a.example (userinfo changed)",
+      before: () => ({ ...row(null), host: "root:pw-old@a.example" }),
+    },
+    {
+      name: "another spelling of a relay URL without userinfo shows both",
+      body: { relayUrl: "http://new.example.com/" },
+      detail: "relayUrl: http://new.example.com -> http://new.example.com/",
+      before: () => ({ ...row(null), relayUrl: "http://new.example.com" }),
+    },
+    {
+      name: "relay URL without a host part, userinfo still removed",
+      body: { relayUrl: "user:secret-pw@new.example.com:3001" },
+      detail: "relayUrl: https://relay.example.com/base -> new.example.com:3001 (userinfo changed)",
+    },
+    {
+      name: "an @ in the path is no userinfo",
+      body: { relayUrl: "https://new.example.com/a@b" },
+      detail: "relayUrl: https://new.example.com/old -> https://new.example.com/a@b",
+      before: () => ({ ...row(null), relayUrl: "https://new.example.com/old" }),
+    },
+    {
+      name: "first relay URL",
+      body: { relayUrl: "http://new.example.com" },
+      detail: "relayUrl: (none) -> http://new.example.com",
+      before: () => ({ ...row(null), relayUrl: null as unknown as string }),
+    },
+    { name: "new token", body: { relayToken: "new-secret" }, detail: "relayToken: set" },
+    { name: "cleared token", body: { relayToken: "" }, detail: "relayToken: cleared" },
+    {
+      name: "token over a value that does not open",
+      body: { relayToken: "new-secret" },
+      detail: "relayToken: set",
+      before: () => row("v1:AAA:BBB:CCC"),
+    },
+    {
+      name: "several fields, one of them unchanged",
+      body: { name: "b", host: "a.example", relayToken: "new-secret" },
+      detail: "name, relayToken: set",
+    },
+  ])("names what changed: $name", async ({ body, detail, before }) => {
+    const entries = await patch(before ? before() : stored(), body);
+    expect(entries).toEqual([
+      expect.objectContaining({ action: "server.update", detail }),
+    ]);
+    expect(JSON.stringify(entries)).not.toMatch(/secret|pw-old/);
+  });
+
+  it.each<{ name: string; body: Record<string, unknown>; before?: () => ReturnType<typeof row> }>([
+    { name: "empty body", body: {} },
+    {
+      name: "every stored value resent, the token included",
+      body: {
+        name: "a",
+        host: "a.example",
+        relayUrl: "https://user:pw-old@relay.example.com/base",
+        sshKeyPath: "/keys/a",
+        relayToken: "stored-secret",
+      },
+    },
+    { name: "clearing a token that is not set", body: { relayToken: "" }, before: () => row(null) },
+  ])("writes none when nothing changes: $name", async ({ body, before }) => {
+    expect(await patch(before ? before() : stored(), body)).toEqual([]);
+  });
+
+  // The audit page shows a non-admin the entries of their own actorUserId.
+  it("records the target, the actor and the owner who made the change", async () => {
+    const before = { ...row(null), userId: "user-a" as unknown as null };
+    mServer.findUnique.mockResolvedValue(before);
+    mServer.update.mockResolvedValue({ ...before, host: "b.example" });
+    const owner = { userId: "user-a", isAdmin: false, authType: "session" };
+    const res = await appFor(owner).request("/servers/srv-a", asJson("PATCH", { host: "b.example" }));
+    expect(res.status).toBe(200);
+    expect(vi.mocked(prisma.auditLog.create).mock.calls.map((c) => c[0].data)).toEqual([
+      {
+        action: "server.update",
+        target: "a (b.example)",
+        detail: "host: a.example -> b.example",
+        actor: "session",
+        actorUserId: "user-a",
+      },
+    ]);
+  });
+
+  it("writes none when the update fails", async () => {
+    mServer.findUnique.mockResolvedValue(stored());
+    mServer.update.mockRejectedValue(new Error("gone"));
+    const res = await appFor().request("/servers/srv-a", asJson("PATCH", { name: "b" }));
+    expect(res.status).toBe(404);
+    expect(prisma.auditLog.create).not.toHaveBeenCalled();
   });
 });
 

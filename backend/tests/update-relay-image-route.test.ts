@@ -305,6 +305,26 @@ describe("POST /servers/:id/update-relay-image", () => {
     expect(fingerprintCall?.[0].data.hostKeySha256).toBe("fresh-capture==".padEnd(44, "="));
   });
 
+  it("no progress line carries a relay token", async () => {
+    mServer.findUnique.mockResolvedValue(serverFixture());
+    vi.mocked(executeSshCommand).mockImplementation(async (opts) => {
+      if (opts.command.includes("grep -qE")) return { exitCode: 1, finished: true };
+      opts.onStdout?.("relay  | Token: \u001b[1;33msecret-coloured\u001b[0m");
+      opts.onStderr?.("relay  | Relay Token: hand set secret value");
+      return { exitCode: 0, finished: true };
+    });
+    const res = await appFor({ userId: null, isAdmin: true }).request(
+      "/servers/srv-a/update-relay-image",
+      asJson(validBody),
+    );
+    const events = await readSse(res);
+    expect(events.filter((e) => e.event === "progress").map((e) => e.data.line)).toEqual([
+      "relay  | Token: <hidden>",
+      "relay  | Relay Token: <hidden>",
+    ]);
+    expect(events[events.length - 1]?.event).toBe("done");
+  });
+
   it("surfaces docker compose failure as error SSE frame", async () => {
     mServer.findUnique.mockResolvedValue(serverFixture());
     mockSshOk({ exitCode: 1 });

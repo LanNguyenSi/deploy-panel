@@ -68,7 +68,7 @@ import { serversRouter } from "../src/routes/servers.js";
 import { executeSshCommand } from "../src/services/ssh-executor.js";
 import { guardedFetch } from "../src/lib/guarded-fetch.js";
 import { activeInstalls } from "../src/services/active-installs.js";
-import { assertServerTargetsAllowed } from "../src/services/probe-guard.js";
+import { _resetProbeQuota, assertServerTargetsAllowed } from "../src/services/probe-guard.js";
 
 const mServer = prisma.server as unknown as {
   findUnique: ReturnType<typeof vi.fn>;
@@ -122,6 +122,8 @@ const fetchMock = vi.fn();
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // Non-admin requests share one SSH budget per user; no test here is about it.
+  _resetProbeQuota();
   config.TRUSTED_RELAY_SERVER_IDS.length = 0;
   activeInstalls.clear();
   lookupMock.mockReset();

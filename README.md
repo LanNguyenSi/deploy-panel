@@ -12,7 +12,7 @@ deploy-panel is a Next.js + Hono app that drives a fleet of VPS servers running 
 
 - Web dashboard for a fleet of VPS servers: per-app health badges and Deploy, Rollback, Logs, Preflight, Schedule, and Env actions.
 - `/api/v1` REST API for CI/CD (deploy, rollback), authenticated with a `PANEL_TOKEN` or a `dp_` API key.
-- Deploy and rollback history recorded in PostgreSQL via Prisma, per server, plus a panel-wide audit log (deploys, rollbacks, schedules, server creation and deletion, VPS probes, relay installs, relay self-updates and SSH relay image updates, app env, secret, required-env and live-URL changes, GitHub OAuth logins, API key issuance and revocation).
+- Deploy and rollback history recorded in PostgreSQL via Prisma, per server, plus a panel-wide audit log (deploys, rollbacks, schedules, server creation, edits and deletion, VPS probes, relay installs, relay self-updates and SSH relay image updates, app env, secret, required-env and live-URL changes, GitHub OAuth logins, API key issuance and revocation).
 - Per-app secrets stored encrypted in the panel's own database (not in an untracked `.env` on the VPS), gated by a required-env check that hard-fails a deploy if a declared key is still unset.
 - GitHub OAuth login for non-admin users, gated by `ALLOWED_GITHUB_LOGINS` (see the security model in [docs/configuration.md](docs/configuration.md#security-model)).
 - MCP server so an AI agent can drive deploys directly; see [mcp/README.md](mcp/README.md).

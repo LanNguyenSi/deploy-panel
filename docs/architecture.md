@@ -127,4 +127,4 @@ stateDiagram-v2
 
 ## Why proxy instead of direct browser-to-relay?
 
-Three reasons. First, `relayToken` should never reach the browser: keeping it server-side means a compromised browser session cannot exfiltrate fleet credentials. Second, deploy status and audit logging belong on the backend (next to the database), so a single code path records every deploy regardless of trigger (UI, CI, schedule). Third, CORS and TLS termination are simpler when the relay is only ever called from one well-known origin.
+Three reasons. First, `relayToken` should never reach the browser: keeping it server-side means a compromised browser session cannot exfiltrate fleet credentials (the installer prints the token during a relay install, so the panel hides it in the progress lines it streams). Second, deploy status and audit logging belong on the backend (next to the database), so a single code path records every deploy regardless of trigger (UI, CI, schedule). Third, CORS and TLS termination are simpler when the relay is only ever called from one well-known origin.

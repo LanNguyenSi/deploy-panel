@@ -202,19 +202,24 @@ describe("POST /servers/install-relay (pre-SSE gates)", () => {
 
 const installOkOutput = (token: string) =>
   `\n  Mode:  greenfield\n  URL:   https://relay.example.com\n  Token: ${token}\n`;
+// The same lines as the progress stream shows them: the token hidden.
+const shown = (lines: string[]) => lines.map((l) => (l.startsWith("  Token:") ? "  Token: <hidden>" : l));
 
 function mockSsh({
   stdout = "",
   stderr,
   exitCode = 0,
   finished = true,
+  hostKeySha256,
 }: {
   stdout?: string;
   stderr?: string;
   exitCode?: number;
   finished?: boolean;
+  hostKeySha256?: string;
 }) {
   vi.mocked(executeSshCommand).mockImplementation(async (opts) => {
+    if (hostKeySha256) opts.onHostKey?.({ algo: "ssh-host-key", sha256: hostKeySha256 });
     if (stdout && opts.onStdout) {
       for (const line of stdout.split("\n")) opts.onStdout(line);
     }
@@ -379,6 +384,80 @@ describe("POST /servers/install-relay (stream): exit code of the install command
     expect(auditActions()[0]?.[0]).toBe("server.install-relay.success");
   });
 
+  // What the installer prints: the token once coloured, once under "Relay
+  // Token:"; a hand-set value can contain spaces.
+  it("no progress line carries the token; it is still parsed and stored", async () => {
+    mockSsh({
+      stdout: [
+        "Using existing auth token",
+        "\u001b[32mStarting the relay\u001b[0m",
+        "  URL:   https://relay.example.com",
+        "  Token: \u001b[1;33msecret-coloured\u001b[0m",
+        "  \u001b[1mToken:\u001b[0m secret-after-coloured-label",
+        // Codes inside the label.
+        "  Token\u001b[0m: secret-code-before-colon",
+        "  Tok\u001b[1men\u001b[0m: hand set secret value",
+        "    Relay To\u001b[1mken: hand set secret value",
+        // An unfinished code takes the T with it when stripped.
+        "  \u001b[1;33Token: secret-unfinished-code",
+        "  Token: hand set secret value",
+        "relay | Token: \u001b[1;33msecret-prefixed\u001b[0m",
+        "    Relay Token: hand set secret value",
+        "    Relay Token: hand set\rsecret-after-carriage-return",
+        "  API:       curl -s -H 'Authorization: Bearer $TOKEN' $URL/api/apps",
+      ].join("\n"),
+      stderr: "Token:\tsecret-on-stderr",
+    });
+    const events = await run();
+    expect(events.filter((e) => e.event === "progress").map((e) => e.data.line)).toEqual([
+      "Using existing auth token",
+      "\u001b[32mStarting the relay\u001b[0m",
+      "  URL:   https://relay.example.com",
+      "  Token: <hidden>",
+      "  Token: <hidden>",
+      "  Token: <hidden>",
+      "  Token: <hidden>",
+      "    Relay Token: <hidden>",
+      "  \u001b[1;33Token: <hidden>",
+      "  Token: <hidden>",
+      "relay | Token: <hidden>",
+      "    Relay Token: <hidden>",
+      "    Relay Token: <hidden>",
+      "  API:       curl -s -H 'Authorization: Bearer $TOKEN' $URL/api/apps",
+      "Token: <hidden>",
+    ]);
+    expect(JSON.stringify(events)).not.toContain("secret");
+    expect(openRelayToken(mServer.create.mock.calls[0]?.[0].data.relayToken)).toBe("secret-coloured");
+  });
+
+  it("the stderr line quoted in the error event carries no token", async () => {
+    mockSsh({ stderr: "Relay Token: secret-in-error", exitCode: 1 });
+    const events = await run();
+    expect(errorEvents(events)[0]?.data.message).toBe(
+      "the installer exited with code 1: Relay Token: <hidden>",
+    );
+    expect(JSON.stringify(events)).not.toContain("secret");
+  });
+
+  // The pinned fingerprint wins; without one the observed fingerprint is stored.
+  const PINNED = `${"p".repeat(43)}=`;
+  const OBSERVED = `${"o".repeat(43)}=`;
+  it.each([
+    { name: "no pin, key seen: stores the observed one", pin: undefined, seen: OBSERVED, stored: OBSERVED },
+    { name: "pin and the same key seen: stores it", pin: PINNED, seen: PINNED, stored: PINNED },
+    { name: "pin, no key reported: stores the pin", pin: PINNED, seen: undefined, stored: PINNED },
+    { name: "no pin, no key reported: stores none", pin: undefined, seen: undefined, stored: undefined },
+  ])("host key, $name", async ({ pin, seen, stored }) => {
+    mockSsh({ stdout: installOkOutput("t"), hostKeySha256: seen });
+    const res = await appFor({ userId: null, isAdmin: true }).request(
+      "/servers/install-relay",
+      asJson({ ...validBody, ...(pin ? { expectedHostKeySha256: pin } : {}) }),
+    );
+    await readSse(res);
+    expect(vi.mocked(executeSshCommand).mock.calls[0]?.[0].expectedHostKeySha256).toBe(pin);
+    expect(mServer.create.mock.calls[0]?.[0].data.hostKeySha256).toBe(stored);
+  });
+
   it("exit 0 + output without a URL keeps today's parse error", async () => {
     mockSsh({ stdout: "nothing useful\n" });
     const events = await run();
@@ -418,7 +497,7 @@ describe("POST /servers/install-relay (stream): progress and a client that does 
       return { exitCode: 0, finished: true };
     });
     const events = await readSse(await request());
-    expect(progressLines(events)).toEqual([...lines, ...tail]);
+    expect(progressLines(events)).toEqual([...lines, ...shown(tail)]);
     expect(events[events.length - 1]?.event).toBe("done");
   });
 
@@ -436,7 +515,9 @@ describe("POST /servers/install-relay (stream): progress and a client that does 
       return { exitCode: 0, finished: true };
     });
     const events = await readSse(await request());
-    expect(events.filter((e) => e.event === "progress").map((e) => e.data)).toEqual(sent);
+    expect(events.filter((e) => e.event === "progress").map((e) => e.data)).toEqual(
+      sent.map(({ stream, line }) => ({ stream, line: shown([line])[0] })),
+    );
   });
 
   it("a stalled client: one pending write however many lines, the token is stored meanwhile, then every line and the final event", async () => {
@@ -454,7 +535,7 @@ describe("POST /servers/install-relay (stream): progress and a client that does 
     expect(sseWrites.pending).toBe(1);
 
     const events = await readSse(res);
-    expect(progressLines(events)).toEqual([...lines, ...tail]);
+    expect(progressLines(events)).toEqual([...lines, ...shown(tail)]);
     expect(events[events.length - 1]?.event).toBe("done");
     expect(sseWrites.maxPending).toBe(1);
   });

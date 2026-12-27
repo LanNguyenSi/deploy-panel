@@ -36,7 +36,7 @@ import {
 import { denyPrivateServerTargets } from "../lib/target-guard.js";
 import { relayFetch } from "../lib/relay-fetch.js";
 import { readRelayJson } from "../lib/relay-body.js";
-import { createProgressRelay } from "../lib/progress-relay.js";
+import { createProgressRelay, hideRelayToken } from "../lib/progress-relay.js";
 import { connectGuardRequired, connectGuardRequiredForActor } from "../lib/connect-guard.js";
 import { openRelayToken, sealRelayToken } from "../lib/relay-token.js";
 import {
@@ -60,6 +60,79 @@ function sanitizeServer(server: any) {
     // re-install") without leaking the fingerprint itself.
     hasHostKeyPinned: !!hostKeySha256,
   };
+}
+
+/**
+ * Answer for a non-admin whose SSH budget (`consumeProbeQuota`, shared by the
+ * four routes that open SSH) is used up.
+ */
+const SSH_QUOTA_EXCEEDED = { error: "rate_limited", message: "SSH rate limit exceeded; retry shortly" };
+
+/**
+ * A host or relay URL split into its userinfo ("" when it has none) and the
+ * form the audit log may show, without it.
+ */
+function splitUserinfo(value: string): { userinfo: string; shown: string } {
+  if (!value.includes("@")) return { userinfo: "", shown: value };
+  try {
+    const url = new URL(value);
+    if (url.host) {
+      const userinfo = url.password ? `${url.username}:${url.password}` : url.username;
+      url.username = "";
+      url.password = "";
+      return { userinfo, shown: url.toString() };
+    }
+  } catch {
+    // Not a URL: cut below.
+  }
+  const at = value.lastIndexOf("@");
+  return { userinfo: value.slice(0, at), shown: value.slice(at + 1) };
+}
+
+/**
+ * Whether storing `next` ("" stores none) changes the relay token. Compared in
+ * plaintext; a stored value that does not open counts as different.
+ */
+function relayTokenChanges(stored: string | null, next: string): boolean {
+  try {
+    return (openRelayToken(stored) ?? "") !== next;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Audit detail of a server edit: the fields whose value differs from the
+ * stored row, "" when none does. Host and relay URL carry old and new value
+ * without userinfo, followed by `(userinfo changed)` when that differs; the
+ * token only says whether it was set or cleared.
+ */
+function serverChangeDetail(
+  before: {
+    name: string;
+    host: string;
+    sshKeyPath: string | null;
+    relayUrl: string | null;
+    relayToken: string | null;
+  },
+  data: z.infer<typeof updateServerSchema>,
+): string {
+  const changed: string[] = [];
+  if (data.name !== undefined && data.name !== before.name) changed.push("name");
+  for (const field of ["host", "relayUrl"] as const) {
+    const next = data[field];
+    const previous = before[field];
+    if (next === undefined || next === previous) continue;
+    const from = previous ? splitUserinfo(previous) : { userinfo: "", shown: "(none)" };
+    const to = splitUserinfo(next);
+    const note = from.userinfo === to.userinfo ? "" : " (userinfo changed)";
+    changed.push(`${field}: ${from.shown} -> ${to.shown}${note}`);
+  }
+  if (data.sshKeyPath !== undefined && data.sshKeyPath !== before.sshKeyPath) changed.push("sshKeyPath");
+  if (data.relayToken !== undefined && relayTokenChanges(before.relayToken, data.relayToken)) {
+    changed.push(`relayToken: ${data.relayToken === "" ? "cleared" : "set"}`);
+  }
+  return changed.join(", ");
 }
 
 /**
@@ -200,11 +273,22 @@ serversRouter.patch("/:id", validatedJson(updateServerSchema), async (c) => {
   // empty bearer and report hasRelayToken true). Sealed OUTSIDE the try: a
   // throw there (no APP_SECRETS_KEY) must not masquerade as the row's 404.
   const sealedToken = data.relayToken !== undefined ? (data.relayToken === "" ? null : sealRelayToken(data.relayToken)) : undefined;
+  // Against the row as it was before the write.
+  const changes = serverChangeDetail(owned, data);
   try {
     const server = await prisma.server.update({
       where: { id },
       data: { ...data, ...(sealedToken !== undefined ? { relayToken: sealedToken } : {}) },
     });
+    if (changes) {
+      await audit(
+        "server.update",
+        `${server.name} (${splitUserinfo(server.host).shown})`,
+        changes,
+        getActor(c),
+        getActorUserId(c),
+      );
+    }
     return c.json({ server: sanitizeServer(server) });
   } catch {
     return c.json({ error: "not_found" }, 404);
@@ -533,10 +617,7 @@ serversRouter.post("/probe-vps", async (c) => {
       );
     }
     if (!consumeProbeQuota(actor.userId!)) {
-      return c.json(
-        { error: "rate_limited", message: "probe rate limit exceeded; retry shortly" },
-        429,
-      );
+      return c.json(SSH_QUOTA_EXCEEDED, 429);
     }
   }
 
@@ -680,6 +761,11 @@ serversRouter.post("/install-relay", async (c) => {
       429,
     );
   }
+  // After every refusal above, so a refused request uses no budget; before the
+  // lock and the stream, so this one answers 429 without opening SSH.
+  if (!actor.isAdmin && !consumeProbeQuota(actor.userId!)) {
+    return c.json(SSH_QUOTA_EXCEEDED, 429);
+  }
   activeInstalls.add(actorKey);
 
   const startTime = Date.now();
@@ -694,7 +780,7 @@ serversRouter.post("/install-relay", async (c) => {
     let lastStderrLine = "";
     const forwardProgress = (streamKind: "stdout" | "stderr", line: string) => {
       if (streamKind === "stdout") stdoutBuffer += line + "\n";
-      else if (line.trim() !== "") lastStderrLine = line;
+      else if (line.trim() !== "") lastStderrLine = hideRelayToken(line);
       outputRelay.progress(streamKind, line);
     };
 
@@ -709,6 +795,8 @@ serversRouter.post("/install-relay", async (c) => {
         relayBind: input.relayBind,
         relayDir: input.relayDir,
       });
+
+      let observedHostKeySha256: string | undefined;
 
       const sshResult = await executeSshCommand({
         guardTarget: connectGuardRequiredForActor(actor),
@@ -730,6 +818,9 @@ serversRouter.post("/install-relay", async (c) => {
           forwardProgress("stderr", line);
         },
         acceptAnyHostKey: true,
+        onHostKey: (fp) => {
+          observedHostKeySha256 = fp.sha256;
+        },
         // Pin the host-key fingerprint the wizard captured during the
         // probe. If a MITM swapped hosts between probe and install,
         // the fingerprint differs → ssh2 rejects → we abort before
@@ -798,10 +889,12 @@ serversRouter.post("/install-relay", async (c) => {
       }
 
       // Token-parse succeeded — create the Server row now.
-      // Persist the host-key fingerprint (captured by the wizard's
-      // probe and echoed back as `expectedHostKeySha256`) so re-install
-      // can pin it later; also record the resolved `relayMode` so the
-      // re-install UI can default to the same mode without asking.
+      // Persist the host-key fingerprint so re-install can pin it later: the
+      // one the caller pinned (`expectedHostKeySha256`, from the wizard's
+      // probe), else the one this connection saw. Also record the resolved
+      // `relayMode` so the re-install UI can default to the same mode without
+      // asking.
+      const hostKeySha256 = input.expectedHostKeySha256 ?? observedHostKeySha256;
       const server = await prisma.server.create({
         data: {
           name: input.name,
@@ -811,9 +904,7 @@ serversRouter.post("/install-relay", async (c) => {
           // (lib/relay-token.ts).
           relayToken: sealRelayToken(parsedOutput.value.relayToken),
           userId: actor.isAdmin ? null : actor.userId,
-          ...(input.expectedHostKeySha256
-            ? { hostKeySha256: input.expectedHostKeySha256 }
-            : {}),
+          ...(hostKeySha256 ? { hostKeySha256 } : {}),
           ...(parsedOutput.value.relayMode
             ? { relayMode: parsedOutput.value.relayMode }
             : {}),
@@ -949,6 +1040,10 @@ serversRouter.post("/:id/install-relay", async (c) => {
       429,
     );
   }
+  // Same place as in the first install: after the refusals, before the lock.
+  if (!actor.isAdmin && !consumeProbeQuota(actor.userId!)) {
+    return c.json(SSH_QUOTA_EXCEEDED, 429);
+  }
   activeInstalls.add(installKey);
   activeInstalls.add(actorKey);
 
@@ -1016,7 +1111,7 @@ serversRouter.post("/:id/install-relay", async (c) => {
     // "a trailing remainder without newline is not a line").
     const forwardProgress = (streamKind: "stdout" | "stderr", line: string) => {
       if (streamKind === "stdout") stdoutBuffer += line + "\n";
-      else if (line.trim() !== "") lastStderrLine = line;
+      else if (line.trim() !== "") lastStderrLine = hideRelayToken(line);
       outputRelay.progress(streamKind, line);
     };
 
@@ -1464,6 +1559,10 @@ serversRouter.post("/:id/update-relay-image", async (c) => {
       { error: "rate_limited", message: "another image update is already in progress for your account" },
       429,
     );
+  }
+  // Same place as in the install routes: after the refusals, before the lock.
+  if (!actor.isAdmin && !consumeProbeQuota(actor.userId!)) {
+    return c.json(SSH_QUOTA_EXCEEDED, 429);
   }
   activeInstalls.add(updateKey);
   activeInstalls.add(actorKey);

@@ -14,8 +14,10 @@
  *     catches IPv4 shorthand (`127.1`), integer-form addresses
  *     (`2130706433`), and attacker-controlled DNS pointing at private
  *     space — the SSH layer doesn't filter on its own.
- *  2. Sliding-window rate limit — 5 probes / 60 s per actor key. Same
- *     in-memory style as `active-installs` (single-instance only).
+ *  2. Sliding-window rate limit — 5 SSH attempts / 60 s per actor key,
+ *     one budget for every route that opens SSH for a non-admin (probe,
+ *     first install, re-install, relay image update). Same in-memory style
+ *     as `active-installs` (single-instance only).
  */
 import { promises as dns } from "node:dns";
 import { BlockList, isIPv4, isIPv6 } from "node:net";
@@ -270,7 +272,7 @@ function pruneProbeHistory(now: number): void {
 }
 
 /**
- * Consume one probe quota slot for `actorKey`. Returns true when the
+ * Consume one slot of the SSH quota for `actorKey`. Returns true when the
  * call is allowed, false when the actor has exceeded the window.
  *
  * The clock is injectable for tests; production callers should leave
