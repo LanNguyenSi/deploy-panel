@@ -120,6 +120,28 @@ describe("recoverBrokenDeploy", () => {
     });
   });
 
+  // The relay entry is matched by id, so its duration does not decide which entry it is.
+  it.each<[string, Record<string, unknown>, string | undefined, number | undefined]>([
+    ["a commitBefore with a NUL character", { commitBefore: "old\u00009999" }, undefined, 140_000],
+    ["a commitBefore with an unpaired surrogate", { commitBefore: "old\uD8009999" }, undefined, 140_000],
+    ["a commitBefore that is a number", { commitBefore: 9999999 }, undefined, 140_000],
+    ["a commitBefore with a surrogate pair", { commitBefore: "old \u{1F600}" }, "old \u{1F600}", 140_000],
+    ["an unread commitBefore", { commitBefore: "unknown" }, "unknown", 140_000],
+    ["the largest duration", { durationMs: 2_147_483_647 }, undefined, 2_147_483_647],
+    ["a duration one over the largest", { durationMs: 2_147_483_648 }, undefined, undefined],
+    ["a negative duration", { durationMs: -1 }, undefined, undefined],
+  ])("a recovered success with %s stores only what the database can take", async (_label, over, commitBefore, duration) => {
+    mGate.mockResolvedValue({ healthy: true });
+    mockRelayDetail({ commit: HEAD, recentDeploys: [relayEntry({ deployId: "d1", ...over })] });
+
+    await recoverBrokenDeploy("d1", "a1", "srv-a", "thd", "socket hang up");
+
+    const { data } = lastCall(mDeployUpdate);
+    expect(data.status).toBe("success");
+    expect(data.commitBefore).toBe(commitBefore);
+    expect(data.duration).toBe(duration);
+  });
+
   it("a recovered success whose relay entry has no commitBefore leaves that column alone", async () => {
     mGate.mockResolvedValue({ healthy: true });
 

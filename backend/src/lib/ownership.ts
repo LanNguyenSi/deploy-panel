@@ -17,6 +17,7 @@
 import type { Context } from "hono";
 import type { Server } from "@prisma/client";
 import { prisma } from "./prisma.js";
+import { isStorableText } from "./storable.js";
 
 export interface ActorContext {
   userId: string | null;
@@ -94,13 +95,6 @@ export const AMBIGUOUS_SERVER_BODY = {
 } as const;
 
 /**
- * A surrogate code unit that is not half of a pair. With the `u` flag the
- * expression reads the string by code point, so a paired surrogate is one
- * character outside this class and only an unpaired one matches.
- */
-const UNPAIRED_SURROGATE = /\p{Surrogate}/u;
-
-/**
  * Resolve a server id or name from request input to at most one Server the
  * actor may use. The ownership filter is part of both queries. An id match
  * wins over a name match; a name shared by several visible servers is
@@ -118,7 +112,7 @@ export async function findOwnedServerByIdOrName(
   // A NUL character or a lone surrogate cannot be sent to the database, so
   // such a value can only ever be an unknown server: answer `not_found`
   // without querying, the same answer a missing server gets.
-  if (identifier.includes("\0") || UNPAIRED_SURROGATE.test(identifier)) return { kind: "not_found" };
+  if (!isStorableText(identifier)) return { kind: "not_found" };
 
   const byId = await prisma.server.findFirst({
     where: serverOwnershipWhere(actor, { id: identifier }),

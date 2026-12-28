@@ -97,3 +97,30 @@ describe("POST /servers/:serverId/sync skips relay apps the path guard refuses",
     );
   });
 });
+
+describe("POST /servers/:serverId/sync stores the relay's health value so that the database takes it", () => {
+  const mAppFind = prisma.app.findUnique as unknown as ReturnType<typeof vi.fn>;
+  const mAppUpdate = prisma.app.update as unknown as ReturnType<typeof vi.fn>;
+
+  beforeEach(() => vi.clearAllMocks());
+
+  it.each<[string, unknown, string | null | undefined]>([
+    ["plain text", "/health", "/health"],
+    ["a NUL character", "/he\u0000alth", "/health"],
+    ["unpaired surrogates", "/he\uD800alth\uDC00", "/health"],
+    ["a surrogate pair", "/\u{1F600}", "/\u{1F600}"],
+    ["null", null, null],
+    ["a number", 7, undefined],
+  ])("%s, on a new and on an existing app", async (_label, sent, stored) => {
+    mRelay.mockImplementation(async ({ path }: { path: string }) =>
+      path === "/api/apps" ? { apps: [{ name: "ok", configured: true, health: sent }] } : { app: { containers: "up" } },
+    );
+    for (const existing of [null, { id: "app-1" }]) {
+      mAppFind.mockResolvedValueOnce(existing);
+      const res = await app().request("/servers/srv-a/sync", { method: "POST" });
+      expect(res.status).toBe(200);
+    }
+    expect(mAppCreate.mock.calls[0][0].data.health).toBe(stored);
+    expect(mAppUpdate.mock.calls[0][0].data.health).toBe(stored);
+  });
+});

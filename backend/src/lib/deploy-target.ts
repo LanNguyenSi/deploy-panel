@@ -1,6 +1,7 @@
 import { prisma } from "./prisma.js";
 import { relayRequest } from "./relay.js";
 import { relayAppPath } from "./relay-path.js";
+import { storableCommit, storableDuration } from "./storable.js";
 
 /**
  * One entry of the relay's own deploy history. The fields are the ones
@@ -89,7 +90,7 @@ async function relayReportsIdCapability(serverId: string): Promise<boolean> {
 export interface RelayEntryEvidence {
   commitBefore: string | null;
   commitAfter: string | null;
-  /** Milliseconds, as agent-relay records them; null when the entry carries no positive number. */
+  /** Milliseconds, as agent-relay records them; null when the entry carries no positive number the column holds. */
   durationMs: number | null;
 }
 
@@ -115,12 +116,12 @@ export type TargetVerdict =
 type EntryVerdict = { reached: true; entry: RelayEntryEvidence; idMatched?: true } | Extract<TargetVerdict, { reached: false }>;
 
 function evidenceOf(entry: RelayDeployRecord): RelayEntryEvidence {
-  const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
+  const str = (v: unknown) => storableCommit(typeof v === "string" ? v.trim() || null : v) ?? null;
   const ms = entry.durationMs;
   return {
     commitBefore: str(entry.commitBefore),
     commitAfter: str(entry.commitAfter),
-    durationMs: typeof ms === "number" && Number.isFinite(ms) && ms > 0 ? Math.round(ms) : null,
+    durationMs: typeof ms === "number" && ms > 0 ? (storableDuration(Math.round(ms)) ?? null) : null,
   };
 }
 

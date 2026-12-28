@@ -10,6 +10,7 @@ import {
 import { BUILD_CACHE_PRUNE_STEP_NAME, hasRollbackOrFailedStep, isBuildCachePruneStep, recoverBrokenDeploy, registerActiveDeploy, releaseActiveDeploy } from "./deploy-recovery.js";
 import { verifyDeployHealth } from "./post-deploy-gate.js";
 import { keptHistoryWarning } from "./history-warning.js";
+import { storableCommit, storableDuration } from "./storable.js";
 import { provisionAndCheckAppSecrets, type ProvisionResult } from "./provision-secrets.js";
 import { envUnreadableRelayMessage, RelayError } from "./relay.js";
 import { InvalidAppNameError, relayAppPath } from "./relay-path.js";
@@ -153,9 +154,9 @@ async function finalizeBlockedDeploy(opts: {
     where: { id: opts.deployId },
     data: {
       status: "failed",
-      commitBefore: opts.commitBefore,
-      commitAfter: opts.commitAfter,
-      duration: opts.duration,
+      commitBefore: storableCommit(opts.commitBefore),
+      commitAfter: storableCommit(opts.commitAfter),
+      duration: storableDuration(opts.duration),
       log: JSON.stringify(opts.steps),
     },
   });
@@ -234,9 +235,9 @@ export async function finalizeDeploy(opts: FinalizeDeployOpts): Promise<void> {
       // Prisma skips a column passed `undefined` and clears one passed `null`.
       // The stream-end path passes undefined (no commit info to write); the
       // others pass resolved values (possibly null).
-      commitBefore: opts.commitBefore,
-      commitAfter: opts.commitAfter,
-      duration: opts.duration,
+      commitBefore: storableCommit(opts.commitBefore),
+      commitAfter: storableCommit(opts.commitAfter),
+      duration: storableDuration(opts.duration),
       log: JSON.stringify(steps),
       historyWarning: keptHistoryWarning(opts.historyWarning),
     },
