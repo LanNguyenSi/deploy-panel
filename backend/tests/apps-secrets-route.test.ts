@@ -350,16 +350,24 @@ describe("apps router — env values and managed secrets", () => {
     },
   );
 
-  it("hides a secret stored while the relay was being read", async () => {
+  it.each([
+    ["GET", () => app("session").request(ENV_PATH)],
+    ["PUT", () => putEntries([{ key: "METRICS_API_TOKEN", value: null }], "session")],
+  ])("%s hides a secret stored while the relay was being read", async (_method, call) => {
     mSecretKeys.mockResolvedValue(new Set());
     mRelay.mockImplementation(async () => {
       mSecretKeys.mockResolvedValue(new Set(["METRICS_API_TOKEN"]));
       return { entries: STORED };
     });
 
-    const res = await app("session").request(ENV_PATH);
+    const res = await call();
 
-    expect((await res.json()).entries[1]).toEqual({ key: "METRICS_API_TOKEN", value: null, sensitive: true, managed: true });
+    expect((await res.json()).entries).toContainEqual({
+      key: "METRICS_API_TOKEN",
+      value: null,
+      sensitive: true,
+      managed: true,
+    });
   });
 
   it("hides nothing as managed for an app the panel has no row for", async () => {
