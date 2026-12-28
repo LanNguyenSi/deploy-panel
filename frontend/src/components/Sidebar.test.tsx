@@ -855,7 +855,7 @@ describe("Sidebar logout", () => {
       .mockImplementationOnce(() => new Promise((resolve) => { answerSecond = resolve; }))
       .mockResolvedValueOnce({ ok: true, status: 200 });
     const user = userEvent.setup();
-    render(<Sidebar />);
+    const { rerender } = render(<Sidebar />);
     const logout = screen.getByRole("button", { name: "Logout" });
     const scroll = { target: logout, options: { block: "nearest" }, alertShown: true };
     expect(scrolls).toEqual([]);
@@ -863,6 +863,9 @@ describe("Sidebar logout", () => {
     await user.click(logout);
     expect(await screen.findByRole("alert")).toHaveTextContent(ALERT);
     await waitFor(() => expect(scrolls).toEqual([scroll]));
+    // Another render while the alert stands does not scroll again.
+    rerender(<Sidebar />);
+    expect(scrolls).toEqual([scroll]);
 
     // Second attempt, not answered yet: the alert of the first one is gone.
     await user.click(logout);
