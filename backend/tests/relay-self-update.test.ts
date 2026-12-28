@@ -441,11 +441,14 @@ describe("POST /servers/:id/relay-self-update", () => {
   it.each([
     { trigger: 202, action: "server.relay-self-update.success" },
     { trigger: 409, action: "server.relay-self-update.failed" },
-  ])("$action names a host with a user and password part by the host alone", async ({ trigger, action }) => {
+    // Neither the health probe nor the trigger gets an answer from a relay.
+    { trigger: 404, action: "server.relay-self-update.failed", relay: "down" },
+  ])("$action names a host with a user and password part by the host alone", async ({ trigger, action, relay }) => {
     mServer.findUnique.mockResolvedValue({ ...OWNED_SERVER, host: "root:secret-pw@203.0.113.10" });
     let healthCalls = 0;
     fetchMock.mockImplementation(async (input: string | URL) => {
       const url = String(input);
+      if (relay === "down") return jsonRes({}, 404);
       if (url === "https://relay.example.com/api/health") {
         healthCalls += 1;
         return jsonRes({ status: "ok", revision: healthCalls === 1 ? OLD_SHA : NEW_SHA });

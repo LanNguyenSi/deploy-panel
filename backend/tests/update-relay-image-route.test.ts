@@ -792,6 +792,9 @@ describe("POST /servers/:id/update-relay-image", () => {
         .mocked(executeSshCommand)
         .mock.calls.some((c) => c[0].command.includes("docker compose"));
       expect(dockerInvoked).toBe(false);
+      expect(vi.mocked(prisma.auditLog.create).mock.calls.map((c) => [c[0].data.action, c[0].data.detail])).toEqual([
+        ["server.update-relay-image.failed", "compose_is_build_based"],
+      ]);
     });
 
     it("templates the configured compose file into the grep target", async () => {

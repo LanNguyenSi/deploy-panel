@@ -765,7 +765,9 @@ describe("POST /servers/:id/install-relay (re-install): exit code of the install
     expect(openRelayToken(tokenWrite.relayToken as string)).toBe("new-tok");
     expect(closing.status).toBe("online");
     expect(closing).not.toHaveProperty("relayToken");
-    expect(auditActions()[0]?.[0]).toBe("server.reinstall-relay.success");
+    expect(auditActions()).toEqual([
+      ["server.reinstall-relay.success", expect.stringMatching(/^took \d+s mode=greenfield token-rotated/)],
+    ]);
   });
 
   it("exit 0 + output without a URL keeps today's parse error (exit code does not mask it)", async () => {

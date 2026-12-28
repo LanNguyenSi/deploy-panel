@@ -1,11 +1,11 @@
-import { Hono, type Context } from "hono";
+import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import { validatedJson } from "../lib/validator.js";
 import { urlV3 } from "../lib/zod-url.js";
 import { isStorableText, unstorableMessage } from "../lib/storable.js";
 import { prisma } from "../lib/prisma.js";
-import { audit as writeAuditLog, getActor, getActorUserId } from "../lib/audit.js";
+import { addressChange, audit } from "../lib/server-audit.js";
 import {
   findOwnedServer,
   getActorContext,
@@ -70,47 +70,6 @@ function sanitizeServer(server: any) {
 const SSH_QUOTA_EXCEEDED = { error: "rate_limited", message: "SSH rate limit exceeded; retry shortly" };
 
 /**
- * A host or relay URL split into its userinfo ("" when it has none) and the
- * form the audit log may show, without it.
- */
-function splitUserinfo(value: string): { userinfo: string; shown: string } {
-  if (!value.includes("@")) return { userinfo: "", shown: value };
-  try {
-    const url = new URL(value);
-    if (url.host) {
-      const userinfo = url.password ? `${url.username}:${url.password}` : url.username;
-      url.username = "";
-      url.password = "";
-      const shown = url.toString();
-      // An "@" left after the host means the parser read part of a password as
-      // host or path (`http:pa/ss@host`): cut below.
-      if (!shown.includes("@")) return { userinfo, shown };
-    }
-  } catch {
-    // Not a URL: cut below.
-  }
-  const at = value.lastIndexOf("@");
-  return { userinfo: value.slice(0, at), shown: value.slice(at + 1) };
-}
-
-/**
- * Writes the audit entry of a server route. The target is built here and only
- * here: the host without userinfo, after the name when the server has one.
- * Named `audit` with the action first: the frontend's action contract test
- * reads the action literals of the calls with that name.
- */
-function audit(
-  action: string,
-  c: Context,
-  server: { host: string; name?: string },
-  detail?: string,
-): Promise<void> {
-  const { shown } = splitUserinfo(server.host);
-  const target = server.name === undefined ? shown : `${server.name} (${shown})`;
-  return writeAuditLog(action, target, detail, getActor(c), getActorUserId(c));
-}
-
-/**
  * Whether storing `next` ("" stores none) changes the relay token. Compared in
  * plaintext; a stored value that does not open counts as different.
  */
@@ -124,9 +83,9 @@ function relayTokenChanges(stored: string | null, next: string): boolean {
 
 /**
  * Audit detail of a server edit: the fields whose value differs from the
- * stored row, "" when none does. Host and relay URL carry old and new value
- * without userinfo, followed by `(userinfo changed)` when that differs; the
- * token only says whether it was set or cleared.
+ * stored row, "" when none does. Host and relay URL carry old and new value as
+ * `addressChange` shows them; the token only says whether it was set or
+ * cleared.
  */
 function serverChangeDetail(
   before: {
@@ -144,10 +103,7 @@ function serverChangeDetail(
     const next = data[field];
     const previous = before[field];
     if (next === undefined || next === previous) continue;
-    const from = previous ? splitUserinfo(previous) : { userinfo: "", shown: "(none)" };
-    const to = splitUserinfo(next);
-    const note = from.userinfo === to.userinfo ? "" : " (userinfo changed)";
-    changed.push(`${field}: ${from.shown} -> ${to.shown}${note}`);
+    changed.push(`${field}: ${addressChange(previous, next)}`);
   }
   if (data.sshKeyPath !== undefined && data.sshKeyPath !== before.sshKeyPath) changed.push("sshKeyPath");
   if (data.relayToken !== undefined && relayTokenChanges(before.relayToken, data.relayToken)) {
