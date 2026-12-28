@@ -417,6 +417,7 @@ describe("audit: what is shown of a host or relay URL", () => {
   it.each<{ value: string; shown: string; relayShown?: string; userPart: boolean }>([
     { value: "https://other.example.com/base", shown: "https://other.example.com/base", userPart: false },
     { value: "https://u:secret-pw@h.example/base", shown: "https://h.example/base", userPart: true },
+    { value: "https://u:secret-pw@h.example\\base", shown: "https://h.example/base", userPart: true },
     // An SSH host; a relay URL of that form names no host.
     { value: "user:secret-pw@h.example", shown: "h.example", relayShown: HIDDEN, userPart: false },
     { value: "evil.example.org:443/x@relay.example.com", shown: "relay.example.com", relayShown: HIDDEN, userPart: false },
@@ -431,6 +432,7 @@ describe("audit: what is shown of a host or relay URL", () => {
     { value: "http://u:12/ss@h.example", shown: HIDDEN, userPart: false },
     { value: "http:se/x@h.example/..", shown: HIDDEN, userPart: false },
     { value: "http:sekret@h.example", shown: HIDDEN, userPart: false },
+    { value: "http:se/a://kret@h.example", shown: HIDDEN, userPart: false },
   ])("$value is shown as $shown", async ({ value, shown, relayShown, userPart }) => {
     mServer.findUnique.mockResolvedValueOnce({ ...row(null), relayUrl: OLD });
     mServer.update.mockResolvedValue({ ...row(null), relayUrl: value });
