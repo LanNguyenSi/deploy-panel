@@ -477,6 +477,8 @@ describe("recoverBrokenDeploy: a healthy probe needs proof the target was reache
     ["a deploy commitAfter that is a number", "deploy", { commitAfter: 1234567 }, "records no target commit"],
     ["a rollback commitAfter that is an object", "rollback", { commitAfter: { sha: HEAD } }, "records no target commit"],
     ["a rollback commitBefore that is a number", "rollback", { commitBefore: 1234567 }, "records no commit before"],
+    ["a blank deploy commitAfter", "deploy", { commitAfter: "  " }, "records no target commit"],
+    ["a blank rollback commitBefore", "rollback", { commitBefore: "  " }, "records no commit before"],
   ])("%s in the relay history reads like a missing one", async (_label, kind, over, reason) => {
     const entry = (kind === "deploy" ? relayEntry : rollbackEntry)({ deployId: "d1", ...over });
     mockRelayWithHealth({ status: "ok", version: "0.6.0" }, { commit: HEAD, recentDeploys: [entry] });
