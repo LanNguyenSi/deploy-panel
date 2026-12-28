@@ -2613,3 +2613,23 @@ describe("provisionAndCheckAppSecrets — app scope of the decrypted read", () =
     expect(put?.body).toEqual({ entries: [{ key: "DB_PASSWORD", value: APP_SECRET }] });
   });
 });
+
+describe("v1 filters and ids with a NUL character", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it.each([
+    ["/deploys?app_id=a%00", 400, { error: "bad_request", message: "app_id must not contain a NUL character or an unpaired surrogate" }],
+    ["/deploys?status=a%00", 400, { error: "bad_request", message: "status must not contain a NUL character or an unpaired surrogate" }],
+    ["/deploy/a%00", 404, { error: "not_found", message: "Deploy not found" }],
+  ])("GET %s: %i without a lookup", async (path, status, body) => {
+    const res = await appFor({ userId: "user-a", isAdmin: false }).request(path);
+
+    expect(res.status).toBe(status);
+    expect(await res.json()).toEqual(body);
+    expect(mDeploy.findMany).not.toHaveBeenCalled();
+    expect(mDeploy.count).not.toHaveBeenCalled();
+    expect(mDeploy.findUnique).not.toHaveBeenCalled();
+  });
+});

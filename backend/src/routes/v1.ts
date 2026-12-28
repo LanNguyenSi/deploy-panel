@@ -6,7 +6,7 @@ import { recoverBrokenDeploy, registerActiveDeploy, releaseActiveDeploy } from "
 import { streamDeploy } from "../lib/stream-deploy.js";
 import { classifyDeployLogOutcome, normalizeDeployLog } from "../lib/deploy-log.js";
 import { keptHistoryWarning } from "../lib/history-warning.js";
-import { storableCommit } from "../lib/storable.js";
+import { isStorableText, storableCommit, unstorableMessage } from "../lib/storable.js";
 import { setAppStatusAfterRollback, setAppStatusAfterRollbackRejection } from "../lib/rollback-app-status.js";
 import { audit, getActorUserId } from "../lib/audit.js";
 import {
@@ -204,6 +204,7 @@ v1Router.post("/deploy", async (c) => {
 v1Router.get("/deploy/:id", async (c) => {
   const actor = getActorContext(c);
   const id = c.req.param("id");
+  if (!isStorableText(id)) return c.json({ error: "not_found", message: "Deploy not found" }, 404);
   const deploy = await prisma.deploy.findUnique({
     where: { id },
     include: {
@@ -279,6 +280,12 @@ v1Router.get("/deploys", async (c) => {
   }
   if (appName && !APP_NAME_PATTERN.test(appName)) {
     return c.json({ error: "bad_request", message: "Invalid app name: must be alphanumeric, dots, hyphens, or underscores" }, 400);
+  }
+
+  for (const [field, value] of Object.entries({ app_id: appId, status })) {
+    if (value !== undefined && !isStorableText(value)) {
+      return c.json({ error: "bad_request", message: unstorableMessage(field) }, 400);
+    }
   }
 
   // server_id accepts a name or an id, resolved through

@@ -5,6 +5,7 @@ import { audit, getActor, getActorUserId } from "../lib/audit.js";
 import { AMBIGUOUS_SERVER_BODY, findOwnedServerByIdOrName, getActorContext } from "../lib/ownership.js";
 import { badRequestBody, isJsonObject, scheduledBodySchema } from "../lib/deploy-request-schemas.js";
 import { isValidAppName } from "../lib/app-name.js";
+import { isStorableText, unstorableMessage } from "../lib/storable.js";
 
 export const scheduledRouter = new Hono();
 
@@ -12,6 +13,7 @@ export const scheduledRouter = new Hono();
 scheduledRouter.get("/", async (c) => {
   const actor = getActorContext(c);
   const status = c.req.query("status") ?? "pending";
+  if (!isStorableText(status)) return c.json({ error: "bad_request", message: unstorableMessage("status") }, 400);
   const where: Record<string, unknown> = status === "all" ? {} : { status };
   if (!actor.isAdmin) {
     where.server = { userId: actor.userId ?? "__no_access__" };
@@ -82,6 +84,9 @@ scheduledRouter.post("/", async (c) => {
 scheduledRouter.delete("/:id", async (c) => {
   const actor = getActorContext(c);
   const id = c.req.param("id");
+  if (!isStorableText(id)) {
+    return c.json({ error: "not_found", message: "Scheduled deploy not found or already triggered" }, 404);
+  }
   // Load with server to enforce ownership before mutating.
   const existing = await prisma.scheduledDeploy.findUnique({
     where: { id },

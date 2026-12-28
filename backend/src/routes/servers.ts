@@ -3,6 +3,7 @@ import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import { validatedJson } from "../lib/validator.js";
 import { urlV3 } from "../lib/zod-url.js";
+import { isStorableText, unstorableMessage } from "../lib/storable.js";
 import { prisma } from "../lib/prisma.js";
 import { audit, getActor, getActorUserId } from "../lib/audit.js";
 import {
@@ -148,11 +149,15 @@ function installerRelayUrlMessage(unparsable: boolean): string {
 
 export const serversRouter = new Hono();
 
+/** A request text that the database stores, so one it cannot store is refused. */
+const storable = <S extends z.ZodType<string>>(schema: S, field: string) =>
+  schema.refine(isStorableText, { error: unstorableMessage(field) });
+
 export const createServerSchema = z.object({
-  name: z.string().min(1).max(100),
-  host: z.string().min(1).max(255),
-  sshKeyPath: z.string().optional(),
-  relayUrl: urlV3().optional(),
+  name: storable(z.string().min(1).max(100), "name"),
+  host: storable(z.string().min(1).max(255), "host"),
+  sshKeyPath: storable(z.string(), "sshKeyPath").optional(),
+  relayUrl: storable(urlV3(), "relayUrl").optional(),
   relayToken: z.string().optional(),
 });
 
@@ -539,8 +544,8 @@ export const installRelaySchema = z
   .object({
     // Server identity the resulting DB row will carry. Validated the
     // same way the create-server form validates these.
-    name: z.string().min(1).max(100),
-    host: z.string().min(1).max(255),
+    name: storable(z.string().min(1).max(100), "name"),
+    host: storable(z.string().min(1).max(255), "host"),
     // Optional: base64 SHA-256 host-key fingerprint captured during
     // the pre-install probe. When present, ssh-executor pins it and
     // rejects with `host_key_rejected` on mismatch — closes the MITM
@@ -561,7 +566,7 @@ export const installRelaySchema = z
 
 export const probeVpsSchema = z
   .object({
-    host: z.string().min(1).max(255),
+    host: storable(z.string().min(1).max(255), "host"),
   })
   .and(sshAuthSchema);
 

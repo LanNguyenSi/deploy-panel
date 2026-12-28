@@ -20,9 +20,12 @@ vi.mock("../src/lib/prisma.js", () => ({
     app: {
       upsert: vi.fn(),
       update: vi.fn().mockResolvedValue({}),
+      findUnique: vi.fn(),
     },
     deploy: {
       create: vi.fn(),
+      findFirst: vi.fn(),
+      update: vi.fn().mockResolvedValue({}),
     },
     server: {
       findUnique: vi.fn(),
@@ -36,6 +39,12 @@ vi.mock("../src/lib/audit.js", () => ({
   getActorUserId: vi.fn(() => "user-a"),
 }));
 
+// No test here may reach a relay.
+vi.mock("../src/lib/relay.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/lib/relay.js")>();
+  return { ...actual, relayRequest: vi.fn().mockRejectedValue(new Error("no relay in this test")) };
+});
+
 vi.mock("../src/lib/stream-deploy.js", () => ({ streamDeploy: vi.fn() }));
 vi.mock("../src/lib/deploy-recovery.js", () => ({
   recoverBrokenDeploy: vi.fn().mockResolvedValue(undefined),
@@ -45,6 +54,7 @@ vi.mock("../src/lib/deploy-recovery.js", () => ({
 
 import { prisma } from "../src/lib/prisma.js";
 import { streamDeploy } from "../src/lib/stream-deploy.js";
+import { relayRequest } from "../src/lib/relay.js";
 import { appsRouter } from "../src/routes/apps.js";
 import { getActorContext } from "../src/lib/ownership.js";
 import { Hono } from "hono";
@@ -227,5 +237,115 @@ describe("apps POST /:name/deploy: refused app name answers 400 before any row",
     expect(mAppUpsert).not.toHaveBeenCalled();
     expect(mDeployCreate).not.toHaveBeenCalled();
     expect(mStreamDeploy).not.toHaveBeenCalled();
+  });
+});
+
+describe("apps router: request values that are refused before any lookup or write", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mAppUpsert.mockResolvedValue({ id: "app-a", name: "my-app" });
+    mAppUpdate.mockResolvedValue({ id: "app-a" });
+    mDeployCreate.mockResolvedValue({ id: "deploy-1", status: "running" });
+    mServerFindUnique.mockResolvedValue({ id: "srv-a", relayUrl: "http://relay.example", relayToken: "tok" });
+  });
+
+  const lookupsAndWrites = () => [
+    mAppUpsert,
+    mAppUpdate,
+    vi.mocked(prisma.app.findUnique),
+    mDeployCreate,
+    vi.mocked(prisma.deploy.findFirst),
+    mServerFindUnique,
+    mStreamDeploy,
+  ];
+
+  const send = (method: string, path: string, body?: string) =>
+    app().request(`/servers/srv-a/apps${path}`, { method, headers: { "Content-Type": "application/json" }, body });
+
+  const BODY_ROUTES = [
+    ["PATCH", "/my-app/tag"],
+    ["PATCH", "/my-app/live-url"],
+    ["POST", "/my-app/deploy"],
+    ["POST", "/my-app/rollback"],
+    ["POST", "/bulk-deploy"],
+  ] as const;
+  const NON_OBJECTS = ["null", '["my-app"]', "42", '"my-app"'];
+
+  it.each([
+    ...BODY_ROUTES.flatMap(([method, path]) => NON_OBJECTS.map((body) => [method, path, body] as const)),
+    ["PATCH", "/my-app/tag", "{not json"] as const,
+    ["PATCH", "/my-app/tag", ""] as const,
+  ])("%s %s with body %j: 400 bad_request, nothing read or written", async (method, path, body) => {
+    const res = await send(method, path, body);
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "bad_request", message: "Request body must be a JSON object" });
+    for (const call of lookupsAndWrites()) expect(call).not.toHaveBeenCalled();
+  });
+
+  it("PATCH /my-app/live-url with an empty body clears the URL", async () => {
+    const res = await send("PATCH", "/my-app/live-url");
+
+    expect(res.status).toBe(200);
+    expect(mAppUpdate).toHaveBeenCalledWith(expect.objectContaining({ data: { liveUrl: null } }));
+  });
+
+  it.each(["{not json", '{"liveUrl":"https://a.example"', " "])(
+    "PATCH /my-app/live-url with the unparsable body %j: 400, the stored URL stays",
+    async (body) => {
+      const res = await send("PATCH", "/my-app/live-url", body);
+
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: "bad_request", message: "Request body must be valid JSON" });
+      expect(mAppUpdate).not.toHaveBeenCalled();
+    },
+  );
+
+  it("POST /my-app/deploy with an empty body keeps its meaning", async () => {
+    const res = await send("POST", "/my-app/deploy");
+
+    expect(res.status).toBe(202);
+  });
+
+  it("POST /my-app/rollback with an empty body rolls back to the previous version", async () => {
+    vi.mocked(relayRequest).mockResolvedValueOnce({ success: false });
+
+    const res = await send("POST", "/my-app/rollback");
+
+    expect(res.status).toBe(200);
+    expect(relayRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ path: "/api/apps/my-app/rollback", body: { to_commit: undefined } }),
+    );
+  });
+
+  it("POST /bulk-deploy with an empty body asks for the apps array", async () => {
+    const res = await send("POST", "/bulk-deploy");
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "bad_request", message: "apps array is required" });
+  });
+
+  it.each(["A\u0000B", "A\ud800"])("PUT /my-app/env with the key %j: 400 before any write or relay call", async (key) => {
+    const res = await send("PUT", "/my-app/env", JSON.stringify({ entries: [{ key, value: "v" }] }));
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "key must not contain a NUL character or an unpaired surrogate" });
+    for (const call of [...lookupsAndWrites(), vi.mocked(relayRequest)]) expect(call).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["PATCH", "/bad%00name/tag"],
+    ["PATCH", "/bad%00name/live-url"],
+    ["DELETE", "/bad%00name"],
+    ["GET", "/bad%00name/env/history"],
+    ["GET", "/bad%00name/deploys/deploy-1"],
+    ["GET", "/my-app/deploys/bad%00id"],
+    ["DELETE", "/my-app/secrets/BAD%00KEY"],
+  ])("%s %s: 404 not_found without a lookup", async (method, path) => {
+    const res = await send(method, path, method === "PATCH" ? "{}" : undefined);
+
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: "not_found" });
+    for (const call of lookupsAndWrites()) expect(call).not.toHaveBeenCalled();
   });
 });

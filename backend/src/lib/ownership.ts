@@ -60,6 +60,8 @@ export function serverOwnershipWhere(
  * child resources (apps, deploys, env vars, schedules).
  */
 export async function findOwnedServer(actor: ActorContext, serverId: string) {
+  // No row can hold such an id, and the database cannot be asked for it.
+  if (!isStorableText(serverId)) return null;
   const server = await prisma.server.findUnique({ where: { id: serverId } });
   if (!server) return null;
   if (actor.isAdmin) return server;

@@ -2,7 +2,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 
 vi.mock("../src/lib/prisma.js", () => ({
   prisma: {
-    deploy: { findMany: vi.fn(), count: vi.fn() },
+    deploy: { findMany: vi.fn(), count: vi.fn(), findUnique: vi.fn() },
   },
 }));
 
@@ -110,5 +110,29 @@ describe("isPreflightBlockedDeployLog", () => {
     expect(isPreflightBlockedDeployLog(failedLog)).toBe(false);
     expect(isPreflightBlockedDeployLog(null)).toBe(false);
     expect(isPreflightBlockedDeployLog("{nope")).toBe(false);
+  });
+});
+
+describe("GET /api/deploys filters and ids with a NUL character", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const refused = (field: string) => ({
+    error: "bad_request",
+    message: `${field} must not contain a NUL character or an unpaired surrogate`,
+  });
+
+  it.each([
+    ["/deploys?serverId=a%00", 400, refused("serverId")],
+    ["/deploys?appId=a%00", 400, refused("appId")],
+    ["/deploys?status=a%00", 400, refused("status")],
+    ["/deploys/a%00", 404, { error: "not_found" }],
+  ])("GET %s: %i without a lookup", async (path, status, body) => {
+    const res = await app().request(path);
+
+    expect(res.status).toBe(status);
+    expect(await res.json()).toEqual(body);
+    for (const call of Object.values(prisma.deploy)) expect(call).not.toHaveBeenCalled();
   });
 });
