@@ -861,19 +861,7 @@ appsRouter.put("/:name/env", async (c) => {
     entries.push({ key, value });
   }
 
-  // Fetch current set for diff — relay is source of truth. If the app isn't
-  // registered in the panel yet, upsert it so audit rows have a home.
-  // (Backstop mapping: the APP_NAME_PATTERN check at the top of this route
-  // makes this throw unreachable today; it keeps a future divergence from
-  // turning the refusal into a 500.)
-  let app: Awaited<ReturnType<typeof findOrCreateApp>>;
-  try {
-    app = await findOrCreateApp(serverId, name);
-  } catch (err) {
-    if (err instanceof InvalidAppNameForWriteError) return c.json({ error: "invalid_app_name" }, 400);
-    throw err;
-  }
-
+  // Fetch current set for diff — relay is source of truth.
   let current: { key: string; value: string }[] = [];
   try {
     const prev = await relayRequest<{ entries: { key: string; value: string }[] }>({
@@ -891,7 +879,7 @@ appsRouter.put("/:name/env", async (c) => {
 
   // Resolve the set to write. The keys of the stored secrets are read after the
   // relay's set, so that a secret stored in between is hidden in the answer.
-  const managedKeys = await listAppSecretKeys(app.id);
+  const managedKeys = await managedEnvKeys(serverId, name);
   const prevMap = new Map(current.map((e) => [e.key, e.value]));
   const resolved: { key: string; value: string }[] = [];
   for (const { key, value } of entries) {
@@ -926,6 +914,19 @@ appsRouter.put("/:name/env", async (c) => {
     if (managedKeys.has(key) && !seen.has(key)) resolved.push({ key, value });
   }
 
+  // The write goes ahead: an app the panel has no row for gets one now, so that
+  // audit rows have a home. A refused request above leaves no row behind.
+  // (Backstop mapping: the APP_NAME_PATTERN check at the top of this route
+  // makes this throw unreachable today; it keeps a future divergence from
+  // turning the refusal into a 500.)
+  let app: Awaited<ReturnType<typeof findOrCreateApp>>;
+  try {
+    app = await findOrCreateApp(serverId, name);
+  } catch (err) {
+    if (err instanceof InvalidAppNameForWriteError) return c.json({ error: "invalid_app_name" }, 400);
+    throw err;
+  }
+
   // Write first; only record history if the write actually succeeded.
   try {
     await relayRequest({
@@ -942,8 +943,10 @@ appsRouter.put("/:name/env", async (c) => {
   }
 
   const nextMap = new Map(resolved.map((e) => [e.key, e.value]));
-  // For a caller the values are hidden from, a sent string counts as an update:
-  // the change list must not tell it whether it equals the stored value.
+  // For a caller the values are hidden from, a sent string counts as an update,
+  // so that `changes` and the history do not tell it whether the string equals
+  // the stored value. The relay's answer to the write is not covered
+  // (docs/configuration.md, "Env values").
   const authType: string | undefined = (c as any).get("authType");
   const sentValues = new Set(entries.filter((e) => e.value !== null).map((e) => e.key));
   const hideEquality = valuesHiddenFrom(authType);

@@ -320,7 +320,7 @@ CI runs `shellcheck` and the stub-`docker` tests of the backup, restore, restore
 What the env routes (`GET` and `PUT /api/servers/:serverId/apps/:name/env`) return of an app's `.env` follows one rule (`backend/src/lib/env-presentation.ts`):
 
 - The value of a managed key (the app has a stored secret of that name, see [App secrets](#app-secrets)) is never returned.
-- A caller with a `dp_` API key, admin keys included, gets no value at all: every entry is `value: null` and `masked: true`. Such a key may still write env values. On its writes, every string sent for an existing key is recorded and counted as an update, so neither the answer nor the env history says whether it equals the stored value.
+- A caller with a `dp_` API key, admin keys included, gets no value at all: every entry is `value: null` and `masked: true`. Such a key may still write env values. On its writes, every string sent for an existing key is recorded and counted as an update, so neither the change count (`changes`) nor the env history says whether it equals the stored value. Other signals can, see the limits below.
 - An admin session, a user session on its own servers and `PANEL_TOKEN` see the other values, and so does development without `PANEL_TOKEN`.
 
 Limits:
@@ -328,6 +328,9 @@ Limits:
 - Container logs (`GET .../logs`) and deploy output can contain values, API key callers of those routes included.
 - The rule goes by the key name: a value copied into another key is not masked for sessions.
 - After a secret is deleted, its line stays in the relay's `.env` until it is removed there (in the env editor, with a `PUT` that leaves the key out, or on the server), and until then it is an ordinary value.
+- The relay can refuse a write, and whether it does can depend on whether a value changed. The outcome of a `PUT` can therefore say something about a stored value.
+- The deploy's provisioning step says whether the stored secrets were already in the `.env` or had to be written.
+- Masking keeps values from being read through these routes. It does not contain a key that may write env values and deploy: such a key can make an app show its environment.
 
 ### Requests that change state
 

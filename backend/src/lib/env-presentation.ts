@@ -10,7 +10,9 @@
  *
  * Limits: the rule goes by the key name. A secret's value copied into another
  * key is an ordinary value there, and so is the line a deleted secret leaves in
- * the .env. Container logs and deploy output are not covered.
+ * the .env. Container logs and deploy output are not covered. The rule is about
+ * what these routes show; docs/configuration.md, "Env values", lists what it
+ * does not keep from a caller.
  */
 
 export interface PresentedEnvEntry {
@@ -24,8 +26,9 @@ export interface PresentedEnvEntry {
 const SENSITIVE_KEY_PATTERN = /(PASSWORD|PASSWD|PWD|SECRET|TOKEN|KEY|DSN|AUTH|CREDENTIAL|PRIVATE)/i;
 
 /**
- * True for a caller that may learn nothing about a stored value: neither the
- * value nor, on a write, whether the value it sent equals it.
+ * True for a caller that is shown no stored value, and whose sent strings count
+ * as updates without a comparison: `changes` and the env history do not tell it
+ * whether a string equals the stored value. Other signals can.
  */
 export function valuesHiddenFrom(authType: string | undefined): boolean {
   return authType === "api_key";
