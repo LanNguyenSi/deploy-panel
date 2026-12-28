@@ -172,6 +172,11 @@ function relayRestartReason(history: RelayDeployRecord[], startMs: number): stri
   return `the relay restarted while a deploy of this app was running and recorded it as interrupted at ${found.createdAt} (startup-reconcile), so the outcome of this deploy is unknown`;
 }
 
+/** A commit id of a relay history entry as text; a value that is not a string reads like a missing one. */
+function commitText(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
 /** A hexadecimal commit, abbreviated or full, from 7 characters on with no upper limit. */
 function isCommitSha(value: string): boolean {
   const x = value.trim();
@@ -430,7 +435,7 @@ export function assessRollbackReached(
 
   const outcome = assessEntryOutcome(entry, head);
   if (!outcome.reached) return outcome;
-  const target = entry.commitAfter?.trim() ?? "";
+  const target = commitText(entry.commitAfter);
   if (explicitCommit) {
     if (!commitsMatch(target, requested)) {
       return {
@@ -440,7 +445,7 @@ export function assessRollbackReached(
     }
     return { reached: true };
   }
-  const before = entry.commitBefore?.trim() ?? "";
+  const before = commitText(entry.commitBefore);
   if (!before) {
     return { reached: false, reason: "the relay rollback entry records no commit before, so it cannot be shown that the rollback moved the repo" };
   }
@@ -468,7 +473,7 @@ function assessEntryOutcome(entry: RelayDeployRecord, head: string): EntryVerdic
     };
   }
 
-  const target = entry.commitAfter?.trim() ?? "";
+  const target = commitText(entry.commitAfter);
   if (!target) return { reached: false, reason: "the relay entry records no target commit" };
   if (!isCommitSha(head)) {
     return {
