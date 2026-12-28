@@ -686,6 +686,13 @@ describe("POST /servers/:id/install-relay (re-install): exit code of the install
     }
   });
 
+  it("the audit target names a host with a user and password part by the host alone", async () => {
+    mServer.findUnique.mockResolvedValue({ ...ROW, host: "root:secret-pw@a.example" });
+    mockSshOk({ stdout: "", exitCode: 1 });
+    await run();
+    expect(vi.mocked(prisma.auditLog.create).mock.calls.map((c) => c[0].data.target)).toEqual(["a (a.example)"]);
+  });
+
   it("empty output + exit 97: installer_fetch_failed with curl's line, nothing stored", async () => {
     mockSshOk({ stdout: "", stderr: FETCH_LINE, exitCode: 97 });
     const events = await run({ rotateToken: true });

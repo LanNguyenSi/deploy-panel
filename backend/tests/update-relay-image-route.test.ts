@@ -280,6 +280,16 @@ describe("POST /servers/:id/update-relay-image", () => {
     expect(sshCall?.command).not.toMatch(/curl -sSL/);
   });
 
+  it("the audit target names a host with a user and password part by the host alone", async () => {
+    mServer.findUnique.mockResolvedValue(serverFixture({ host: "root:secret-pw@a.example" }));
+    const res = await appFor({ userId: null, isAdmin: true }).request(
+      "/servers/srv-a/update-relay-image",
+      asJson(validBody),
+    );
+    await readSse(res);
+    expect(vi.mocked(prisma.auditLog.create).mock.calls.map((c) => c[0].data.target)).toEqual(["a (a.example)"]);
+  });
+
   it("pins the stored host-key fingerprint against the SSH handshake", async () => {
     mServer.findUnique.mockResolvedValue(serverFixture({ hostKeySha256: "pinned-fp-val==".padEnd(44, "=") }));
     const res = await appFor({ userId: null, isAdmin: true }).request(

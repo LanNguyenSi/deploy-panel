@@ -99,6 +99,8 @@ Every deploy row stores a `kind` (`kind String @default("deploy")` in `backend/p
 |--------|---------------|--------------------------------------------------------------------|
 | GET    | `/api/audit`  | List audit log entries. Supports `action`, `limit` (default 100, max 500) and `offset`; response includes `total`. Non-admin callers see only their own entries. |
 
+An entry of a server route that takes its `target` from a host names the host without its user and password part (`user:password@`). Entries written by an earlier version keep the target they were stored with.
+
 ## Scheduled deploys
 
 | Method | Path                 | Description                        |
@@ -147,7 +149,7 @@ The response includes a deploy id you can poll via `GET /api/v1/deploy/:id` to w
 The backend also exposes endpoints that the panel UI itself uses. They are not part of the stable CI/CD (`/api/v1`) surface and may change:
 
 - `/api/auth/*`: admin token login and logout (`POST /login`, which answers 429 `rate_limited` with a `Retry-After` header after 10 failed attempts from one client within 15 minutes and sets a `panel_session` cookie (named `__Host-panel_session` in production, as `user_session` is `__Host-user_session` there; see [configuration.md#authentication](configuration.md#authentication)) holding a random admin session token, never the `PANEL_TOKEN`, and `POST /logout`, which revokes the presented `panel_session` admin session and also deletes the server-side session of the presented `user_session` cookie), GitHub OAuth (`/github/config`, `/github/start`, `/github/callback`), and `/api/auth/check` (which shares the login limit: failed presentations of the `PANEL_TOKEN` or of a `panel_session` cookie count, and a blocked client gets 429 `rate_limited`). Every other route behind the auth middleware shares that limit too. See [configuration.md#authentication](configuration.md#authentication).
-- `/api/api-keys`: create, list, and revoke `dp_` API keys (admin only: the `PANEL_TOKEN` Bearer or a live `panel_session` (in production `__Host-panel_session`) admin session; a `dp_` API key or a GitHub-login session gets 403 `forbidden`).
+- `/api/api-keys`: create, list, and revoke `dp_` API keys (admin only: the `PANEL_TOKEN` Bearer or a live `panel_session` (in production `__Host-panel_session`) admin session; a `dp_` API key or a GitHub-login session gets 403 `forbidden`). `GET /api/api-keys` answers `{ keys: [{ id, name, keyPrefix, lastUsedAt, createdAt, owner }] }`, where `owner` is the GitHub login of the key's user, or `null` for a key that belongs to no user.
 - `/api/servers/probe-vps` and `/api/servers/:id/update-relay-image`: VPS provisioning helpers used by the server-management UI. `update-relay-image` also streams progress as SSE, with the relay token hidden in `progress` lines as for `install-relay`. Each SSH call of `install-relay`, the per-id `install-relay` and `update-relay-image` is capped at 4 MiB of output (stdout and stderr together) and 20,000 output lines, and the one of `probe-vps` at 256 KiB and 2,000 lines; a call past either cap fails with kind `output_limit_exceeded` (the SSE `error` event, or `502` with `error: "output_limit_exceeded"` for `probe-vps`) and an install output that was cut is never parsed as a result.
 
 ### Deploy outcome

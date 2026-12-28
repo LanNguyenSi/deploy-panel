@@ -160,7 +160,14 @@ describe("api-keys GET / — list", () => {
     const res = await appFor().request("/");
     expect(res.status).toBe(200);
     const select = mApiKey.findMany.mock.calls[0][0].select;
-    expect(select).toEqual({ id: true, name: true, keyPrefix: true, lastUsedAt: true, createdAt: true });
+    expect(select).toEqual({
+      id: true,
+      name: true,
+      keyPrefix: true,
+      lastUsedAt: true,
+      createdAt: true,
+      user: { select: { githubLogin: true } },
+    });
   });
 });
 
@@ -285,22 +292,27 @@ describe("api-keys — residual edge coverage", () => {
     expect(mApiKey.create).not.toHaveBeenCalled();
   });
 
-  it("GET / passes the findMany rows through into the { keys } body", async () => {
-    const row = {
-      id: "key-1",
+  it("GET / answers each row with the owner's login, or null without a user", async () => {
+    const row = (id: string, user: { githubLogin: string } | null) => ({
+      id,
       name: "ci",
       keyPrefix: "dp_abcdefgh",
       lastUsedAt: null,
-      createdAt: new Date("2026-01-01T00:00:00Z"),
-    };
-    mApiKey.findMany.mockResolvedValue([row]);
+      createdAt: "2026-01-01T00:00:00.000Z",
+      user,
+    });
+    mApiKey.findMany.mockResolvedValue([row("key-1", { githubLogin: "octocat" }), row("key-2", null)]);
 
     const res = await appFor().request("/");
 
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { keys: Array<{ id: string; name: string; keyPrefix: string }> };
-    expect(body.keys).toHaveLength(1);
-    expect(body.keys[0]).toMatchObject({ id: "key-1", name: "ci", keyPrefix: "dp_abcdefgh" });
+    const { user: _user, ...shared } = row("key-1", null);
+    expect(await res.json()).toEqual({
+      keys: [
+        { ...shared, owner: "octocat" },
+        { ...shared, id: "key-2", owner: null },
+      ],
+    });
   });
 });
 

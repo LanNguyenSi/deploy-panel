@@ -272,6 +272,22 @@ describe("POST /servers/install-relay (stream): exit code of the install command
     });
   });
 
+  it.each([
+    { exitCode: 0, action: "server.install-relay.success", target: "vps-1 (1.2.3.4)" },
+    { exitCode: 1, action: "server.install-relay.failed", target: "1.2.3.4" },
+  ])("$action names a host with a user and password part by the host alone", async ({ exitCode, action, target }) => {
+    const host = "root:secret-pw@1.2.3.4";
+    mServer.create.mockResolvedValue({ id: "srv-new", name: "vps-1", host, relayUrl: "https://relay.example.com" });
+    mockSsh({ stdout: installOkOutput("tok"), exitCode });
+    const res = await appFor({ userId: null, isAdmin: true }).request(
+      "/servers/install-relay",
+      asJson({ ...validBody, host }),
+    );
+    await readSse(res);
+    const entries = vi.mocked(prisma.auditLog.create).mock.calls.map((c) => [c[0].data.action, c[0].data.target]);
+    expect(entries).toEqual([[action, target]]);
+  });
+
   it("sends the fetch-first command: download, then run the file as root, no pipe", async () => {
     mockSsh({ stdout: installOkOutput("tok") });
     await run();

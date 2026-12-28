@@ -438,6 +438,14 @@ describe("POST /servers/:id/relay-self-update", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("the audit target names a host with a user and password part by the host alone", async () => {
+    mServer.findUnique.mockResolvedValue({ ...OWNED_SERVER, host: "root:secret-pw@203.0.113.10" });
+    // Every relay call fails, so the route ends in one of its failure audits.
+    fetchMock.mockResolvedValue(jsonRes({}, 404));
+    await appFor({ userId: "user-a", isAdmin: false }).request("/servers/srv-1/relay-self-update", { method: "POST" });
+    expect(mAudit.create.mock.calls.map((c) => c[0].data.target)).toEqual(["prod-vps (203.0.113.10)"]);
+  });
+
   it("passes through 409 when the relay refuses self-update because a deploy or self-update is active", async () => {
     mServer.findUnique.mockResolvedValue(OWNED_SERVER);
     fetchMock.mockImplementation(async (input: string | URL, init?: RequestInit) => {

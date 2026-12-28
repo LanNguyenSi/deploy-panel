@@ -11,6 +11,7 @@ vi.mock("../src/lib/prisma.js", () => ({
       findUnique: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
+      delete: vi.fn(),
     },
     auditLog: {
       create: vi.fn().mockResolvedValue({}),
@@ -47,6 +48,7 @@ const mServer = prisma.server as unknown as {
   findUnique: ReturnType<typeof vi.fn>;
   create: ReturnType<typeof vi.fn>;
   update: ReturnType<typeof vi.fn>;
+  delete: ReturnType<typeof vi.fn>;
 };
 
 type ActorVars = { Variables: { userId?: string; isAdmin?: boolean; authType?: string } };
@@ -379,5 +381,23 @@ describe("GET /api/servers/:id/system", () => {
 describe("write-path guard", () => {
   it("sealRelayToken output is never equal to its input", () => {
     expect(sealRelayToken("x")).not.toBe("x");
+  });
+});
+
+describe("audit target of a host with a user and password part", () => {
+  const withUserinfo = { ...row(null), host: "root:secret-pw@a.example" };
+
+  it.each([
+    { action: "server.create", url: "/servers", init: asJson("POST", { name: "a", host: withUserinfo.host }) },
+    { action: "server.delete", url: "/servers/srv-a", init: { method: "DELETE" } },
+  ])("$action names the host alone", async ({ action, url, init }) => {
+    // The create route looks the host up (no row), the delete route the row.
+    mServer.findUnique.mockResolvedValue(action === "server.create" ? null : withUserinfo);
+    mServer.create.mockResolvedValue(withUserinfo);
+    mServer.delete.mockResolvedValue(withUserinfo);
+    const res = await appFor().request(url, init);
+    expect(res.ok).toBe(true);
+    const entries = vi.mocked(prisma.auditLog.create).mock.calls.map((c) => [c[0].data.action, c[0].data.target]);
+    expect(entries).toEqual([[action, "a (a.example)"]]);
   });
 });

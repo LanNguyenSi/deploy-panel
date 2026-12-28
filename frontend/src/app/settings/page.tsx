@@ -157,14 +157,15 @@ export default function SettingsPage() {
           <div style={{ display: "grid", gap: "var(--space-2)" }}>
             {keys.map((k) => (
               <div key={k.id} style={{
-                display: "flex", justifyContent: "space-between", alignItems: "center",
+                display: "flex", justifyContent: "space-between", alignItems: "center", gap: "var(--space-3)",
                 padding: "var(--space-3) var(--space-4)",
                 background: "var(--bg-subtle)", borderRadius: "var(--radius)",
               }}>
-                <div>
+                <div style={{ minWidth: 0, overflowWrap: "anywhere" }}>
                   <div style={{ fontWeight: 500, fontSize: "var(--text-sm)" }}>{k.name}</div>
-                  <div style={{ fontSize: "var(--text-xs)", color: "var(--muted)", display: "flex", gap: "var(--space-3)", marginTop: 2 }}>
+                  <div style={{ fontSize: "var(--text-xs)", color: "var(--muted)", display: "flex", flexWrap: "wrap", columnGap: "var(--space-3)", marginTop: 2 }}>
                     <code>{k.keyPrefix}...</code>
+                    <span>{k.owner ? `Owner: ${k.owner}` : "No user"}</span>
                     <span>Created {timeAgo(k.createdAt)}</span>
                     {k.lastUsedAt && <span>Last used {timeAgo(k.lastUsedAt)}</span>}
                   </div>

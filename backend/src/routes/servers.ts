@@ -90,6 +90,12 @@ function splitUserinfo(value: string): { userinfo: string; shown: string } {
   return { userinfo: value.slice(0, at), shown: value.slice(at + 1) };
 }
 
+/** The audit target of a server: its host without userinfo, after the name when it has a row. */
+function auditTarget(host: string, name?: string): string {
+  const { shown } = splitUserinfo(host);
+  return name === undefined ? shown : `${name} (${shown})`;
+}
+
 /**
  * Whether storing `next` ("" stores none) changes the relay token. Compared in
  * plaintext; a stored value that does not open counts as different.
@@ -222,7 +228,7 @@ serversRouter.post("/", validatedJson(createServerSchema), async (c) => {
       userId: ownerUserId,
     },
   });
-  audit("server.create", `${server.name} (${server.host})`, undefined, getActor(c), getActorUserId(c));
+  audit("server.create", auditTarget(server.host, server.name), undefined, getActor(c), getActorUserId(c));
   return c.json({ server: sanitizeServer(server) }, 201);
 });
 
@@ -288,7 +294,7 @@ serversRouter.patch("/:id", validatedJson(updateServerSchema), async (c) => {
     if (changes) {
       await audit(
         "server.update",
-        `${server.name} (${splitUserinfo(server.host).shown})`,
+        auditTarget(server.host, server.name),
         changes,
         getActor(c),
         getActorUserId(c),
@@ -309,7 +315,7 @@ serversRouter.delete("/:id", async (c) => {
 
   try {
     const server = await prisma.server.delete({ where: { id } });
-    audit("server.delete", `${server.name} (${server.host})`, undefined, getActor(c), getActorUserId(c));
+    audit("server.delete", auditTarget(server.host, server.name), undefined, getActor(c), getActorUserId(c));
     return c.json({ deleted: true });
   } catch {
     return c.json({ error: "not_found" }, 404);
@@ -626,6 +632,7 @@ serversRouter.post("/probe-vps", async (c) => {
     }
   }
 
+  const target = auditTarget(input.host);
   try {
     const outcome = await probeVps({
       guardTarget: connectGuardRequiredForActor(actor),
@@ -643,7 +650,7 @@ serversRouter.post("/probe-vps", async (c) => {
     });
     await audit(
       "server.probe-vps.success",
-      input.host,
+      target,
       `mode=${outcome.probe.suggestedMode} port80=${outcome.probe.port80.kind}`,
       getActor(c),
       getActorUserId(c),
@@ -666,7 +673,7 @@ serversRouter.post("/probe-vps", async (c) => {
     }
     await audit(
       "server.probe-vps.failed",
-      input.host,
+      target,
       kind,
       getActor(c),
       getActorUserId(c),
@@ -774,6 +781,7 @@ serversRouter.post("/install-relay", async (c) => {
   activeInstalls.add(actorKey);
 
   const startTime = Date.now();
+  const hostTarget = auditTarget(input.host);
   return streamSSE(c, async (stream) => {
     const outputRelay = createProgressRelay(stream);
     // Collect the full stdout so we can parse URL + Token from it
@@ -844,7 +852,7 @@ serversRouter.post("/install-relay", async (c) => {
       if (exitError) {
         await audit(
           "server.install-relay.failed",
-          input.host,
+          hostTarget,
           exitError.kind,
           getActor(c),
           getActorUserId(c),
@@ -860,7 +868,7 @@ serversRouter.post("/install-relay", async (c) => {
       if (!parsedOutput.ok) {
         await audit(
           "server.install-relay.failed",
-          input.host,
+          hostTarget,
           parsedOutput.error.kind,
           getActor(c),
           getActorUserId(c),
@@ -885,7 +893,7 @@ serversRouter.post("/install-relay", async (c) => {
       if (!relayCheck.ok) {
         const unusable = relayCheck.reason === "unparsable";
         const kind = unusable ? "relay_url_invalid" : "private_host";
-        await audit("server.install-relay.failed", input.host, kind, getActor(c), getActorUserId(c));
+        await audit("server.install-relay.failed", hostTarget, kind, getActor(c), getActorUserId(c));
         await outputRelay.writeFinal({
           event: "error",
           data: JSON.stringify({ kind, message: installerRelayUrlMessage(unusable) }),
@@ -919,7 +927,7 @@ serversRouter.post("/install-relay", async (c) => {
       });
       await audit(
         "server.install-relay.success",
-        `${server.name} (${server.host})`,
+        auditTarget(server.host, server.name),
         `took ${Math.round((Date.now() - startTime) / 1000)}s`,
         getActor(c),
         getActorUserId(c),
@@ -952,7 +960,7 @@ serversRouter.post("/install-relay", async (c) => {
       }
       await audit(
         "server.install-relay.failed",
-        input.host,
+        hostTarget,
         kind,
         getActor(c),
         getActorUserId(c),
@@ -1053,6 +1061,7 @@ serversRouter.post("/:id/install-relay", async (c) => {
   activeInstalls.add(actorKey);
 
   const startTime = Date.now();
+  const targetLabel = auditTarget(server.host, server.name);
   return streamSSE(c, async (stream) => {
     const outputRelay = createProgressRelay(stream);
     let stdoutBuffer = "";
@@ -1225,7 +1234,7 @@ serversRouter.post("/:id/install-relay", async (c) => {
         if (exitError.kind !== "installer_fetch_failed") await keepRotatedTokenAfterFailure();
         await audit(
           "server.reinstall-relay.failed",
-          `${server.name} (${server.host})`,
+          targetLabel,
           exitError.kind,
           getActor(c),
           getActorUserId(c),
@@ -1242,7 +1251,7 @@ serversRouter.post("/:id/install-relay", async (c) => {
         await keepRotatedTokenAfterFailure();
         await audit(
           "server.reinstall-relay.failed",
-          `${server.name} (${server.host})`,
+          targetLabel,
           parsedOutput.error.kind,
           getActor(c),
           getActorUserId(c),
@@ -1313,7 +1322,7 @@ serversRouter.post("/:id/install-relay", async (c) => {
         const kind = unusable ? "relay_url_invalid" : "private_host";
         await audit(
           "server.reinstall-relay.failed",
-          `${server.name} (${server.host})`,
+          targetLabel,
           kind,
           getActor(c),
           getActorUserId(c),
@@ -1388,7 +1397,7 @@ serversRouter.post("/:id/install-relay", async (c) => {
         .join(" ");
       await audit(
         "server.reinstall-relay.success",
-        `${server.name} (${server.host})`,
+        targetLabel,
         auditDetail,
         getActor(c),
         getActorUserId(c),
@@ -1423,7 +1432,7 @@ serversRouter.post("/:id/install-relay", async (c) => {
       }
       await audit(
         "server.reinstall-relay.failed",
-        `${server.name} (${server.host})`,
+        targetLabel,
         kind,
         getActor(c),
         getActorUserId(c),
@@ -1573,6 +1582,7 @@ serversRouter.post("/:id/update-relay-image", async (c) => {
   activeInstalls.add(actorKey);
 
   const startTime = Date.now();
+  const targetLabel = auditTarget(server.host, server.name);
   return streamSSE(c, async (stream) => {
     const outputRelay = createProgressRelay(stream);
     let stdoutBuffer = "";
@@ -1676,7 +1686,7 @@ serversRouter.post("/:id/update-relay-image", async (c) => {
           "(b) use `Re-install Relay` to regenerate the compose from install.sh's template.";
         await audit(
           "server.update-relay-image.failed",
-          `${server.name} (${server.host})`,
+          targetLabel,
           kind,
           getActor(c),
           getActorUserId(c),
@@ -1737,7 +1747,7 @@ serversRouter.post("/:id/update-relay-image", async (c) => {
           "docker compose pull/up failed — see stderr above. If /opt/agent-relay is missing, the relay was never installed or was wiped; run 'Re-install Relay' to bootstrap it.";
         await audit(
           "server.update-relay-image.failed",
-          `${server.name} (${server.host})`,
+          targetLabel,
           `exit=${result.exitCode}`,
           getActor(c),
           getActorUserId(c),
@@ -1813,7 +1823,7 @@ serversRouter.post("/:id/update-relay-image", async (c) => {
         .join(" ");
       await audit(
         "server.update-relay-image.success",
-        `${server.name} (${server.host})`,
+        targetLabel,
         auditDetail,
         getActor(c),
         getActorUserId(c),
@@ -1841,7 +1851,7 @@ serversRouter.post("/:id/update-relay-image", async (c) => {
       }
       await audit(
         "server.update-relay-image.failed",
-        `${server.name} (${server.host})`,
+        targetLabel,
         kind,
         getActor(c),
         getActorUserId(c),
@@ -1928,7 +1938,7 @@ serversRouter.post("/:id/relay-self-update", async (c) => {
   activeInstalls.add(selfUpdateKey);
 
   const startTime = Date.now();
-  const targetLabel = `${server.name} (${server.host})`;
+  const targetLabel = auditTarget(server.host, server.name);
   const actorName = getActor(c);
   const actorUserId = getActorUserId(c);
 
