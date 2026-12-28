@@ -16,6 +16,10 @@ import { decryptSecretValue, encryptSecretValue } from "./secret-crypto.js";
  * plaintext is dropped inside this module and only key names leave it. Every
  * other read here (masked listing, key-presence checks) deliberately avoids
  * touching the plaintext at all.
+ *
+ * A provisioned secret also sits in the app's .env, which the env routes read
+ * through the relay: they never return the value of a key stored here
+ * (lib/env-presentation.ts).
  */
 
 export interface MaskedAppSecret {
@@ -34,7 +38,7 @@ export async function listMaskedAppSecrets(appId: string): Promise<MaskedAppSecr
   return rows.map((r) => ({ key: r.key, set: true as const, updatedAt: r.updatedAt }));
 }
 
-/** Cheap presence check (no decryption) — used by the read-only preflight gate. */
+/** Cheap presence check (no decryption) — used by the read-only preflight gate and the env routes. */
 export async function listAppSecretKeys(appId: string): Promise<Set<string>> {
   const rows = await prisma.appSecret.findMany({ where: { appId }, select: { key: true } });
   return new Set(rows.map((r) => r.key));

@@ -12,7 +12,8 @@ import { findOwnedServer, getActorContext } from "../lib/ownership.js";
 import { denyPrivateServerTargets } from "../lib/target-guard.js";
 import { connectGuardRequired } from "../lib/connect-guard.js";
 import { isPrivateOrLoopbackHost } from "../services/probe-guard.js";
-import { listMaskedAppSecrets, setAppSecret, deleteAppSecret } from "../lib/app-secrets.js";
+import { listMaskedAppSecrets, listAppSecretKeys, setAppSecret, deleteAppSecret } from "../lib/app-secrets.js";
+import { presentEnvEntries, valuesHiddenFrom } from "../lib/env-presentation.js";
 import { evaluateRequiredEnv } from "../lib/required-env-gate.js";
 import { classifyDeployLogOutcome } from "../lib/deploy-log.js";
 import { keptHistoryWarning } from "../lib/history-warning.js";
@@ -730,12 +731,12 @@ appsRouter.post("/bulk-deploy", async (c) => {
 // only tracks *which keys changed when and by whom* in `env_var_changes` so
 // the UI can show a "who touched this" history.
 //
-// Sensitivity is computed here via a keyword heuristic; the UI uses it to
-// decide whether to mask the value by default. Actual secrecy is still
-// enforced only by access control — anyone who can GET this endpoint sees
-// the raw value, just as anyone who can SSH into the box can cat the file.
-
-const SENSITIVE_KEY_PATTERN = /(PASSWORD|PASSWD|PWD|SECRET|TOKEN|KEY|DSN|AUTH|CREDENTIAL|PRIVATE)/i;
+// What an answer shows is decided in lib/env-presentation.ts: the value of a
+// key the app has a stored secret for is never returned, and a caller with an
+// API key gets no value at all (it may still write values). PUT therefore takes
+// `value: null` as "keep the value the relay has now". The `sensitive` flag is a
+// keyword heuristic on the key name; the UI uses it to decide whether to hide a
+// value it did get by default.
 
 // Mirror the relay's caps locally so a malicious client can't waste a
 // round-trip / bloat the proxy's memory before the relay rejects.
@@ -752,12 +753,10 @@ const ENV_ENTRY_JSON_OVERHEAD = 64;
 export const ENV_REPLACE_MAX_BODY_BYTES =
   ENV_MAX_ENTRIES * (ENV_MAX_KEY + ENV_MAX_VALUE + ENV_ENTRY_JSON_OVERHEAD) + 4096;
 
-function classifySensitivity(entries: { key: string; value: string }[]) {
-  return entries.map((e) => ({
-    key: e.key,
-    value: e.value,
-    sensitive: SENSITIVE_KEY_PATTERN.test(e.key),
-  }));
+// The keys of the app's stored secrets; an app the panel has no row for has none.
+async function managedEnvKeys(serverId: string, name: string): Promise<ReadonlySet<string>> {
+  const app = await prisma.app.findUnique({ where: { serverId_name: { serverId, name } } });
+  return app ? listAppSecretKeys(app.id) : new Set<string>();
 }
 
 // GET /api/servers/:serverId/apps/:name/env
@@ -774,7 +773,9 @@ appsRouter.get("/:name/env", async (c) => {
       method: "GET",
       maxResponseBytes: RELAY_ENV_MAX_BYTES,
     });
-    return c.json({ entries: classifySensitivity(result.entries ?? []) });
+    // Read after the relay's set, so that a secret stored in between is hidden too.
+    const managedKeys = await managedEnvKeys(serverId, name);
+    return c.json({ entries: presentEnvEntries(result.entries ?? [], (c as any).get("authType"), managedKeys) });
   } catch (err) {
     if (err instanceof InvalidAppNameError) return c.json({ error: "invalid_app_name" }, 400);
     if (err instanceof RelayError) return c.json({ error: err.message }, err.status as 400 | 404 | 500);
@@ -784,9 +785,12 @@ appsRouter.get("/:name/env", async (c) => {
 
 // PUT /api/servers/:serverId/apps/:name/env
 //
-// Body: { entries: [{ key, value }] } — the complete desired set. The route
-// diffs against the current state, writes the new set via the relay, and
-// records one audit row per changed key (create/update/delete).
+// Body: { entries: [{ key, value }] } — the complete desired set, with two
+// exceptions for what an answer does not show: `value: null` keeps the value the
+// relay has now, and a managed key left out keeps its line. A string for a
+// managed key is refused. The route resolves the set, writes it via the relay,
+// diffs it against the state before, and records one audit row per changed key
+// (create/update/delete).
 //
 // Own bodyLimit (the global 1 MiB cap in app.ts skips this path): the entry
 // caps allow ~16 MiB of JSON, so the cap here is ENV_REPLACE_MAX_BODY_BYTES.
@@ -835,21 +839,21 @@ appsRouter.put("/:name/env", async (c) => {
     return c.json({ error: `Too many entries (max ${ENV_MAX_ENTRIES})` }, 400);
   }
   const seen = new Set<string>();
-  const entries: { key: string; value: string }[] = [];
+  const entries: { key: string; value: string | null }[] = [];
   for (const row of rawEntries) {
     if (!row || typeof row !== "object") {
       return c.json({ error: "Each entry must be { key, value }" }, 400);
     }
     const { key, value } = row as { key?: unknown; value?: unknown };
-    if (typeof key !== "string" || typeof value !== "string") {
-      return c.json({ error: "key and value must be strings" }, 400);
+    if (typeof key !== "string" || (typeof value !== "string" && value !== null)) {
+      return c.json({ error: "key must be a string and value a string or null" }, 400);
     }
     if (key.length === 0 || key.length > ENV_MAX_KEY) {
       return c.json({ error: `Key length must be 1..${ENV_MAX_KEY}` }, 400);
     }
     // The change history stores the key (never the value), and is written only after the relay.
     if (!isStorableText(key)) return c.json({ error: unstorableMessage("key") }, 400);
-    if (value.length > ENV_MAX_VALUE) {
+    if (value !== null && value.length > ENV_MAX_VALUE) {
       return c.json({ error: `Value for ${key} exceeds ${ENV_MAX_VALUE} chars` }, 400);
     }
     if (seen.has(key)) return c.json({ error: `Duplicate key: ${key}` }, 400);
@@ -885,6 +889,43 @@ appsRouter.put("/:name/env", async (c) => {
     throw err;
   }
 
+  // Resolve the set to write. The keys of the stored secrets are read after the
+  // relay's set, so that a secret stored in between is hidden in the answer.
+  const managedKeys = await listAppSecretKeys(app.id);
+  const prevMap = new Map(current.map((e) => [e.key, e.value]));
+  const resolved: { key: string; value: string }[] = [];
+  for (const { key, value } of entries) {
+    if (value === null) {
+      const kept = prevMap.get(key);
+      if (kept === undefined) {
+        return c.json(
+          {
+            error: "bad_request",
+            message: `${key}: null keeps the value the relay has now, and it has none for this key`,
+          },
+          400,
+        );
+      }
+      resolved.push({ key, value: kept });
+      continue;
+    }
+    // Refused without a look at the stored value: an answer that depended on it
+    // would tell the caller whether it guessed the secret.
+    if (managedKeys.has(key)) {
+      return c.json(
+        {
+          error: "bad_request",
+          message: `${key} is managed by an app secret: change it in the app secrets, and send null here to keep its line`,
+        },
+        400,
+      );
+    }
+    resolved.push({ key, value });
+  }
+  for (const [key, value] of prevMap) {
+    if (managedKeys.has(key) && !seen.has(key)) resolved.push({ key, value });
+  }
+
   // Write first; only record history if the write actually succeeded.
   try {
     await relayRequest({
@@ -892,7 +933,7 @@ appsRouter.put("/:name/env", async (c) => {
       actor: getActorContext(c),
       path: envPath,
       method: "PUT",
-      body: { entries },
+      body: { entries: resolved },
       maxResponseBytes: RELAY_ENV_MAX_BYTES,
     });
   } catch (err) {
@@ -900,14 +941,18 @@ appsRouter.put("/:name/env", async (c) => {
     throw err;
   }
 
-  const prevMap = new Map(current.map((e) => [e.key, e.value]));
-  const nextMap = new Map(entries.map((e) => [e.key, e.value]));
+  const nextMap = new Map(resolved.map((e) => [e.key, e.value]));
+  // For a caller the values are hidden from, a sent string counts as an update:
+  // the change list must not tell it whether it equals the stored value.
+  const authType: string | undefined = (c as any).get("authType");
+  const sentValues = new Set(entries.filter((e) => e.value !== null).map((e) => e.key));
+  const hideEquality = valuesHiddenFrom(authType);
   const actor = getActor(c);
   const changes: { key: string; changeType: "create" | "update" | "delete" }[] = [];
   for (const [key, value] of nextMap) {
     const was = prevMap.get(key);
     if (was === undefined) changes.push({ key, changeType: "create" });
-    else if (was !== value) changes.push({ key, changeType: "update" });
+    else if (hideEquality ? sentValues.has(key) : was !== value) changes.push({ key, changeType: "update" });
   }
   for (const key of prevMap.keys()) {
     if (!nextMap.has(key)) changes.push({ key, changeType: "delete" });
@@ -930,7 +975,7 @@ appsRouter.put("/:name/env", async (c) => {
   }
 
   return c.json({
-    entries: classifySensitivity(entries),
+    entries: presentEnvEntries(resolved, authType, managedKeys),
     changes: changes.length,
     needsRedeploy: changes.length > 0,
   });
