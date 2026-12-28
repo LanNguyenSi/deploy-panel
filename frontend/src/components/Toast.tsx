@@ -40,6 +40,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         position: "fixed",
         bottom: "var(--space-6)",
         right: "var(--space-6)",
+        // The same margin on the left as on the right, whatever the text.
+        maxWidth: "calc(100% - 2 * var(--space-6))",
         display: "flex",
         flexDirection: "column",
         gap: "var(--space-2)",
@@ -63,6 +65,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                 borderRadius: "var(--radius-lg)",
                 fontSize: "var(--text-sm)",
                 fontWeight: 500,
+                // A long unbroken text (a token, a path) breaks inside the
+                // toast instead of widening it past the screen.
+                overflowWrap: "anywhere",
                 pointerEvents: "auto",
                 animation: "toast-in 0.2s ease-out",
                 boxShadow: "var(--shadow-lg)",
