@@ -722,6 +722,8 @@ describe("installer-reported relay URL is checked before it is stored", () => {
     expect(events.find((e) => e.event === "error")?.data.kind).toBe("private_host");
     expect(events.find((e) => e.event === "done")).toBeUndefined();
     expect(mServer.create).not.toHaveBeenCalled();
+    const entries = vi.mocked(prisma.auditLog.create).mock.calls.map((c) => [c[0].data.action, c[0].data.target]);
+    expect(entries).toEqual([["server.install-relay.failed", "203.0.113.50"]]);
   });
 
   it("first install: a placeholder relay URL is reported as relay_url_invalid, not private_host", async () => {

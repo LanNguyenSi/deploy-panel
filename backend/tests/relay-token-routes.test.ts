@@ -11,6 +11,7 @@ vi.mock("../src/lib/prisma.js", () => ({
       findUnique: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
+      delete: vi.fn(),
     },
     auditLog: {
       create: vi.fn().mockResolvedValue({}),
@@ -47,6 +48,7 @@ const mServer = prisma.server as unknown as {
   findUnique: ReturnType<typeof vi.fn>;
   create: ReturnType<typeof vi.fn>;
   update: ReturnType<typeof vi.fn>;
+  delete: ReturnType<typeof vi.fn>;
 };
 
 type ActorVars = { Variables: { userId?: string; isAdmin?: boolean; authType?: string } };
@@ -268,15 +270,23 @@ describe("PATCH /api/servers/:id audit entry", () => {
       before: () => ({ ...row(null), relayUrl: "http://new.example.com" }),
     },
     {
-      name: "relay URL without a host part, userinfo still removed",
+      name: "relay URL without a host part is hidden",
       body: { relayUrl: "user:secret-pw@new.example.com:3001" },
-      detail: "relayUrl: https://relay.example.com/base -> new.example.com:3001 (userinfo changed)",
+      detail: "relayUrl: https://relay.example.com/base -> address hidden: host unclear as written",
     },
     {
-      name: "an @ in the path is no userinfo",
-      body: { relayUrl: "https://new.example.com/a@b" },
-      detail: "relayUrl: https://new.example.com/old -> https://new.example.com/a@b",
-      before: () => ({ ...row(null), relayUrl: "https://new.example.com/old" }),
+      // A stored hidden value: the change is named, the userinfo is not judged.
+      name: "from one hidden relay URL to another",
+      body: { relayUrl: "https://new.example.com/c@d" },
+      detail:
+        "relayUrl: address hidden: host unclear as written -> address hidden: host unclear as written",
+      before: () => ({ ...row(null), relayUrl: "https://new.example.com/a@b" }),
+    },
+    {
+      name: "from a hidden relay URL to one with userinfo",
+      body: { relayUrl: "https://user:secret-pw@new.example.com" },
+      detail: "relayUrl: address hidden: host unclear as written -> https://new.example.com/",
+      before: () => ({ ...row(null), relayUrl: "https://new.example.com/a@b" }),
     },
     {
       name: "first relay URL",
@@ -379,5 +389,63 @@ describe("GET /api/servers/:id/system", () => {
 describe("write-path guard", () => {
   it("sealRelayToken output is never equal to its input", () => {
     expect(sealRelayToken("x")).not.toBe("x");
+  });
+});
+
+describe("audit target of a host with a user and password part", () => {
+  const withUserinfo = { ...row(null), host: "root:secret-pw@a.example" };
+
+  it.each([
+    { action: "server.create", url: "/servers", init: asJson("POST", { name: "a", host: withUserinfo.host }) },
+    { action: "server.delete", url: "/servers/srv-a", init: { method: "DELETE" } },
+  ])("$action names the host alone", async ({ action, url, init }) => {
+    // The create route looks the host up (no row), the delete route the row.
+    mServer.findUnique.mockResolvedValue(action === "server.create" ? null : withUserinfo);
+    mServer.create.mockResolvedValue(withUserinfo);
+    mServer.delete.mockResolvedValue(withUserinfo);
+    const res = await appFor().request(url, init);
+    expect(res.ok).toBe(true);
+    const entries = vi.mocked(prisma.auditLog.create).mock.calls.map((c) => [c[0].data.action, c[0].data.target]);
+    expect(entries).toEqual([[action, "a (a.example)"]]);
+  });
+});
+
+describe("audit: what is shown of a host or relay URL", () => {
+  const HIDDEN = "address hidden: host unclear as written";
+  const OLD = "https://relay.example.com/base";
+
+  it.each<{ value: string; shown: string; relayShown?: string; userPart: boolean }>([
+    { value: "https://other.example.com/base", shown: "https://other.example.com/base", userPart: false },
+    { value: "https://u:secret-pw@h.example/base", shown: "https://h.example/base", userPart: true },
+    { value: "https://u:secret-pw@h.example\\base", shown: "https://h.example/base", userPart: true },
+    // An SSH host; a relay URL of that form names no host.
+    { value: "user:secret-pw@h.example", shown: "h.example", relayShown: HIDDEN, userPart: false },
+    { value: "evil.example.org:443/x@relay.example.com", shown: "relay.example.com", relayShown: HIDDEN, userPart: false },
+    // The host of these is evil.example.org, not what follows the "@".
+    { value: "https://evil.example.org/x@relay.example.com/base", shown: HIDDEN, userPart: false },
+    { value: "https://evil.example.org\\x@relay.example.com/base", shown: HIDDEN, userPart: false },
+    { value: "https://evil.example.org?x@relay.example.com/base", shown: HIDDEN, userPart: false },
+    { value: "https://evil.example.org#x@relay.example.com/base", shown: HIDDEN, userPart: false },
+    { value: "http:evil/x@relay.example.com", shown: HIDDEN, userPart: false },
+    // Parsed as a URL, these leave part of the password as host or path.
+    { value: "http:se/kret@h.example", shown: HIDDEN, userPart: false },
+    { value: "http://u:12/ss@h.example", shown: HIDDEN, userPart: false },
+    { value: "http:se/x@h.example/..", shown: HIDDEN, userPart: false },
+    { value: "http:sekret@h.example", shown: HIDDEN, userPart: false },
+    { value: "http:se/a://kret@h.example", shown: HIDDEN, userPart: false },
+  ])("$value is shown as $shown", async ({ value, shown, relayShown, userPart }) => {
+    mServer.findUnique.mockResolvedValueOnce({ ...row(null), relayUrl: OLD });
+    mServer.update.mockResolvedValue({ ...row(null), relayUrl: value });
+    const patched = await appFor().request("/servers/srv-a", asJson("PATCH", { relayUrl: value }));
+    expect(patched.status).toBe(200);
+    mServer.findUnique.mockResolvedValueOnce(null);
+    mServer.create.mockResolvedValue({ ...row(null), host: value });
+    const created = await appFor().request("/servers", asJson("POST", { name: "a", host: value }));
+    expect(created.status).toBe(201);
+
+    const [change, creation] = vi.mocked(prisma.auditLog.create).mock.calls.map((c) => c[0].data);
+    const note = userPart ? " (userinfo changed)" : "";
+    expect(change?.detail).toBe(`relayUrl: ${OLD} -> ${relayShown ?? shown}${note}`);
+    expect(creation?.target).toBe(`a (${shown})`);
   });
 });

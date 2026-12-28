@@ -9,13 +9,21 @@ import { isJsonObject, NOT_AN_OBJECT_BODY } from "../lib/deploy-request-schemas.
 
 export const apiKeysRouter = new Hono();
 
-// GET /api/api-keys — list all keys (no secret shown)
+// GET /api/api-keys — list all keys (no secret shown), each with the GitHub
+// login of its user (`owner`, null for a key that belongs to no user).
 apiKeysRouter.get("/", async (c) => {
   const keys = await prisma.apiKey.findMany({
     orderBy: { createdAt: "desc" },
-    select: { id: true, name: true, keyPrefix: true, lastUsedAt: true, createdAt: true },
+    select: {
+      id: true,
+      name: true,
+      keyPrefix: true,
+      lastUsedAt: true,
+      createdAt: true,
+      user: { select: { githubLogin: true } },
+    },
   });
-  return c.json({ keys });
+  return c.json({ keys: keys.map(({ user, ...key }) => ({ ...key, owner: user?.githubLogin ?? null })) });
 });
 
 // POST /api/api-keys — create a new key

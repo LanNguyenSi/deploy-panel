@@ -27,6 +27,25 @@ describe("SettingsPage", () => {
     expect(screen.getByText("Key name").tagName).toBe("LABEL");
   });
 
+  it("each key names its owner, or says that it belongs to no user", async () => {
+    const key = { keyPrefix: "dp_abcdefgh", lastUsedAt: null, createdAt: "2026-01-01T00:00:00Z" };
+    getApiKeys.mockResolvedValue({
+      keys: [
+        { ...key, id: "1", name: "owned", owner: "octocat" },
+        { ...key, id: "2", name: "shared", owner: null },
+      ],
+    });
+    render(
+      <Providers>
+        <SettingsPage />
+      </Providers>,
+    );
+    const rowOf = async (name: string) => (await screen.findByText(name)).parentElement!;
+    expect(await rowOf("owned")).toHaveTextContent("Owner: octocat");
+    expect(await rowOf("shared")).toHaveTextContent("No user");
+    expect(await rowOf("shared")).not.toHaveTextContent("Owner:");
+  });
+
   it("a 403 on the key list (non-admin user) shows a notice instead of the create form", async () => {
     getApiKeys.mockRejectedValue(Object.assign(new Error("API key management requires admin access"), { status: 403 }));
     render(

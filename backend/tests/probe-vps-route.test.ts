@@ -277,6 +277,30 @@ describe("POST /servers/probe-vps", () => {
     expect(body.hostKeySha256).toBe("abc123==");
   });
 
+  it.each([
+    { action: "server.probe-vps.success", fails: false },
+    { action: "server.probe-vps.failed", fails: true },
+  ])("$action names a host with a user and password part by the host alone", async ({ action, fails }) => {
+    if (fails) vi.mocked(probeVps).mockRejectedValue(new Error("boom"));
+    else {
+      vi.mocked(probeVps).mockResolvedValue({
+        probe: {
+          port80: { kind: "free" },
+          port443: { kind: "free" },
+          containers: [],
+          networks: [],
+          suggestedMode: "greenfield",
+        },
+      });
+    }
+    await appFor({ userId: null, isAdmin: true }).request(
+      "/servers/probe-vps",
+      asJson({ ...validBody, host: "root:secret-pw@1.2.3.4" }),
+    );
+    const entries = vi.mocked(prisma.auditLog.create).mock.calls.map((c) => [c[0].data.action, c[0].data.target]);
+    expect(entries).toEqual([[action, "1.2.3.4"]]);
+  });
+
   it("omits hostKeySha256 from the response when the probe didn't capture one", async () => {
     vi.mocked(probeVps).mockResolvedValue({
       probe: {

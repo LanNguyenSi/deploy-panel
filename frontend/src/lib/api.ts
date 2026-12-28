@@ -650,6 +650,8 @@ export interface ApiKeyInfo {
   keyPrefix: string;
   lastUsedAt: string | null;
   createdAt: string;
+  /** GitHub login of the key's user; null when the key belongs to no user. */
+  owner: string | null;
 }
 
 export async function getApiKeys(): Promise<{ keys: ApiKeyInfo[] }> {

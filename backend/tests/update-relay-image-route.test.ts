@@ -280,6 +280,20 @@ describe("POST /servers/:id/update-relay-image", () => {
     expect(sshCall?.command).not.toMatch(/curl -sSL/);
   });
 
+  it.each([
+    { exitCode: 0, action: "server.update-relay-image.success" },
+    { exitCode: 1, action: "server.update-relay-image.failed" },
+  ])("$action names a host with a user and password part by the host alone", async ({ exitCode, action }) => {
+    mServer.findUnique.mockResolvedValue(serverFixture({ host: "root:secret-pw@a.example" }));
+    mockSshOk({ exitCode });
+    const res = await appFor({ userId: null, isAdmin: true }).request(
+      "/servers/srv-a/update-relay-image",
+      asJson(validBody),
+    );
+    await readSse(res);
+    expect(vi.mocked(prisma.auditLog.create).mock.calls.map((c) => [c[0].data.action, c[0].data.target])).toEqual([[action, "a (a.example)"]]);
+  });
+
   it("pins the stored host-key fingerprint against the SSH handshake", async () => {
     mServer.findUnique.mockResolvedValue(serverFixture({ hostKeySha256: "pinned-fp-val==".padEnd(44, "=") }));
     const res = await appFor({ userId: null, isAdmin: true }).request(
@@ -778,6 +792,9 @@ describe("POST /servers/:id/update-relay-image", () => {
         .mocked(executeSshCommand)
         .mock.calls.some((c) => c[0].command.includes("docker compose"));
       expect(dockerInvoked).toBe(false);
+      expect(vi.mocked(prisma.auditLog.create).mock.calls.map((c) => [c[0].data.action, c[0].data.detail])).toEqual([
+        ["server.update-relay-image.failed", "compose_is_build_based"],
+      ]);
     });
 
     it("templates the configured compose file into the grep target", async () => {
