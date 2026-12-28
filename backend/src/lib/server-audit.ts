@@ -6,22 +6,24 @@
 import type { Context } from "hono";
 import { audit as writeAuditLog, getActor, getActorUserId } from "./audit.js";
 
-const HIDDEN = "address hidden: @ outside the user part";
+const HIDDEN = "address hidden: host unclear as written";
 
 /** `scheme://`, an authority, then nothing or a path, query or fragment without "@". */
 const ONE_HOST_URL = /^[a-z][a-z0-9+.-]*:\/\/[^/?#\\]*(?:[/?#\\][^@]*)?$/i;
 
 /**
  * A host or relay URL split into its userinfo and the form the audit log may
- * show. `userinfo` is "" without one, and null when the value is hidden.
+ * show. `userinfo` is "" without one, and null when the value is hidden. A
+ * value that is no URL with a host is an SSH host (`user:pw@host`), whose host
+ * follows the last "@"; as a relay URL it names no host and is hidden.
  */
-function splitUserinfo(value: string): { userinfo: string | null; shown: string } {
+function splitUserinfo(value: string, kind: "host" | "relayUrl"): { userinfo: string | null; shown: string } {
   if (!value.includes("@")) return { userinfo: "", shown: value };
   let url: URL | undefined;
   try {
     url = new URL(value);
   } catch {
-    // Not a URL: cut below.
+    // Not a URL: decided below.
   }
   if (url?.host) {
     // The parser finds a host even in `http:pa/ss@host`, where it is part of
@@ -32,7 +34,7 @@ function splitUserinfo(value: string): { userinfo: string | null; shown: string 
     url.password = "";
     return { userinfo, shown: url.toString() };
   }
-  // An SSH host such as `user:pw@host`.
+  if (kind === "relayUrl") return { userinfo: null, shown: HIDDEN };
   const at = value.lastIndexOf("@");
   return { userinfo: value.slice(0, at), shown: value.slice(at + 1) };
 }
@@ -41,9 +43,9 @@ function splitUserinfo(value: string): { userinfo: string | null; shown: string 
  * The old and new host or relay URL of a server edit. Says that the userinfo
  * changed only when both sides could be split.
  */
-export function addressChange(previous: string | null, next: string): string {
-  const from = previous ? splitUserinfo(previous) : { userinfo: "", shown: "(none)" };
-  const to = splitUserinfo(next);
+export function addressChange(kind: "host" | "relayUrl", previous: string | null, next: string): string {
+  const from = previous ? splitUserinfo(previous, kind) : { userinfo: "", shown: "(none)" };
+  const to = splitUserinfo(next, kind);
   const userinfoChanged = from.userinfo !== null && to.userinfo !== null && from.userinfo !== to.userinfo;
   return `${from.shown} -> ${to.shown}${userinfoChanged ? " (userinfo changed)" : ""}`;
 }
@@ -60,7 +62,7 @@ export function audit(
   server: { host: string; name?: string },
   detail?: string,
 ): Promise<void> {
-  const { shown } = splitUserinfo(server.host);
+  const { shown } = splitUserinfo(server.host, "host");
   const target = server.name === undefined ? shown : `${server.name} (${shown})`;
   return writeAuditLog(action, target, detail, getActor(c), getActorUserId(c));
 }

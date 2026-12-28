@@ -103,7 +103,7 @@ function serverChangeDetail(
     const next = data[field];
     const previous = before[field];
     if (next === undefined || next === previous) continue;
-    changed.push(`${field}: ${addressChange(previous, next)}`);
+    changed.push(`${field}: ${addressChange(field, previous, next)}`);
   }
   if (data.sshKeyPath !== undefined && data.sshKeyPath !== before.sshKeyPath) changed.push("sshKeyPath");
   if (data.relayToken !== undefined && relayTokenChanges(before.relayToken, data.relayToken)) {

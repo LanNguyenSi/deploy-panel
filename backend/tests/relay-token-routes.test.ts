@@ -270,22 +270,22 @@ describe("PATCH /api/servers/:id audit entry", () => {
       before: () => ({ ...row(null), relayUrl: "http://new.example.com" }),
     },
     {
-      name: "relay URL without a host part, userinfo still removed",
+      name: "relay URL without a host part is hidden",
       body: { relayUrl: "user:secret-pw@new.example.com:3001" },
-      detail: "relayUrl: https://relay.example.com/base -> new.example.com:3001 (userinfo changed)",
+      detail: "relayUrl: https://relay.example.com/base -> address hidden: host unclear as written",
     },
     {
       // A stored hidden value: the change is named, the userinfo is not judged.
       name: "from one hidden relay URL to another",
       body: { relayUrl: "https://new.example.com/c@d" },
       detail:
-        "relayUrl: address hidden: @ outside the user part -> address hidden: @ outside the user part",
+        "relayUrl: address hidden: host unclear as written -> address hidden: host unclear as written",
       before: () => ({ ...row(null), relayUrl: "https://new.example.com/a@b" }),
     },
     {
       name: "from a hidden relay URL to one with userinfo",
       body: { relayUrl: "https://user:secret-pw@new.example.com" },
-      detail: "relayUrl: address hidden: @ outside the user part -> https://new.example.com/",
+      detail: "relayUrl: address hidden: host unclear as written -> https://new.example.com/",
       before: () => ({ ...row(null), relayUrl: "https://new.example.com/a@b" }),
     },
     {
@@ -411,13 +411,15 @@ describe("audit target of a host with a user and password part", () => {
 });
 
 describe("audit: what is shown of a host or relay URL", () => {
-  const HIDDEN = "address hidden: @ outside the user part";
+  const HIDDEN = "address hidden: host unclear as written";
   const OLD = "https://relay.example.com/base";
 
-  it.each([
+  it.each<{ value: string; shown: string; relayShown?: string; userPart: boolean }>([
     { value: "https://other.example.com/base", shown: "https://other.example.com/base", userPart: false },
     { value: "https://u:secret-pw@h.example/base", shown: "https://h.example/base", userPart: true },
-    { value: "user:secret-pw@h.example", shown: "h.example", userPart: true },
+    // An SSH host; a relay URL of that form names no host.
+    { value: "user:secret-pw@h.example", shown: "h.example", relayShown: HIDDEN, userPart: false },
+    { value: "evil.example.org:443/x@relay.example.com", shown: "relay.example.com", relayShown: HIDDEN, userPart: false },
     // The host of these is evil.example.org, not what follows the "@".
     { value: "https://evil.example.org/x@relay.example.com/base", shown: HIDDEN, userPart: false },
     { value: "https://evil.example.org\\x@relay.example.com/base", shown: HIDDEN, userPart: false },
@@ -429,7 +431,7 @@ describe("audit: what is shown of a host or relay URL", () => {
     { value: "http://u:12/ss@h.example", shown: HIDDEN, userPart: false },
     { value: "http:se/x@h.example/..", shown: HIDDEN, userPart: false },
     { value: "http:sekret@h.example", shown: HIDDEN, userPart: false },
-  ])("$value is shown as $shown", async ({ value, shown, userPart }) => {
+  ])("$value is shown as $shown", async ({ value, shown, relayShown, userPart }) => {
     mServer.findUnique.mockResolvedValueOnce({ ...row(null), relayUrl: OLD });
     mServer.update.mockResolvedValue({ ...row(null), relayUrl: value });
     const patched = await appFor().request("/servers/srv-a", asJson("PATCH", { relayUrl: value }));
@@ -441,7 +443,7 @@ describe("audit: what is shown of a host or relay URL", () => {
 
     const [change, creation] = vi.mocked(prisma.auditLog.create).mock.calls.map((c) => c[0].data);
     const note = userPart ? " (userinfo changed)" : "";
-    expect(change?.detail).toBe(`relayUrl: ${OLD} -> ${shown}${note}`);
+    expect(change?.detail).toBe(`relayUrl: ${OLD} -> ${relayShown ?? shown}${note}`);
     expect(creation?.target).toBe(`a (${shown})`);
   });
 });

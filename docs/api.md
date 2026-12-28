@@ -99,7 +99,7 @@ Every deploy row stores a `kind` (`kind String @default("deploy")` in `backend/p
 |--------|---------------|--------------------------------------------------------------------|
 | GET    | `/api/audit`  | List audit log entries. Supports `action`, `limit` (default 100, max 500) and `offset`; response includes `total`. Non-admin callers see only their own entries. |
 
-An entry of a server route that takes its `target` from a host names the host without its user and password part (`user:password@`). A value with an `@` is named only when its host is unambiguous as written: a URL of the form `scheme://user:password@host` with no further `@` is shown without the user part, a value that is no URL with a host (an SSH host such as `user:password@host`) is shown from the last `@` on, and every other value (an `@` in a path or query, a password with a `/`) is shown as `address hidden: @ outside the user part`, with no part of the value. Entries written by an earlier version keep the target they were stored with.
+An entry of a server route that takes its `target` from a host names the host without its user and password part (`user:password@`). A value with an `@` is named only when its host is unambiguous as written: a URL of the form `scheme://user:password@host` with no further `@` is shown without the user part, an SSH host such as `user:password@host` is shown from the last `@` on, and every other value (an `@` in a path or query, a password with a `/`, a relay URL without a host) is shown as `address hidden: host unclear as written`, with no part of the value. Entries written by an earlier version keep the target they were stored with.
 
 ## Scheduled deploys
 
