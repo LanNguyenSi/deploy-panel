@@ -3,7 +3,7 @@ type: invariant
 title: Auth and ownership model — three credential shapes, one actor context
 description: requireAuth resolves API key / PANEL_TOKEN / session cookie into a single { userId, isAdmin } actor context that lib/ownership.ts uses to gate every server-scoped route; admin-shared servers (userId = null) are invisible to non-admin actors by design, and requirePanelAuth restricts the api-keys management routes to admin actors (panel token or a live panel_session admin session), refusing API keys and non-admin GitHub sessions.
 tags: [auth, authz, ownership, security]
-timestamp: 2026-12-28T10:58:33Z
+timestamp: 2026-12-28T14:51:11Z
 sources:
   - backend/src/middleware/auth.ts
   - backend/src/lib/ownership.ts
@@ -17,7 +17,7 @@ sources:
 
 ## One middleware, one actor context
 
-One middleware, `requireAuth` (`backend/src/middleware/auth.ts:142-295`), resolves every one of the THREE credential shapes deploy-panel accepts into the ownership actor context `isAdmin` and `userId` (it also sets `authType` and `apiKeyName`; the `requirePanelAuth` gate below reads `authType`), and every ownership-aware route reads only `isAdmin` and `userId` (`getActorContext`, `backend/src/lib/ownership.ts:31-37#"return { userId, isAdmin };"`) — never the raw credential. The three shapes:
+One middleware, `requireAuth` (`backend/src/middleware/auth.ts:142-295`), resolves every one of the THREE credential shapes deploy-panel accepts into the ownership actor context `isAdmin` and `userId` (it also sets `authType` and `apiKeyName`; the `requirePanelAuth` gate below reads `authType`, and so do the env routes, to decide which values an answer shows, `backend/src/lib/env-presentation.ts`), and every ownership-aware route decides access from `isAdmin` and `userId` only (`getActorContext`, `backend/src/lib/ownership.ts:31-37#"return { userId, isAdmin };"`) — never the raw credential. The three shapes:
 
 1. **`dp_`-prefixed API key** (Bearer). Hashed and looked up in `ApiKey` (auth.ts:201-233). If the row has a `userId` FK, the actor is non-admin and scoped to that user (`isAdmin: false`, `userId` set). If `userId` is null — a legacy admin-created key — the actor is admin (`isAdmin: true`, no `userId`).
 2. **`PANEL_TOKEN` bearer** (auth.ts:236-242) or the `panel_session` cookie (auth.ts:245-256), which carries a random admin session token that must be live in the in-memory store `backend/src/lib/panel-session.ts` (`validatePanelSession`), never the `PANEL_TOKEN` itself: the raw token as a cookie and a session token as a Bearer are both failed presentations. Both set `isAdmin: true` with no `userId`; the Bearer comparison and cookie parsing come from `backend/src/lib/panel-token.ts` (`safeCompare`, `parsePanelSessionCookie`).

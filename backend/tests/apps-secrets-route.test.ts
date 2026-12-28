@@ -26,6 +26,7 @@ vi.mock("../src/lib/ownership.js", () => ({
 vi.mock("../src/lib/prisma.js", () => ({
   prisma: {
     app: { findUnique: vi.fn(), upsert: vi.fn(), update: vi.fn() },
+    envVarChange: { createMany: vi.fn() },
   },
 }));
 
@@ -37,6 +38,7 @@ vi.mock("../src/lib/audit.js", () => ({
 
 vi.mock("../src/lib/app-secrets.js", () => ({
   listMaskedAppSecrets: vi.fn(),
+  listAppSecretKeys: vi.fn(),
   setAppSecret: vi.fn(),
   deleteAppSecret: vi.fn(),
 }));
@@ -50,7 +52,8 @@ vi.mock("../src/lib/deploy-recovery.js", () => ({ recoverBrokenDeploy: vi.fn() }
 
 import { relayRequest } from "../src/lib/relay.js";
 import { prisma } from "../src/lib/prisma.js";
-import { listMaskedAppSecrets, setAppSecret, deleteAppSecret } from "../src/lib/app-secrets.js";
+import { listMaskedAppSecrets, listAppSecretKeys, setAppSecret, deleteAppSecret } from "../src/lib/app-secrets.js";
+import { audit } from "../src/lib/audit.js";
 import { evaluateRequiredEnv } from "../src/lib/required-env-gate.js";
 import { appsRouter } from "../src/routes/apps.js";
 import { Hono } from "hono";
@@ -63,9 +66,20 @@ const mListSecrets = listMaskedAppSecrets as unknown as ReturnType<typeof vi.fn>
 const mSetSecret = setAppSecret as unknown as ReturnType<typeof vi.fn>;
 const mDeleteSecret = deleteAppSecret as unknown as ReturnType<typeof vi.fn>;
 const mEvalRequiredEnv = evaluateRequiredEnv as unknown as ReturnType<typeof vi.fn>;
+const mSecretKeys = listAppSecretKeys as unknown as ReturnType<typeof vi.fn>;
+const mChanges = (prisma as any).envVarChange.createMany as ReturnType<typeof vi.fn>;
+const mAudit = audit as unknown as ReturnType<typeof vi.fn>;
 
-function app() {
-  const a = new Hono();
+// `authType` is what requireAuth sets for the credential; left out, none is set,
+// as in development without PANEL_TOKEN.
+function app(authType?: string) {
+  const a = new Hono<{ Variables: { authType: string } }>();
+  if (authType) {
+    a.use("*", async (c, next) => {
+      c.set("authType", authType);
+      await next();
+    });
+  }
   a.route("/servers/:serverId/apps", appsRouter as unknown as Hono);
   return a;
 }
@@ -285,5 +299,184 @@ describe("apps router — secrets + required-env-keys", () => {
       const body = await res.json();
       expect(body.passed).toBe(true);
     });
+  });
+});
+
+// The env routes over a relay that holds a .env: what a PUT resolves, refuses
+// and records. What each real credential gets to see is pinned in
+// api-keys-admin-gate.test.ts.
+describe("apps router — env values and managed secrets", () => {
+  const ENV_PATH = "/servers/srv-a/apps/thd/env";
+  const STORED = [
+    { key: "NODE_ENV", value: "production" },
+    { key: "METRICS_API_TOKEN", value: SECRET_VALUE },
+    { key: "DB_PASSWORD", value: "plain-password" },
+    { key: "EMPTY", value: "" },
+  ];
+  let relayEnv: { key: string; value: string }[];
+
+  // The panel's rows answer for this server, app name and app id only, so a
+  // lookup for anything else finds no app and no stored secret.
+  type AppWhere = { where: { serverId_name: { serverId: string; name: string } } };
+  const storeAppRow = () =>
+    mAppFindUnique.mockImplementation(async ({ where }: AppWhere) =>
+      where.serverId_name.serverId === "srv-a" && where.serverId_name.name === "thd" ? { id: "app-1" } : null,
+    );
+  const storeSecretKeys = (...keys: string[]) =>
+    mSecretKeys.mockImplementation(async (appId: string) => new Set(appId === "app-1" ? keys : []));
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    relayEnv = STORED.map((e) => ({ ...e }));
+    mAppUpsert.mockResolvedValue({ id: "app-1" });
+    storeAppRow();
+    storeSecretKeys("METRICS_API_TOKEN");
+    mRelay.mockImplementation(async ({ method, body }: { method: string; body?: { entries: typeof relayEnv } }) => {
+      if (method === "PUT") relayEnv = body!.entries;
+      return { entries: relayEnv };
+    });
+  });
+
+  const putEntries = (entries: unknown[], authType?: string) =>
+    app(authType).request(ENV_PATH, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ entries }),
+    });
+  const relayWrites = () => mRelay.mock.calls.filter((c) => c[0].method === "PUT");
+  const changeRows = () =>
+    (mChanges.mock.calls[0]?.[0].data ?? []).map((r: { key: string; changeType: string }) => `${r.changeType}:${r.key}`);
+
+  it.each([undefined, "panel", "session", "api_key"])(
+    "a GET answer sent back unchanged changes nothing (authType %s)",
+    async (authType) => {
+      const read = await (await app(authType).request(ENV_PATH)).json();
+      const res = await putEntries(read.entries, authType);
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ entries: read.entries, changes: 0, needsRedeploy: false });
+      expect(relayEnv).toEqual(STORED);
+      expect(mChanges).not.toHaveBeenCalled();
+      expect(mAudit).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["GET", () => app("session").request(ENV_PATH)],
+    ["PUT", () => putEntries([{ key: "METRICS_API_TOKEN", value: null }], "session")],
+  ])("%s hides a secret stored while the relay was being read", async (_method, call) => {
+    storeSecretKeys();
+    mRelay.mockImplementation(async () => {
+      storeSecretKeys("METRICS_API_TOKEN");
+      return { entries: STORED };
+    });
+
+    const res = await call();
+
+    expect((await res.json()).entries).toContainEqual({
+      key: "METRICS_API_TOKEN",
+      value: null,
+      sensitive: true,
+      managed: true,
+    });
+  });
+
+  it("hides nothing as managed for an app the panel has no row for", async () => {
+    mAppFindUnique.mockResolvedValue(null);
+
+    const res = await app("session").request(ENV_PATH);
+
+    expect((await res.json()).entries[1]).toEqual({ key: "METRICS_API_TOKEN", value: SECRET_VALUE, sensitive: true });
+  });
+
+  it("refuses null for a key the relay does not have and writes nothing", async () => {
+    const res = await putEntries([...STORED.slice(0, 1), { key: "NEW_KEY", value: null }]);
+
+    expect(res.status).toBe(400);
+    expect((await res.json()).message).toMatch(/^NEW_KEY: null keeps/);
+    expect(mAppUpsert).not.toHaveBeenCalled();
+    expect(relayWrites()).toEqual([]);
+    expect(mChanges).not.toHaveBeenCalled();
+    expect(mAudit).not.toHaveBeenCalled();
+  });
+
+  it("refuses an entry without a value and writes nothing", async () => {
+    const res = await putEntries([{ key: "NODE_ENV" }]);
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "key must be a string and value a string or null" });
+    expect(mRelay).not.toHaveBeenCalled();
+  });
+
+  it("records a change of an empty stored value as an update", async () => {
+    const res = await putEntries(
+      STORED.map(({ key }) => ({ key, value: key === "EMPTY" ? "now-set" : null })),
+      "session",
+    );
+
+    expect(res.status).toBe(200);
+    expect(changeRows()).toEqual(["update:EMPTY"]);
+  });
+
+  it.each([
+    ["the stored value", SECRET_VALUE],
+    ["another value", "something-else"],
+    ["an empty value", ""],
+  ])("refuses %s as a string for a managed key, with the same answer and no write", async (_label, value) => {
+    const res = await putEntries([STORED[0], { key: "METRICS_API_TOKEN", value }], "api_key");
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({
+      error: "bad_request",
+      message:
+        "METRICS_API_TOKEN is managed by an app secret: change it in the app secrets, and send null here to keep its line",
+    });
+    expect(mAppUpsert).not.toHaveBeenCalled();
+    expect(relayWrites()).toEqual([]);
+    expect(mChanges).not.toHaveBeenCalled();
+  });
+
+  it("keeps a managed line left out of the body, and builds the history from the resolved set", async () => {
+    const res = await putEntries(
+      [
+        { key: "NODE_ENV", value: "staging" },
+        { key: "NEW_KEY", value: "v" },
+      ],
+      "session",
+    );
+
+    expect(res.status).toBe(200);
+    expect(relayEnv).toEqual([
+      { key: "NODE_ENV", value: "staging" },
+      { key: "NEW_KEY", value: "v" },
+      { key: "METRICS_API_TOKEN", value: SECRET_VALUE },
+    ]);
+    const body = await res.json();
+    expect(body.entries[2]).toEqual({ key: "METRICS_API_TOKEN", value: null, sensitive: true, managed: true });
+    expect(body.changes).toBe(4);
+    expect(changeRows()).toEqual(["update:NODE_ENV", "create:NEW_KEY", "delete:DB_PASSWORD", "delete:EMPTY"]);
+    expect(mAudit.mock.calls[0][2]).toBe(
+      "4 key(s): update:NODE_ENV, create:NEW_KEY, delete:DB_PASSWORD, delete:EMPTY",
+    );
+  });
+
+  it.each([
+    ["api_key", "the stored value", "plain-password", ["update:DB_PASSWORD"]],
+    ["api_key", "another value", "rotated", ["update:DB_PASSWORD"]],
+    ["session", "the stored value", "plain-password", []],
+    ["session", "another value", "rotated", ["update:DB_PASSWORD"]],
+    ["panel", "the stored value", "plain-password", []],
+    [undefined, "the stored value", "plain-password", []],
+  ])("authType %s sending %s records %j", async (authType, _label, value, rows) => {
+    const res = await putEntries(
+      [{ key: "NODE_ENV", value: null }, { key: "DB_PASSWORD", value }, { key: "EMPTY", value: null }],
+      authType as string | undefined,
+    );
+
+    expect(res.status).toBe(200);
+    expect((await res.json()).changes).toBe(rows.length);
+    expect(changeRows()).toEqual(rows);
+    expect(relayEnv).toContainEqual({ key: "DB_PASSWORD", value });
+    expect(relayEnv).toContainEqual({ key: "NODE_ENV", value: "production" });
   });
 });

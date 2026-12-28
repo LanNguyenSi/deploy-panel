@@ -204,7 +204,8 @@ The panel's health check, which the relay uses to decide on a rollback, only pas
 
 Per-app secrets (e.g. an app's `METRICS_API_TOKEN`) are stored encrypted in the panel's own database, not in the app's untracked `.env` on the VPS. That file is wiped by `git clean -fdx` / re-clone, which is exactly the failure mode this replaces: a required token that lived only in a hand-written `.env` is lost on a clean re-deploy and the app crashloops.
 
-- `PUT /api/servers/:serverId/apps/:name/secrets/:key` with `{ "value": "..." }` sets (or updates) one secret. Write-only: no route ever returns a value once set, only the key name and whether it's set (`GET .../secrets`).
+- `PUT /api/servers/:serverId/apps/:name/secrets/:key` with `{ "value": "..." }` sets (or updates) one secret. Write-only: the secrets routes never return a value once set, only the key name and whether it's set (`GET .../secrets`), and the env routes leave it out too (next bullet). Container logs and deploy output can still contain it.
+- **The env routes do not show a stored secret.** A deploy writes the secret into the app's `.env`, which `GET` and `PUT /api/servers/:serverId/apps/:name/env` read through the relay. For a key the app has a secret for (a managed key) both answer `value: null` and `managed: true`, to every caller; a string sent for such a key answers 400, and sending `null` or leaving the key out keeps its line. The full rule and its limits are under [Env values](#env-values).
 - `PUT /api/servers/:serverId/apps/:name/required-env-keys` with `{ "keys": [...] }` declares which env keys the app requires to run.
 - Every **deploy** (panel button, bulk-deploy, `/api/v1/deploy`, and scheduled deploys — all of them funnel through the same `streamDeploy()`) re-applies the app's stored secrets into the relay's `.env` before compose runs (idempotent — a no-op write if nothing changed), then hard-fails the deploy (and `GET .../preflight`) if a declared-required key still resolves empty/unset.
 - If the relay cannot read the app's `.env` file at all (it answers the env read with HTTP 409, e.g. when the file is a symlink), the deploy ends blocked the same way before anything ran, with the relay's own message (and `GET .../preflight` fails with that unreadable-env message instead of listing the required keys as missing), while a 5xx or a network failure from the same read stays the connection-lost recovery path.
@@ -261,7 +262,7 @@ docker compose -f docker-compose.prod.yml ps                         # backend u
 curl -sf https://deploy-panel.opentriologue.ai/api/health            # and healthy
 ```
 
-After a restore from a different `.env` than the one the dump was taken under, check that the app secrets still decrypt. Opening an app's Env view does **not** prove it: it lists only the key names and update times, never decrypting a value. Run the preflight of each app that has stored secrets: it deploys nothing, and it fails with an `app-secrets` check naming the keys that do not decrypt; enter those again. Preflight asks the relay first, so for a server whose stored relay token does not decrypt either it ends in an error before any secret is looked at: re-install that relay (see "Relay tokens at rest"), then run the preflight.
+After a restore from a different `.env` than the one the dump was taken under, check that the app secrets still decrypt. Opening an app's Secrets or Env view does **not** prove it: neither decrypts a value. Run the preflight of each app that has stored secrets: it deploys nothing, and it fails with an `app-secrets` check naming the keys that do not decrypt; enter those again. Preflight asks the relay first, so for a server whose stored relay token does not decrypt either it ends in an error before any secret is looked at: re-install that relay (see "Relay tokens at rest"), then run the preflight.
 
 A restored dump meets the schema migrations on the backend's next start (see "Database migrations"). A dump taken after the move to migrations carries its own `_prisma_migrations` table, so the start applies only the migrations that are newer than the dump. A dump from before that move has no history table: the start compares it with `backend/prisma/baseline.prisma`, records the baseline when it matches and then applies the later migrations, and refuses to start (database left as restored) when it differs, so `restore.sh` then reports the backend as not healthy.
 
@@ -313,6 +314,23 @@ CI runs `shellcheck` and the stub-`docker` tests of the backup, restore, restore
 - A native GitHub OAuth login creates a non-admin session: a random token in the `user_session` cookie (`__Host-user_session` in production; HttpOnly, SameSite=Lax), stored as a SHA-256 hash in the `sessions` table and valid for 30 days, and accepted only while the user's login is on `ALLOWED_GITHUB_LOGINS` (see [Authentication](#authentication)). It cannot create, list or revoke API keys (`/api/api-keys` answers 403); that is admin only (`PANEL_TOKEN` or a live `panel_session` admin session).
 - There is no CSRF token. The cookies' SameSite attribute (Strict for the admin cookie, Lax for GitHub sessions) limits cross-site requests; requests that change state are also checked for their origin (see [Requests that change state](#requests-that-change-state)).
 - Every `/api/*` request body is capped at 1 MiB before any route reads it, one exception: `PUT /api/servers/:serverId/apps/:name/env` skips the global cap and carries its own larger one of about 15.7 MiB (see [api.md](api.md), `ENV_REPLACE_MAX_BODY_BYTES`); a body larger than the applicable cap answers `413` with `{ error: "payload_too_large", message }` (a body that is not sent as `application/json` answers `415` before the cap applies, see below) and the login token field is additionally capped at 1024 characters.
+
+### Env values
+
+What the env routes (`GET` and `PUT /api/servers/:serverId/apps/:name/env`) return of an app's `.env` follows one rule (`backend/src/lib/env-presentation.ts`):
+
+- The value of a managed key (the app has a stored secret of that name, see [App secrets](#app-secrets)) is never returned.
+- A caller with a `dp_` API key, admin keys included, gets no value at all: every entry is `value: null` and `masked: true`. Such a key may still write env values. On its writes, every string sent for an existing key is recorded and counted as an update, so neither the change count (`changes`) nor the env history says whether it equals the stored value. Other signals can, see the limits below.
+- An admin session, a user session on its own servers and `PANEL_TOKEN` see the other values, and so does development without `PANEL_TOKEN`.
+
+Limits:
+
+- Container logs (`GET .../logs`) and deploy output can contain values, API key callers of those routes included.
+- The rule goes by the key name: a value copied into another key is not masked for sessions.
+- After a secret is deleted, its line stays in the relay's `.env` until it is removed there (in the env editor, with a `PUT` that leaves the key out, or on the server), and until then it is an ordinary value.
+- The relay can refuse a write, and whether it does can depend on whether a value changed. The outcome of a `PUT` can therefore say something about a stored value.
+- The deploy's provisioning step says whether the stored secrets were already in the `.env` or had to be written.
+- Masking keeps values from being read through these routes. It does not contain a key that may write env values and deploy: such a key can make an app show its environment.
 
 ### Requests that change state
 

@@ -22,7 +22,18 @@ vi.mock("../src/lib/prisma.js", () => ({
     },
     session: { findUnique: vi.fn() },
     user: { findUnique: vi.fn() },
-    server: { findMany: vi.fn().mockResolvedValue([]) },
+    server: {
+      findMany: vi.fn().mockResolvedValue([]),
+      // A public address literal: the non-admin target guard looks nothing up.
+      findUnique: vi.fn().mockResolvedValue({ id: "srv-1", userId: "user-9", name: "srv-1", relayUrl: "https://93.184.215.14" }),
+      findFirst: vi.fn().mockResolvedValue({ id: "srv-1", userId: "user-9", name: "srv-1", relayUrl: "https://93.184.215.14" }),
+    },
+    app: {
+      findUnique: vi.fn().mockResolvedValue({ id: "app-1" }),
+      upsert: vi.fn().mockResolvedValue({ id: "app-1" }),
+    },
+    appSecret: { findMany: vi.fn().mockResolvedValue([{ key: "API_TOKEN" }]) },
+    envVarChange: { createMany: vi.fn().mockResolvedValue({ count: 0 }) },
     auditLog: { create: vi.fn().mockResolvedValue({}) },
   },
 }));
@@ -30,6 +41,15 @@ vi.mock("../src/lib/prisma.js", () => ({
 vi.mock("../src/lib/audit.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/lib/audit.js")>();
   return { ...actual, audit: vi.fn() };
+});
+
+vi.mock("../src/lib/relay.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/lib/relay.js")>();
+  const entries = [
+    { key: "NODE_ENV", value: "production" },
+    { key: "API_TOKEN", value: "stored-secret-value" },
+  ];
+  return { ...actual, relayRequest: vi.fn(async () => ({ entries })) };
 });
 
 vi.mock("../src/config/index.js", () => ({
@@ -41,6 +61,7 @@ vi.mock("../src/config/index.js", () => ({
     FRONTEND_URL: "http://localhost:3000",
     PORT: 3001,
     ALLOWED_GITHUB_LOGINS: "",
+    TRUSTED_RELAY_SERVER_IDS: [] as string[],
   },
   allowedGitHubLogins: [],
 }));
@@ -254,5 +275,50 @@ describe("requirePanelAuth on its own", () => {
     const res = await app.request("/");
     expect(res.status).toBe(403);
     expect(await res.json()).toMatchObject({ error: "forbidden" });
+  });
+});
+
+// The env routes through the real requireAuth: a key may write env values but
+// is shown none of them, and the value of a managed key reaches no caller.
+describe("env values per credential", () => {
+  beforeEach(() => {
+    _resetLoginRateLimit();
+    // The user session and the user-bound key belong to the owner of srv-1.
+    mSession.findUnique.mockResolvedValue({ userId: "user-9", expiresAt: new Date(Date.now() + 60_000) });
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({ githubLogin: "owner" } as never);
+  });
+
+  const url = "/api/servers/srv-1/apps/web/env";
+  const read = (h: Creds) => app.request(url, { headers: h });
+  const write = (h: Creds) =>
+    app.request(url, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", ...h },
+      body: JSON.stringify({ entries: [{ key: "NODE_ENV", value: "production" }] }),
+    });
+
+  const shown = [
+    { key: "NODE_ENV", value: "production", sensitive: false },
+    { key: "API_TOKEN", value: null, sensitive: true, managed: true },
+  ];
+  const masked = [
+    { key: "NODE_ENV", value: null, sensitive: false, masked: true },
+    { key: "API_TOKEN", value: null, sensitive: true, managed: true, masked: true },
+  ];
+
+  it.each([
+    ["PANEL_TOKEN", panelBearer, shown],
+    ["an admin session", panelCookie, shown],
+    ["a user session on its own server", userSession, shown],
+    ["an admin API key", adminApiKey, masked],
+    ["a user's API key", userApiKey, masked],
+  ])("%s: GET and the answer of PUT", async (_label, creds, expected) => {
+    const got = await read(creds);
+    expect(got.status).toBe(200);
+    expect(await got.json()).toEqual({ entries: expected });
+
+    const put = await write(creds);
+    expect(put.status).toBe(200);
+    expect((await put.json()).entries).toEqual(expected);
   });
 });

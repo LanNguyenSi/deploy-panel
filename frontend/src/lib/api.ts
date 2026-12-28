@@ -524,8 +524,13 @@ export async function hideApp(serverId: string, name: string): Promise<void> {
 
 export interface EnvEntry {
   key: string;
-  value: string;
+  /** null when the backend does not show the value (`managed` or `masked`). */
+  value: string | null;
   sensitive: boolean;
+  /** The app has a stored secret for this key. */
+  managed?: true;
+  /** The caller is shown no value at all (API keys). */
+  masked?: true;
 }
 
 export interface EnvVarChange {
@@ -547,7 +552,8 @@ export async function getAppEnv(
 export async function setAppEnv(
   serverId: string,
   name: string,
-  entries: { key: string; value: string }[],
+  /** `value: null` keeps the value the relay has now. */
+  entries: { key: string; value: string | null }[],
 ): Promise<{ entries: EnvEntry[]; changes: number; needsRedeploy: boolean }> {
   return request(`/api/servers/${serverId}/apps/${name}/env`, {
     method: "PUT",

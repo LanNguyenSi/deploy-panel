@@ -3,10 +3,11 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const getAppEnv = vi.fn();
+const setAppEnv = vi.fn();
 
 vi.mock("@/lib/api", () => ({
   getAppEnv: (...a: unknown[]) => getAppEnv(...a),
-  setAppEnv: vi.fn(),
+  setAppEnv: (...a: unknown[]) => setAppEnv(...a),
   getAppEnvHistory: vi.fn(),
 }));
 
@@ -131,5 +132,50 @@ describe("EnvVarsPanel accessible names", () => {
       await addRow(user, "NODE_ENV");
       expect(screen.getByRole("button", { name: "Remove NODE_ENV (variable 3)" })).toBeInTheDocument();
     });
+  });
+});
+
+describe("EnvVarsPanel managed rows", () => {
+  const entries = [
+    { key: "NODE_ENV", value: "production", sensitive: false },
+    { key: "API_TOKEN", value: null, sensitive: true, managed: true },
+  ];
+
+  beforeEach(() => {
+    getAppEnv.mockReset();
+    getAppEnv.mockResolvedValue({ entries });
+    setAppEnv.mockReset();
+    setAppEnv.mockResolvedValue({ entries, changes: 1, needsRedeploy: true });
+  });
+
+  it("shows a managed row read-only, without a value, pointing to the secrets", async () => {
+    renderPanel();
+    await screen.findByRole("textbox", { name: "Value of NODE_ENV" });
+
+    expect(screen.getByRole("textbox", { name: "Key of variable 2" })).toHaveAttribute("readonly");
+    expect(screen.getByRole("textbox", { name: "Key of variable 1" })).not.toHaveAttribute("readonly");
+    expect(screen.getByRole("cell", { name: "Set by an app secret. Change it under Secrets." })).toBeInTheDocument();
+    expect(screen.queryByLabelText("Value of API_TOKEN")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reveal API_TOKEN" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Remove API_TOKEN" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  });
+
+  it("saves null for a managed row and the string for the others, a renamed one included", async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    await screen.findByRole("textbox", { name: "Value of NODE_ENV" });
+
+    await user.type(screen.getByRole("textbox", { name: "Key of variable 1" }), "_2");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(setAppEnv).toHaveBeenCalledWith("s1", "web", [
+      { key: "NODE_ENV_2", value: "production" },
+      { key: "API_TOKEN", value: null },
+    ]);
+    // The saved answer keeps the row managed.
+    await screen.findByRole("status");
+    expect(screen.queryByLabelText("Value of API_TOKEN")).toBeNull();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
   });
 });

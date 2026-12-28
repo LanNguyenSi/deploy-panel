@@ -20,9 +20,22 @@ interface EditableEntry {
   key: string;
   value: string;
   sensitive: boolean;
+  // Set by an app secret: the value is not sent here, so the row is read-only
+  // and saves as `value: null` (keep what the relay has).
+  managed: boolean;
   // Tracks whether the value has been revealed by the user (sensitive entries
   // start hidden). Non-sensitive entries are always visible.
   revealed: boolean;
+}
+
+function toRow(e: EnvEntry): EditableEntry {
+  return {
+    key: e.key,
+    value: e.value ?? "",
+    sensitive: e.sensitive,
+    managed: e.managed === true,
+    revealed: !e.sensitive,
+  };
 }
 
 function classify(key: string): boolean {
@@ -49,12 +62,7 @@ export default function EnvVarsPanel({
     setLoading(true);
     try {
       const data = await getAppEnv(serverId, appName);
-      const rows = data.entries.map((e: EnvEntry) => ({
-        key: e.key,
-        value: e.value,
-        sensitive: e.sensitive,
-        revealed: !e.sensitive,
-      }));
+      const rows = data.entries.map(toRow);
       setEntries(rows);
       setInitialKey(new Map(rows.map((r) => [r.key, r.value])));
     } catch (err) {
@@ -91,7 +99,7 @@ export default function EnvVarsPanel({
   const addRow = () => {
     setEntries((prev) => [
       ...prev,
-      { key: "", value: "", sensitive: false, revealed: true },
+      { key: "", value: "", sensitive: false, managed: false, revealed: true },
     ]);
   };
 
@@ -134,17 +142,11 @@ export default function EnvVarsPanel({
       // Drop rows with empty keys (user clicked Add then didn't fill it in).
       const toSend = entries
         .filter((e) => e.key.trim() !== "")
-        .map((e) => ({ key: e.key, value: e.value }));
+        .map((e) => ({ key: e.key, value: e.managed ? null : e.value }));
       const result = await setAppEnv(serverId, appName, toSend);
-      setInitialKey(new Map(result.entries.map((e) => [e.key, e.value])));
-      setEntries(
-        result.entries.map((e) => ({
-          key: e.key,
-          value: e.value,
-          sensitive: e.sensitive,
-          revealed: !e.sensitive,
-        })),
-      );
+      const rows = result.entries.map(toRow);
+      setInitialKey(new Map(rows.map((r) => [r.key, r.value])));
+      setEntries(rows);
       if (result.needsRedeploy) setSavedHint(true);
       onSaved?.();
     } catch (err) {
@@ -224,47 +226,57 @@ export default function EnvVarsPanel({
                       onChange={(ev) => updateKey(idx, ev.target.value)}
                       placeholder="KEY"
                       aria-label={`Key of variable ${idx + 1}`}
+                      readOnly={e.managed}
                       className="input-native"
                       style={{
                         width: "100%",
+                        color: e.managed ? "var(--muted)" : undefined,
                         fontFamily: "var(--font-mono-stack, monospace)",
                         borderColor: dup || invalid ? "var(--danger)" : undefined,
                       }}
                     />
                   </td>
-                  <td style={{ padding: "var(--space-1) var(--space-2) var(--space-1) 0" }}>
-                    <input
-                      type={e.sensitive && !e.revealed ? "password" : "text"}
-                      value={e.value}
-                      onChange={(ev) => updateValue(idx, ev.target.value)}
-                      placeholder="value"
-                      aria-label={`Value of ${rowLabel}`}
-                      className="input-native"
-                      style={{ width: "100%", fontFamily: "var(--font-mono-stack, monospace)" }}
-                    />
-                  </td>
-                  <td style={{ padding: "var(--space-1) 0", whiteSpace: "nowrap" }}>
-                    {e.sensitive ? (
-                      <button
-                        type="button"
-                        onClick={() => toggleReveal(idx)}
-                        className="btn btn-secondary btn-sm"
-                        title={e.revealed ? "Hide value" : "Reveal value"}
-                        aria-label={`${e.revealed ? "Hide" : "Reveal"} ${rowLabel}`}
-                      >
-                        {e.revealed ? "Hide" : "Reveal"}
-                      </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      onClick={() => removeRow(idx)}
-                      aria-label={`Remove ${rowLabel}`}
-                      className="btn btn-danger btn-sm"
-                      style={{ marginLeft: "var(--space-1)" }}
-                    >
-                      Remove
-                    </button>
-                  </td>
+                  {e.managed ? (
+                    <td colSpan={2} style={{ padding: "var(--space-1) 0", color: "var(--muted)" }}>
+                      Set by an app secret. Change it under Secrets.
+                    </td>
+                  ) : (
+                    <>
+                      <td style={{ padding: "var(--space-1) var(--space-2) var(--space-1) 0" }}>
+                        <input
+                          type={e.sensitive && !e.revealed ? "password" : "text"}
+                          value={e.value}
+                          onChange={(ev) => updateValue(idx, ev.target.value)}
+                          placeholder="value"
+                          aria-label={`Value of ${rowLabel}`}
+                          className="input-native"
+                          style={{ width: "100%", fontFamily: "var(--font-mono-stack, monospace)" }}
+                        />
+                      </td>
+                      <td style={{ padding: "var(--space-1) 0", whiteSpace: "nowrap" }}>
+                        {e.sensitive ? (
+                          <button
+                            type="button"
+                            onClick={() => toggleReveal(idx)}
+                            className="btn btn-secondary btn-sm"
+                            title={e.revealed ? "Hide value" : "Reveal value"}
+                            aria-label={`${e.revealed ? "Hide" : "Reveal"} ${rowLabel}`}
+                          >
+                            {e.revealed ? "Hide" : "Reveal"}
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          onClick={() => removeRow(idx)}
+                          aria-label={`Remove ${rowLabel}`}
+                          className="btn btn-danger btn-sm"
+                          style={{ marginLeft: "var(--space-1)" }}
+                        >
+                          Remove
+                        </button>
+                      </td>
+                    </>
+                  )}
                 </tr>
               );
             })}
