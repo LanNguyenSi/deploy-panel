@@ -16,6 +16,7 @@ import { listMaskedAppSecrets, setAppSecret, deleteAppSecret } from "../lib/app-
 import { evaluateRequiredEnv } from "../lib/required-env-gate.js";
 import { classifyDeployLogOutcome } from "../lib/deploy-log.js";
 import { keptHistoryWarning } from "../lib/history-warning.js";
+import { cleanText, storableCommit } from "../lib/storable.js";
 import { fetchUpstreamByApp, upstreamForApp, type Upstream } from "../lib/upstream.js";
 import { COMMIT_SHA_PATTERN } from "../lib/deploy-target.js";
 import { relayAppPath, InvalidAppNameError } from "../lib/relay-path.js";
@@ -429,8 +430,8 @@ appsRouter.post("/:name/rollback", async (c) => {
       where: { id: deploy.id },
       data: {
         status: success ? "rolled_back" : "failed",
-        commitBefore: payload.commitBefore,
-        commitAfter: payload.commitAfter,
+        commitBefore: storableCommit(payload.commitBefore),
+        commitAfter: storableCommit(payload.commitAfter),
         log: JSON.stringify(raw),
         historyWarning,
       },
@@ -467,7 +468,7 @@ appsRouter.post("/:name/rollback", async (c) => {
     if (err instanceof RelayError && err.status >= 400 && err.status < 500) {
       await prisma.deploy.update({
         where: { id: deploy.id },
-        data: { status: "failed", log: err.message },
+        data: { status: "failed", log: cleanText(err.message) },
       });
       // A 4xx the relay tags after_reset means it attempted `git reset --hard`
       // (the tree may have moved or be partly rewritten): mark it unhealthy. A before-reset

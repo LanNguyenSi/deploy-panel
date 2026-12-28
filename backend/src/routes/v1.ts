@@ -6,6 +6,7 @@ import { recoverBrokenDeploy, registerActiveDeploy, releaseActiveDeploy } from "
 import { streamDeploy } from "../lib/stream-deploy.js";
 import { classifyDeployLogOutcome, normalizeDeployLog } from "../lib/deploy-log.js";
 import { keptHistoryWarning } from "../lib/history-warning.js";
+import { storableCommit } from "../lib/storable.js";
 import { setAppStatusAfterRollback, setAppStatusAfterRollbackRejection } from "../lib/rollback-app-status.js";
 import { audit, getActorUserId } from "../lib/audit.js";
 import {
@@ -453,8 +454,8 @@ v1Router.post("/rollback", async (c) => {
         where: { id: deployId },
         data: {
           status: payload.success ? "rolled_back" : "failed",
-          commitBefore: payload.commitBefore,
-          commitAfter: payload.commitAfter,
+          commitBefore: storableCommit(payload.commitBefore),
+          commitAfter: storableCommit(payload.commitAfter),
           log: JSON.stringify(raw),
           historyWarning: keptHistoryWarning(raw.historyWarning),
         },

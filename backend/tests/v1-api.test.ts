@@ -1538,6 +1538,28 @@ describe("v1 POST /rollback: agent-relay result shape", () => {
     expect(updateData.commitAfter).toBe("def");
   });
 
+  it.each<[string, unknown, string | null]>([
+    ["a NUL character", "abc\u00001234", null],
+    ["an unpaired surrogate", "abc\uD8001234", null],
+    ["a number", 1234567, null],
+    ["a surrogate pair", "abc \u{1F600}", "abc \u{1F600}"],
+    ["the text unknown", "unknown", "unknown"],
+  ])("commit id with %s: the rollback row keeps the reported status", async (_label, sent, stored) => {
+    vi.mocked(relayRequest).mockResolvedValue({ success: true, commitBefore: sent, commitAfter: sent } as never);
+
+    const res = await appFor({ userId: "user-a", isAdmin: false }).request("/rollback", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ server: "my-server", app: "my-app" }),
+    });
+
+    expect(res.status).toBe(202);
+    await new Promise((r) => setTimeout(r, 0));
+
+    const { data } = mDeploy.update.mock.calls[0][0];
+    expect(data).toMatchObject({ status: "rolled_back", commitBefore: stored, commitAfter: stored });
+  });
+
   it.each<[string, unknown, string | undefined, boolean?]>([
     ["a warning", "history entry for my-app was not saved (EISDIR)", "history entry for my-app was not saved (EISDIR)"],
     ["no field", undefined, undefined],

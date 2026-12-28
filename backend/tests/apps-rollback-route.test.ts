@@ -295,6 +295,48 @@ describe("POST /:name/rollback — agent-relay result shape", () => {
   });
 });
 
+describe("POST /:name/rollback: relay values the database cannot store", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mAppUpsert.mockResolvedValue({ id: "app-a", name: "my-app" });
+    mDeployCreate.mockResolvedValue({ id: "deploy-1", status: "running" });
+    mDeployUpdate.mockResolvedValue({});
+  });
+
+  it.each<[string, unknown, string | null]>([
+    ["a NUL character", "abc\u00001234", null],
+    ["an unpaired surrogate", "abc\uD8001234", null],
+    ["a number", 1234567, null],
+    ["a surrogate pair", "abc \u{1F600}", "abc \u{1F600}"],
+    ["the text unknown", "unknown", "unknown"],
+  ])("commit id with %s: the row keeps the reported status", async (_label, sent, stored) => {
+    mRelay.mockResolvedValueOnce({ success: true, commitBefore: sent, commitAfter: sent });
+
+    const res = await app().request("/servers/srv-a/apps/my-app/rollback", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+
+    expect(res.status).toBe(200);
+    const { data } = mDeployUpdate.mock.calls[0][0];
+    expect(data).toMatchObject({ status: "rolled_back", commitBefore: stored, commitAfter: stored });
+  });
+
+  it("a 4xx relay message is stored cleaned on the failed row", async () => {
+    mRelay.mockRejectedValueOnce(new RelayError("Relay error (400): no\u0000 ref \uD800here \u{1F600}", 400));
+
+    const res = await app().request("/servers/srv-a/apps/my-app/rollback", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+
+    expect(res.status).toBe(400);
+    expect(mDeployUpdate.mock.calls[0][0].data).toEqual({ status: "failed", log: "Relay error (400): no ref here \u{1F600}" });
+  });
+});
+
 // The real reachable failure path: agent-relay answers a non-preflight
 // rollback failure with HTTP 4xx `{ error }` (e.g. "no previous deploy to
 // roll back to"), which relayRequest() turns into a thrown RelayError — it

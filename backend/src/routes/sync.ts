@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { prisma } from "../lib/prisma.js";
 import { relayRequest, RelayError } from "../lib/relay.js";
 import { relayAppPath, InvalidAppNameError } from "../lib/relay-path.js";
+import { storableHealth } from "../lib/storable.js";
 import { findOwnedServer, getActorContext } from "../lib/ownership.js";
 import { denyPrivateServerTargets } from "../lib/target-guard.js";
 import {
@@ -97,12 +98,12 @@ syncRouter.post("/:serverId/sync", async (c) => {
 
         await prisma.app.update({
           where: { id: existing.id },
-          data: { status: newStatus, health: relayApp.health },
+          data: { status: newStatus, health: storableHealth(relayApp.health) },
         });
         updated++;
       } else {
         await prisma.app.create({
-          data: { serverId, name: relayApp.name, path: `/apps/${relayApp.name}`, health: relayApp.health, status: newStatus },
+          data: { serverId, name: relayApp.name, path: `/apps/${relayApp.name}`, health: storableHealth(relayApp.health), status: newStatus },
         });
         created++;
       }

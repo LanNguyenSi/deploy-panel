@@ -639,6 +639,60 @@ describe("streamDeploy: relay response handling", () => {
     });
   });
 
+  // Columns a relay value can break: the write that finishes the deploy would be refused as a whole.
+  // [label, field, sent, stored from the `done` event, stored from the plain answer]
+  const relayValues: Array<[string, "commitBefore" | "commitAfter" | "durationMs", unknown, unknown, unknown]> = [
+    ["a commit id with a NUL character", "commitBefore", "abc\u00001234", null, null],
+    ["a commit id with an unpaired high surrogate", "commitAfter", "abc\uD8001234", null, null],
+    ["a commit id with an unpaired low surrogate", "commitBefore", "abc\uDC001234", null, null],
+    ["a commit id that is a number", "commitAfter", 1234567, null, null],
+    ["a commit id that is an object", "commitBefore", { sha: "abc1234" }, null, null],
+    ["a commit id with a surrogate pair", "commitAfter", "abc \u{1F600}", "abc \u{1F600}", "abc \u{1F600}"],
+    ["an unread commit id", "commitBefore", "unknown", "unknown", "unknown"],
+    ["a null commit id", "commitAfter", null, null, null],
+    ["no commit id", "commitBefore", undefined, undefined, null],
+    ["a duration of zero", "durationMs", 0, 0, 0],
+    ["the largest duration", "durationMs", 2_147_483_647, 2_147_483_647, 2_147_483_647],
+    ["a duration one over the largest", "durationMs", 2_147_483_648, undefined, undefined],
+    ["a negative duration", "durationMs", -1, undefined, undefined],
+    ["a fractional duration", "durationMs", 1.5, undefined, 2],
+    ["a duration that is a string", "durationMs", "5", undefined, undefined],
+  ];
+  const finishShapes: Array<[string, 0 | 1, (field: string, sent: unknown, success: boolean) => Response]> = [
+    ["plain answer", 1, (field, sent, success) => jsonResponse({ result: { success, steps: [], [field]: sent } })],
+    ["stream `done` event", 0, (field, sent, success) => sseResponse(`event: done\ndata: ${JSON.stringify({ success, steps: [], [field]: sent })}\n\n`)],
+  ];
+
+  describe.each(finishShapes)("relay values of the %s", (_shape, column, answer) => {
+    it.each(relayValues)("%s: the deploy ends with the reported status", async (_label, field, sent, fromDone, fromPlain) => {
+      for (const success of [true, false]) {
+        const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(answer(field, sent, success));
+
+        await streamDeploy(baseOpts);
+
+        const { data } = lastCall(mDeployUpdate);
+        expect(data.status).toBe(success ? "success" : "failed");
+        expect(data[field === "durationMs" ? "duration" : field]).toBe(column === 0 ? fromDone : fromPlain);
+        fetchSpy.mockRestore();
+      }
+    });
+  });
+
+  it("a blocked answer stores no value the database cannot take", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      jsonResponse({
+        result: { success: false, blocked: true, preflight: blockedPreflight, durationMs: -1, commitBefore: "a\u0000", commitAfter: "a\uD800" },
+      }),
+    );
+
+    await streamDeploy({ ...baseOpts, previousStatus: "healthy" });
+
+    const { data } = lastCall(mDeployUpdate);
+    expect(data).toMatchObject({ status: "failed", commitBefore: null, commitAfter: null });
+    expect(data.duration).toBeUndefined();
+    fetchSpy.mockRestore();
+  });
+
   describe("status restored after a blocked deploy", () => {
     const blockedSse = () => sseResponse(`event: blocked\ndata: ${JSON.stringify(blockedPreflight)}\n\n`);
     const okLog = JSON.stringify([{ name: "deploy", status: "success", durationMs: 1 }]);

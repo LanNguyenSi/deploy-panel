@@ -120,6 +120,30 @@ describe("recoverBrokenDeploy", () => {
     });
   });
 
+  // The relay entry is matched by id, so its duration does not decide which entry it is.
+  it.each<[string, Record<string, unknown>, string | undefined, number | undefined]>([
+    ["a commitBefore with a NUL character", { commitBefore: "old\u00009999" }, undefined, 140_000],
+    ["a commitBefore with an unpaired surrogate", { commitBefore: "old\uD8009999" }, undefined, 140_000],
+    ["a commitBefore that is a number", { commitBefore: 9999999 }, undefined, 140_000],
+    ["a commitBefore with a surrogate pair", { commitBefore: "old \u{1F600}" }, "old \u{1F600}", 140_000],
+    ["an unread commitBefore", { commitBefore: "unknown" }, "unknown", 140_000],
+    ["the largest duration", { durationMs: 2_147_483_647 }, undefined, 2_147_483_647],
+    ["a duration one over the largest", { durationMs: 2_147_483_648 }, undefined, undefined],
+    ["a negative duration", { durationMs: -1 }, undefined, undefined],
+    ["a duration that is a string", { durationMs: "140000" }, undefined, undefined],
+    ["a blank commitBefore", { commitBefore: "  " }, undefined, 140_000],
+  ])("a recovered success with %s stores only what the database can take", async (_label, over, commitBefore, duration) => {
+    mGate.mockResolvedValue({ healthy: true });
+    mockRelayDetail({ commit: HEAD, recentDeploys: [relayEntry({ deployId: "d1", ...over })] });
+
+    await recoverBrokenDeploy("d1", "a1", "srv-a", "thd", "socket hang up");
+
+    const { data } = lastCall(mDeployUpdate);
+    expect(data.status).toBe("success");
+    expect(data.commitBefore).toBe(commitBefore);
+    expect(data.duration).toBe(duration);
+  });
+
   it("a recovered success whose relay entry has no commitBefore leaves that column alone", async () => {
     mGate.mockResolvedValue({ healthy: true });
 
@@ -448,6 +472,23 @@ describe("recoverBrokenDeploy: a healthy probe needs proof the target was reache
   const recoverRollback = (...args: [] | [string | null | undefined]) =>
     recoverBrokenDeploy("d1", "a1", "srv-a", "thd", "socket hang up", "rollback", args.length ? args[0] : REQUESTED);
   const lastOutput = () => JSON.parse(lastCall(mDeployUpdate).data.log).at(-1).output as string;
+
+  it.each<[string, string, Record<string, unknown>, string]>([
+    ["a deploy commitAfter that is a number", "deploy", { commitAfter: 1234567 }, "records no target commit"],
+    ["a rollback commitAfter that is an object", "rollback", { commitAfter: { sha: HEAD } }, "records no target commit"],
+    ["a rollback commitBefore that is a number", "rollback", { commitBefore: 1234567 }, "records no commit before"],
+    ["a blank deploy commitAfter", "deploy", { commitAfter: "  " }, "records no target commit"],
+    ["a blank rollback commitBefore", "rollback", { commitBefore: "  " }, "records no commit before"],
+  ])("%s in the relay history reads like a missing one", async (_label, kind, over, reason) => {
+    const entry = (kind === "deploy" ? relayEntry : rollbackEntry)({ deployId: "d1", ...over });
+    mockRelayWithHealth({ status: "ok", version: "0.6.0" }, { commit: HEAD, recentDeploys: [entry] });
+
+    // No commit is named for the rollback, so its proof needs both commits of the entry.
+    await (kind === "deploy" ? recoverBrokenDeploy("d1", "a1", "srv-a", "thd", "socket hang up") : recoverRollback(null));
+
+    expect(lastCall(mDeployUpdate).data.status).toBe("interrupted");
+    expect(lastOutput()).toContain(reason);
+  });
 
   it("real rollback success on a relay that is not id-capable: one rollback entry on HEAD == requested commit -> success, lastDeployAt moves", async () => {
     mockRelayWithHealth({ status: "ok" }, { commit: HEAD, recentDeploys: [rollbackEntry()] });
