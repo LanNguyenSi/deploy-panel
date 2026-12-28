@@ -686,11 +686,14 @@ describe("POST /servers/:id/install-relay (re-install): exit code of the install
     }
   });
 
-  it("the audit target names a host with a user and password part by the host alone", async () => {
+  it.each([
+    { exitCode: 0, action: "server.reinstall-relay.success" },
+    { exitCode: 1, action: "server.reinstall-relay.failed" },
+  ])("$action names a host with a user and password part by the host alone", async ({ exitCode, action }) => {
     mServer.findUnique.mockResolvedValue({ ...ROW, host: "root:secret-pw@a.example" });
-    mockSshOk({ stdout: "", exitCode: 1 });
+    mockSshOk({ stdout: installOkOutput("tok"), exitCode });
     await run();
-    expect(vi.mocked(prisma.auditLog.create).mock.calls.map((c) => c[0].data.target)).toEqual(["a (a.example)"]);
+    expect(vi.mocked(prisma.auditLog.create).mock.calls.map((c) => [c[0].data.action, c[0].data.target])).toEqual([[action, "a (a.example)"]]);
   });
 
   it("empty output + exit 97: installer_fetch_failed with curl's line, nothing stored", async () => {

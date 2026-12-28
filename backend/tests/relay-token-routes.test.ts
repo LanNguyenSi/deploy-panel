@@ -201,6 +201,11 @@ describe("PATCH /api/servers/:id audit entry", () => {
       detail: "host: a.example -> b.example (userinfo changed)",
     },
     {
+      name: "host that parses as a URL with part of the password in its path",
+      body: { host: "http:se/kret@b.example" },
+      detail: "host: a.example -> b.example (userinfo changed)",
+    },
+    {
       name: "userinfo and path of the relay URL changed together",
       body: { relayUrl: "https://user:secret-pw@relay.example.com/other" },
       detail:
@@ -275,9 +280,10 @@ describe("PATCH /api/servers/:id audit entry", () => {
       detail: "relayUrl: https://relay.example.com/base -> new.example.com:3001 (userinfo changed)",
     },
     {
-      name: "an @ in the path is no userinfo",
+      // Indistinguishable from a password with a "/" in it, so it is cut too.
+      name: "an @ in the path is cut like userinfo",
       body: { relayUrl: "https://new.example.com/a@b" },
-      detail: "relayUrl: https://new.example.com/old -> https://new.example.com/a@b",
+      detail: "relayUrl: https://new.example.com/old -> b (userinfo changed)",
       before: () => ({ ...row(null), relayUrl: "https://new.example.com/old" }),
     },
     {
@@ -399,5 +405,22 @@ describe("audit target of a host with a user and password part", () => {
     expect(res.ok).toBe(true);
     const entries = vi.mocked(prisma.auditLog.create).mock.calls.map((c) => [c[0].data.action, c[0].data.target]);
     expect(entries).toEqual([[action, "a (a.example)"]]);
+  });
+});
+
+describe("audit target: what is kept of a host", () => {
+  it.each([
+    { host: "a.example", shown: "a.example" },
+    { host: "root:secret-pw@a.example", shown: "a.example" },
+    { host: "https://user:secret-pw@a.example/base", shown: "https://a.example/base" },
+    // Parsed as a URL, these leave part of the password behind the "host".
+    { host: "http:se/kret@a.example", shown: "a.example" },
+    { host: "http://u:12/ss@a.example", shown: "a.example" },
+  ])("$host is shown as $shown", async ({ host, shown }) => {
+    mServer.findUnique.mockResolvedValue(null);
+    mServer.create.mockResolvedValue({ ...row(null), host });
+    const res = await appFor().request("/servers", asJson("POST", { name: "a", host }));
+    expect(res.status).toBe(201);
+    expect(vi.mocked(prisma.auditLog.create).mock.calls[0]?.[0].data.target).toBe(`a (${shown})`);
   });
 });

@@ -1,11 +1,11 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import { validatedJson } from "../lib/validator.js";
 import { urlV3 } from "../lib/zod-url.js";
 import { isStorableText, unstorableMessage } from "../lib/storable.js";
 import { prisma } from "../lib/prisma.js";
-import { audit, getActor, getActorUserId } from "../lib/audit.js";
+import { audit as writeAuditLog, getActor, getActorUserId } from "../lib/audit.js";
 import {
   findOwnedServer,
   getActorContext,
@@ -81,7 +81,10 @@ function splitUserinfo(value: string): { userinfo: string; shown: string } {
       const userinfo = url.password ? `${url.username}:${url.password}` : url.username;
       url.username = "";
       url.password = "";
-      return { userinfo, shown: url.toString() };
+      const shown = url.toString();
+      // An "@" left after the host means the parser read part of a password as
+      // host or path (`http:pa/ss@host`): cut below.
+      if (!shown.includes("@")) return { userinfo, shown };
     }
   } catch {
     // Not a URL: cut below.
@@ -90,10 +93,21 @@ function splitUserinfo(value: string): { userinfo: string; shown: string } {
   return { userinfo: value.slice(0, at), shown: value.slice(at + 1) };
 }
 
-/** The audit target of a server: its host without userinfo, after the name when it has a row. */
-function auditTarget(host: string, name?: string): string {
-  const { shown } = splitUserinfo(host);
-  return name === undefined ? shown : `${name} (${shown})`;
+/**
+ * Writes the audit entry of a server route. The target is built here and only
+ * here: the host without userinfo, after the name when the server has one.
+ * Named `audit` with the action first: the frontend's action contract test
+ * reads the action literals of the calls with that name.
+ */
+function audit(
+  action: string,
+  c: Context,
+  server: { host: string; name?: string },
+  detail?: string,
+): Promise<void> {
+  const { shown } = splitUserinfo(server.host);
+  const target = server.name === undefined ? shown : `${server.name} (${shown})`;
+  return writeAuditLog(action, target, detail, getActor(c), getActorUserId(c));
 }
 
 /**
@@ -228,7 +242,7 @@ serversRouter.post("/", validatedJson(createServerSchema), async (c) => {
       userId: ownerUserId,
     },
   });
-  audit("server.create", auditTarget(server.host, server.name), undefined, getActor(c), getActorUserId(c));
+  audit("server.create", c, server);
   return c.json({ server: sanitizeServer(server) }, 201);
 });
 
@@ -292,13 +306,7 @@ serversRouter.patch("/:id", validatedJson(updateServerSchema), async (c) => {
       data: { ...data, ...(sealedToken !== undefined ? { relayToken: sealedToken } : {}) },
     });
     if (changes) {
-      await audit(
-        "server.update",
-        auditTarget(server.host, server.name),
-        changes,
-        getActor(c),
-        getActorUserId(c),
-      );
+      await audit("server.update", c, server, changes);
     }
     return c.json({ server: sanitizeServer(server) });
   } catch {
@@ -315,7 +323,7 @@ serversRouter.delete("/:id", async (c) => {
 
   try {
     const server = await prisma.server.delete({ where: { id } });
-    audit("server.delete", auditTarget(server.host, server.name), undefined, getActor(c), getActorUserId(c));
+    audit("server.delete", c, server);
     return c.json({ deleted: true });
   } catch {
     return c.json({ error: "not_found" }, 404);
@@ -632,7 +640,6 @@ serversRouter.post("/probe-vps", async (c) => {
     }
   }
 
-  const target = auditTarget(input.host);
   try {
     const outcome = await probeVps({
       guardTarget: connectGuardRequiredForActor(actor),
@@ -650,10 +657,9 @@ serversRouter.post("/probe-vps", async (c) => {
     });
     await audit(
       "server.probe-vps.success",
-      target,
+      c,
+      { host: input.host },
       `mode=${outcome.probe.suggestedMode} port80=${outcome.probe.port80.kind}`,
-      getActor(c),
-      getActorUserId(c),
     );
     return c.json({
       probe: outcome.probe,
@@ -671,13 +677,7 @@ serversRouter.post("/probe-vps", async (c) => {
     } else if (err instanceof SshError) {
       kind = err.kind;
     }
-    await audit(
-      "server.probe-vps.failed",
-      target,
-      kind,
-      getActor(c),
-      getActorUserId(c),
-    );
+    await audit("server.probe-vps.failed", c, { host: input.host }, kind);
     return c.json({ error: kind, message }, 502);
   }
 });
@@ -781,7 +781,6 @@ serversRouter.post("/install-relay", async (c) => {
   activeInstalls.add(actorKey);
 
   const startTime = Date.now();
-  const hostTarget = auditTarget(input.host);
   return streamSSE(c, async (stream) => {
     const outputRelay = createProgressRelay(stream);
     // Collect the full stdout so we can parse URL + Token from it
@@ -850,13 +849,7 @@ serversRouter.post("/install-relay", async (c) => {
       if (!sshResult.finished) throw new SshTimeoutError(INSTALL_TIMEOUT_MS);
       const exitError = classifyInstallExit(sshResult.exitCode, lastStderrLine);
       if (exitError) {
-        await audit(
-          "server.install-relay.failed",
-          hostTarget,
-          exitError.kind,
-          getActor(c),
-          getActorUserId(c),
-        );
+        await audit("server.install-relay.failed", c, { host: input.host }, exitError.kind);
         await outputRelay.writeFinal({
           event: "error",
           data: JSON.stringify({ kind: exitError.kind, message: exitError.message }),
@@ -866,13 +859,7 @@ serversRouter.post("/install-relay", async (c) => {
 
       const parsedOutput = parseInstallOutput(stdoutBuffer);
       if (!parsedOutput.ok) {
-        await audit(
-          "server.install-relay.failed",
-          hostTarget,
-          parsedOutput.error.kind,
-          getActor(c),
-          getActorUserId(c),
-        );
+        await audit("server.install-relay.failed", c, { host: input.host }, parsedOutput.error.kind);
         await outputRelay.writeFinal({
           event: "error",
           data: JSON.stringify({
@@ -893,7 +880,7 @@ serversRouter.post("/install-relay", async (c) => {
       if (!relayCheck.ok) {
         const unusable = relayCheck.reason === "unparsable";
         const kind = unusable ? "relay_url_invalid" : "private_host";
-        await audit("server.install-relay.failed", hostTarget, kind, getActor(c), getActorUserId(c));
+        await audit("server.install-relay.failed", c, { host: input.host }, kind);
         await outputRelay.writeFinal({
           event: "error",
           data: JSON.stringify({ kind, message: installerRelayUrlMessage(unusable) }),
@@ -927,10 +914,9 @@ serversRouter.post("/install-relay", async (c) => {
       });
       await audit(
         "server.install-relay.success",
-        auditTarget(server.host, server.name),
+        c,
+        server,
         `took ${Math.round((Date.now() - startTime) / 1000)}s`,
-        getActor(c),
-        getActorUserId(c),
       );
       await outputRelay.writeFinal({
         event: "done",
@@ -958,13 +944,7 @@ serversRouter.post("/install-relay", async (c) => {
       } else if (err instanceof SshError) {
         kind = err.kind;
       }
-      await audit(
-        "server.install-relay.failed",
-        hostTarget,
-        kind,
-        getActor(c),
-        getActorUserId(c),
-      );
+      await audit("server.install-relay.failed", c, { host: input.host }, kind);
       await outputRelay.writeFinal({
         event: "error",
         data: JSON.stringify({ kind, message }),
@@ -1061,7 +1041,6 @@ serversRouter.post("/:id/install-relay", async (c) => {
   activeInstalls.add(actorKey);
 
   const startTime = Date.now();
-  const targetLabel = auditTarget(server.host, server.name);
   return streamSSE(c, async (stream) => {
     const outputRelay = createProgressRelay(stream);
     let stdoutBuffer = "";
@@ -1232,13 +1211,7 @@ serversRouter.post("/:id/install-relay", async (c) => {
         // 97: the download failed before the installer and before the .env
         // removal, so the VPS still holds its token.
         if (exitError.kind !== "installer_fetch_failed") await keepRotatedTokenAfterFailure();
-        await audit(
-          "server.reinstall-relay.failed",
-          targetLabel,
-          exitError.kind,
-          getActor(c),
-          getActorUserId(c),
-        );
+        await audit("server.reinstall-relay.failed", c, server, exitError.kind);
         await outputRelay.writeFinal({
           event: "error",
           data: JSON.stringify({ kind: exitError.kind, message: exitError.message }),
@@ -1249,13 +1222,7 @@ serversRouter.post("/:id/install-relay", async (c) => {
       const parsedOutput = parseInstallOutput(stdoutBuffer);
       if (!parsedOutput.ok) {
         await keepRotatedTokenAfterFailure();
-        await audit(
-          "server.reinstall-relay.failed",
-          targetLabel,
-          parsedOutput.error.kind,
-          getActor(c),
-          getActorUserId(c),
-        );
+        await audit("server.reinstall-relay.failed", c, server, parsedOutput.error.kind);
         await outputRelay.writeFinal({
           event: "error",
           data: JSON.stringify({
@@ -1320,13 +1287,7 @@ serversRouter.post("/:id/install-relay", async (c) => {
       if (!relayCheck.ok) {
         const unusable = relayCheck.reason === "unparsable";
         const kind = unusable ? "relay_url_invalid" : "private_host";
-        await audit(
-          "server.reinstall-relay.failed",
-          targetLabel,
-          kind,
-          getActor(c),
-          getActorUserId(c),
-        );
+        await audit("server.reinstall-relay.failed", c, server, kind);
         await outputRelay.writeFinal({
           event: "error",
           data: JSON.stringify({ kind, message: installerRelayUrlMessage(unusable) }),
@@ -1395,13 +1356,7 @@ serversRouter.post("/:id/install-relay", async (c) => {
       ]
         .filter(Boolean)
         .join(" ");
-      await audit(
-        "server.reinstall-relay.success",
-        targetLabel,
-        auditDetail,
-        getActor(c),
-        getActorUserId(c),
-      );
+      await audit("server.reinstall-relay.success", c, server, auditDetail);
       await outputRelay.writeFinal({
         event: "done",
         data: JSON.stringify({
@@ -1430,13 +1385,7 @@ serversRouter.post("/:id/install-relay", async (c) => {
             "Host key does not match the fingerprint captured on first install. Was the VPS rebuilt? Delete this server and onboard it again to re-TOFU.";
         }
       }
-      await audit(
-        "server.reinstall-relay.failed",
-        targetLabel,
-        kind,
-        getActor(c),
-        getActorUserId(c),
-      );
+      await audit("server.reinstall-relay.failed", c, server, kind);
       await outputRelay.writeFinal({
         event: "error",
         data: JSON.stringify({ kind, message }),
@@ -1582,7 +1531,6 @@ serversRouter.post("/:id/update-relay-image", async (c) => {
   activeInstalls.add(actorKey);
 
   const startTime = Date.now();
-  const targetLabel = auditTarget(server.host, server.name);
   return streamSSE(c, async (stream) => {
     const outputRelay = createProgressRelay(stream);
     let stdoutBuffer = "";
@@ -1684,13 +1632,7 @@ serversRouter.post("/:id/update-relay-image", async (c) => {
           "`Update Relay Image` only works with image-based compose. " +
           "Options: (a) Edit the compose file to use `image: ghcr.io/lannguyensi/agent-relay:latest` and re-run; " +
           "(b) use `Re-install Relay` to regenerate the compose from install.sh's template.";
-        await audit(
-          "server.update-relay-image.failed",
-          targetLabel,
-          kind,
-          getActor(c),
-          getActorUserId(c),
-        );
+        await audit("server.update-relay-image.failed", c, server, kind);
         await outputRelay.writeFinal({
           event: "error",
           data: JSON.stringify({ kind, message }),
@@ -1745,13 +1687,7 @@ serversRouter.post("/:id/update-relay-image", async (c) => {
         const kind = "update_failed";
         const message =
           "docker compose pull/up failed — see stderr above. If /opt/agent-relay is missing, the relay was never installed or was wiped; run 'Re-install Relay' to bootstrap it.";
-        await audit(
-          "server.update-relay-image.failed",
-          targetLabel,
-          `exit=${result.exitCode}`,
-          getActor(c),
-          getActorUserId(c),
-        );
+        await audit("server.update-relay-image.failed", c, server, `exit=${result.exitCode}`);
         await outputRelay.writeFinal({
           event: "error",
           data: JSON.stringify({ kind, message }),
@@ -1821,13 +1757,7 @@ serversRouter.post("/:id/update-relay-image", async (c) => {
       ]
         .filter(Boolean)
         .join(" ");
-      await audit(
-        "server.update-relay-image.success",
-        targetLabel,
-        auditDetail,
-        getActor(c),
-        getActorUserId(c),
-      );
+      await audit("server.update-relay-image.success", c, server, auditDetail);
       await outputRelay.writeFinal({
         event: "done",
         data: JSON.stringify({
@@ -1849,13 +1779,7 @@ serversRouter.post("/:id/update-relay-image", async (c) => {
             "Host key does not match the fingerprint captured on first install. Was the VPS rebuilt? Run 'Re-install Relay' to re-establish trust.";
         }
       }
-      await audit(
-        "server.update-relay-image.failed",
-        targetLabel,
-        kind,
-        getActor(c),
-        getActorUserId(c),
-      );
+      await audit("server.update-relay-image.failed", c, server, kind);
       await outputRelay.writeFinal({
         event: "error",
         data: JSON.stringify({ kind, message }),
@@ -1938,9 +1862,6 @@ serversRouter.post("/:id/relay-self-update", async (c) => {
   activeInstalls.add(selfUpdateKey);
 
   const startTime = Date.now();
-  const targetLabel = auditTarget(server.host, server.name);
-  const actorName = getActor(c);
-  const actorUserId = getActorUserId(c);
 
   type RecordCtx = {
     previousRevision: string | null;
@@ -1961,10 +1882,9 @@ serversRouter.post("/:id/relay-self-update", async (c) => {
       const durationSec = Math.round((Date.now() - startTime) / 1000);
       await audit(
         "server.relay-self-update.success",
-        targetLabel,
+        c,
+        server!,
         `took ${durationSec}s rev=${finalRevision?.slice(0, 7) ?? "unknown"} (relay record)`,
-        actorName,
-        actorUserId,
       );
       return c.json({
         status: "online",
@@ -1984,13 +1904,7 @@ serversRouter.post("/:id/relay-self-update", async (c) => {
       relayOutdated: computeRelayOutdated(ctx.relayRevision, effectiveLatest),
     };
     if (outcome.kind === "failed") {
-      await audit(
-        "server.relay-self-update.failed",
-        targetLabel,
-        "relay_reported_failed",
-        actorName,
-        actorUserId,
-      );
+      await audit("server.relay-self-update.failed", c, server!, "relay_reported_failed");
       return c.json(
         {
           error: "self_update_failed",
@@ -2002,13 +1916,7 @@ serversRouter.post("/:id/relay-self-update", async (c) => {
       );
     }
     // in_progress / unverified: not a failure, the outcome is not known yet.
-    await audit(
-      "server.relay-self-update.pending",
-      targetLabel,
-      outcome.relayStatus,
-      actorName,
-      actorUserId,
-    );
+    await audit("server.relay-self-update.pending", c, server!, outcome.relayStatus);
     return c.json(
       {
         status: "pending",
@@ -2064,13 +1972,7 @@ serversRouter.post("/:id/relay-self-update", async (c) => {
           relayRevision: null,
         });
         if (fromRecord) return fromRecord;
-        await audit(
-          "server.relay-self-update.failed",
-          targetLabel,
-          "trigger_timeout",
-          actorName,
-          actorUserId,
-        );
+        await audit("server.relay-self-update.failed", c, server, "trigger_timeout");
         return c.json(
           {
             error: "self_update_failed",
@@ -2089,13 +1991,7 @@ serversRouter.post("/:id/relay-self-update", async (c) => {
           source: "action",
         });
       }
-      await audit(
-        "server.relay-self-update.failed",
-        targetLabel,
-        "trigger_unreachable",
-        actorName,
-        actorUserId,
-      );
+      await audit("server.relay-self-update.failed", c, server, "trigger_unreachable");
       return c.json(
         {
           error: "self_update_failed",
@@ -2120,13 +2016,7 @@ serversRouter.post("/:id/relay-self-update", async (c) => {
           : null;
 
     if (triggerRes.status === 409) {
-      await audit(
-        "server.relay-self-update.failed",
-        targetLabel,
-        "relay_busy",
-        actorName,
-        actorUserId,
-      );
+      await audit("server.relay-self-update.failed", c, server, "relay_busy");
       return c.json(
         {
           error: "conflict",
@@ -2144,13 +2034,7 @@ serversRouter.post("/:id/relay-self-update", async (c) => {
         typeof triggerBody?.kind === "string"
           ? triggerBody.kind
           : "unsupported_compose";
-      await audit(
-        "server.relay-self-update.failed",
-        targetLabel,
-        kind,
-        actorName,
-        actorUserId,
-      );
+      await audit("server.relay-self-update.failed", c, server, kind);
       return c.json(
         {
           error: "self_update_refused",
@@ -2174,13 +2058,7 @@ serversRouter.post("/:id/relay-self-update", async (c) => {
       // A 401/403 on the pre-trigger probe means the relay is up and rejects the
       // stored token: the operator must fix the token, not recover over SSH.
       if (previousProbe.failureStatus === "auth") {
-        await audit(
-          "server.relay-self-update.failed",
-          targetLabel,
-          "auth",
-          actorName,
-          actorUserId,
-        );
+        await audit("server.relay-self-update.failed", c, server, "auth");
         return c.json(
           {
             error: "self_update_failed",
@@ -2190,13 +2068,7 @@ serversRouter.post("/:id/relay-self-update", async (c) => {
           502,
         );
       }
-      await audit(
-        "server.relay-self-update.failed",
-        targetLabel,
-        "relay_down",
-        actorName,
-        actorUserId,
-      );
+      await audit("server.relay-self-update.failed", c, server, "relay_down");
       return c.json(
         {
           error: "self_update_failed",
@@ -2208,13 +2080,7 @@ serversRouter.post("/:id/relay-self-update", async (c) => {
     }
 
     if (triggerRes.status === 404 || triggerRes.status === 405) {
-      await audit(
-        "server.relay-self-update.failed",
-        targetLabel,
-        "self_update_unsupported",
-        actorName,
-        actorUserId,
-      );
+      await audit("server.relay-self-update.failed", c, server, "self_update_unsupported");
       return c.json(
         {
           error: "self_update_refused",
@@ -2228,13 +2094,7 @@ serversRouter.post("/:id/relay-self-update", async (c) => {
 
     // The health probe answered before the trigger, so the relay is up; only the self-update failed.
     if (!triggerRes.ok) {
-      await audit(
-        "server.relay-self-update.failed",
-        targetLabel,
-        `http_${triggerRes.status}`,
-        actorName,
-        actorUserId,
-      );
+      await audit("server.relay-self-update.failed", c, server, `http_${triggerRes.status}`);
       return c.json(
         {
           error: "self_update_failed",
@@ -2314,13 +2174,7 @@ serversRouter.post("/:id/relay-self-update", async (c) => {
       });
       if (fromRecord) return fromRecord;
       const kind = lastProbe.online ? "revision_unchanged" : "health_timeout";
-      await audit(
-        "server.relay-self-update.failed",
-        targetLabel,
-        kind,
-        actorName,
-        actorUserId,
-      );
+      await audit("server.relay-self-update.failed", c, server, kind);
       const relayRevision = lastProbe.online ? lastProbe.revision : null;
       const effectiveLatest = targetRevision ?? latestRevision;
       return c.json(
@@ -2352,10 +2206,9 @@ serversRouter.post("/:id/relay-self-update", async (c) => {
     const durationSec = Math.round((Date.now() - startTime) / 1000);
     await audit(
       "server.relay-self-update.success",
-      targetLabel,
+      c,
+      server,
       `took ${durationSec}s rev=${finalRevision?.slice(0, 7) ?? "unknown"}`,
-      actorName,
-      actorUserId,
     );
 
     return c.json({

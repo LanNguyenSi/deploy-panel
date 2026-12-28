@@ -99,7 +99,7 @@ Every deploy row stores a `kind` (`kind String @default("deploy")` in `backend/p
 |--------|---------------|--------------------------------------------------------------------|
 | GET    | `/api/audit`  | List audit log entries. Supports `action`, `limit` (default 100, max 500) and `offset`; response includes `total`. Non-admin callers see only their own entries. |
 
-An entry of a server route that takes its `target` from a host names the host without its user and password part (`user:password@`). Entries written by an earlier version keep the target they were stored with.
+An entry of a server route that takes its `target` from a host names the host without its user and password part (`user:password@`). A host or relay URL with an `@` after its host part, in the path for instance, is shown from the last `@` on, because it cannot be told from a password that holds a `/`. Entries written by an earlier version keep the target they were stored with.
 
 ## Scheduled deploys
 
