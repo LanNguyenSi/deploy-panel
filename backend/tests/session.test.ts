@@ -203,8 +203,40 @@ describe("cookieValues", () => {
     ["a value that contains =", `${NAME}=a=b`, ["a=b"]],
   ];
 
-  it.each<Row>([...GRID, ...OTHER_HEADERS])("%s", (_label, header, values) => {
+  // Far longer than any run of the grid, so that a bound on the scan shows.
+  const LONG_RUN = " \t".repeat(8192);
+  const VERBATIM: Row[] = [
+    ["a run of 16384 spaces and tabs at both ends", `${LONG_RUN}${NAME}=v1${LONG_RUN}`, ["v1"]],
+    ["a trailing ;", `${NAME}=v1;`, ["v1"]],
+    ["a percent sequence", `${NAME}=a%20b%3Bc`, ["a%20b%3Bc"]],
+    ["a quoted value", `${NAME}="v1"`, [`"v1"`]],
+  ];
+
+  it.each<Row>([...GRID, ...OTHER_HEADERS, ...VERBATIM])("%s", (_label, header, values) => {
     expect(cookieValues(header, NAME)).toEqual(values);
+  });
+
+  // The strip rule over every code unit: one loop that collects what differs,
+  // not one row per unit.
+  it("strips only spaces and tabs, for every code unit before the name and after the value", () => {
+    const mismatches: string[] = [];
+    for (let code = 0; code <= 0xffff; code++) {
+      const unit = String.fromCharCode(code);
+      const stripped = unit === " " || unit === "\t";
+      // ";" separates pairs, so it leaves the pair on either side whole.
+      const separates = unit === ";";
+      const cases: [string, string, string[]][] = [
+        ["before the name", `${unit}${NAME}=v1`, stripped || separates ? ["v1"] : []],
+        ["after the value", `${NAME}=v1${unit}`, stripped || separates ? ["v1"] : [`v1${unit}`]],
+      ];
+      for (const [place, header, expected] of cases) {
+        const values = cookieValues(header, NAME);
+        if (JSON.stringify(values) !== JSON.stringify(expected)) {
+          mismatches.push(`U+${code.toString(16).padStart(4, "0")} ${place}: ${JSON.stringify(values)}`);
+        }
+      }
+    }
+    expect(mismatches).toEqual([]);
   });
 });
 

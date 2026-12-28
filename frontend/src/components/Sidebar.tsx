@@ -44,6 +44,7 @@ export default function Sidebar() {
   const drawerRef = useRef<HTMLDivElement>(null);
   const menuBtnRef = useRef<HTMLButtonElement>(null);
   const barRef = useRef<HTMLElement>(null);
+  const logoutBtnRef = useRef<HTMLButtonElement>(null);
   const wasOpenRef = useRef(false);
   // The drawer's entry in the keyboard layer stack while it is open.
   const layerRef = useRef<Layer | null>(null);
@@ -171,6 +172,12 @@ export default function Sidebar() {
       menuBtnRef.current?.focus();
     }
   }, [drawerOpen, isMobile]);
+
+  // The logout alert renders above the button and pushes it down: on a short
+  // screen the sidebar scrolls so the button stays in view for the next try.
+  useEffect(() => {
+    if (logoutFailed) logoutBtnRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [logoutFailed]);
 
   // Close mobile sidebar on route change
   useEffect(() => { closeMobile(); }, [pathname, closeMobile]);
@@ -332,7 +339,7 @@ export default function Sidebar() {
             </p>
           )}
           {/* Logout — arrow exiting a box */}
-          <button onClick={handleLogout} className="sidebar-link sidebar-logout">
+          <button ref={logoutBtnRef} onClick={handleLogout} className="sidebar-link sidebar-logout">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <path d="M6 14H3a1 1 0 01-1-1V3a1 1 0 011-1h3M11 11l3-3-3-3M14 8H6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
             </svg>

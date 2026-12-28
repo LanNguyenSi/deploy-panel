@@ -3,7 +3,7 @@ import { hydrateRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { useState, type ReactNode } from "react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import Sidebar from "./Sidebar";
 import { ConfirmProvider, useConfirm } from "./ConfirmDialog";
 
@@ -837,8 +837,17 @@ describe("Sidebar logout", () => {
     }
   });
 
-  it("the alert stays until the next attempt, which removes it while it runs and decides anew", async () => {
+  it("the alert stays until the next attempt, which removes it while it runs and decides anew; each failure scrolls the button into view", async () => {
     mockViewport(false);
+    // jsdom has no scrollIntoView: record what was scrolled, and whether the
+    // alert (which moves the button) was already there.
+    const scrolls: { target: Element; options: unknown; alertShown: boolean }[] = [];
+    Element.prototype.scrollIntoView = function (this: Element, options?: unknown) {
+      scrolls.push({ target: this, options, alertShown: screen.queryByRole("alert") !== null });
+    };
+    onTestFinished(() => {
+      delete (Element.prototype as Partial<Element>).scrollIntoView;
+    });
     const fetchMock = stubFetch();
     let answerSecond: (response: { ok: boolean; status: number }) => void = () => {};
     fetchMock
@@ -848,9 +857,12 @@ describe("Sidebar logout", () => {
     const user = userEvent.setup();
     render(<Sidebar />);
     const logout = screen.getByRole("button", { name: "Logout" });
+    const scroll = { target: logout, options: { block: "nearest" }, alertShown: true };
+    expect(scrolls).toEqual([]);
 
     await user.click(logout);
     expect(await screen.findByRole("alert")).toHaveTextContent(ALERT);
+    await waitFor(() => expect(scrolls).toEqual([scroll]));
 
     // Second attempt, not answered yet: the alert of the first one is gone.
     await user.click(logout);
@@ -860,11 +872,13 @@ describe("Sidebar logout", () => {
     // It fails too: the alert is back and nothing navigated.
     answerSecond({ ok: false, status: 403 });
     expect(await screen.findByRole("alert")).toHaveTextContent(ALERT);
+    await waitFor(() => expect(scrolls).toEqual([scroll, scroll]));
     expect(pushMock).not.toHaveBeenCalled();
 
     // Third attempt succeeds: no alert, and the panel goes to /login.
     await user.click(logout);
     await waitFor(() => expect(pushMock).toHaveBeenCalledWith("/login"));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(scrolls).toHaveLength(2);
   });
 });
