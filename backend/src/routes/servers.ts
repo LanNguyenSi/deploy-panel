@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import { validatedJson } from "../lib/validator.js";
@@ -68,6 +68,22 @@ function sanitizeServer(server: any) {
  * four routes that open SSH) is used up.
  */
 const SSH_QUOTA_EXCEEDED = { error: "rate_limited", message: "SSH rate limit exceeded; retry shortly" };
+
+/**
+ * Where a server's relay is (`host`, `relayUrl`, and the installer that writes
+ * them) is changed only with a panel login or PANEL_TOKEN: a route that does
+ * either refuses a request this is true for, an admin key included. No authType
+ * (development without PANEL_TOKEN) counts as the panel token.
+ */
+function isApiKeyRequest(c: Context): boolean {
+  return (c as any).get("authType") === "api_key";
+}
+
+const PANEL_AUTH_REQUIRED = {
+  error: "panel_auth_required",
+  message:
+    "an API key cannot change a server's host or relay URL or run the relay installer; use a panel login or PANEL_TOKEN",
+};
 
 /**
  * Whether storing `next` ("" stores none) changes the relay token. Compared in
@@ -209,17 +225,18 @@ serversRouter.patch("/:id", validatedJson(updateServerSchema), async (c) => {
   const owned = await findOwnedServer(actor, id);
   if (!owned) return c.json({ error: "not_found" }, 404);
   const data = c.req.valid("json");
+  // Resending a stored value does not move the relay.
+  const movesRelay =
+    (data.relayUrl !== undefined && data.relayUrl !== owned.relayUrl) ||
+    (data.host !== undefined && data.host !== owned.host);
+  const apiKey = isApiKeyRequest(c);
+  if (apiKey && movesRelay) return c.json(PANEL_AUTH_REQUIRED, 403);
 
   // A server listed in TRUSTED_RELAY_SERVER_IDS keeps the host and relayUrl
   // the operator set: its use sites skip the private-target check, so a
   // non-admin owner must not be able to move it (for instance to a name whose
   // DNS they later repoint). Resending the stored value is a no-op and passes.
-  if (
-    !actor.isAdmin &&
-    isTrustedRelayServer(owned.id) &&
-    ((data.relayUrl !== undefined && data.relayUrl !== owned.relayUrl) ||
-      (data.host !== undefined && data.host !== owned.host))
-  ) {
+  if (!actor.isAdmin && isTrustedRelayServer(owned.id) && movesRelay) {
     return c.json(
       {
         error: "trusted_server_locked",
@@ -259,7 +276,13 @@ serversRouter.patch("/:id", validatedJson(updateServerSchema), async (c) => {
   try {
     const server = await prisma.server.update({
       where: { id },
-      data: { ...data, ...(sealedToken !== undefined ? { relayToken: sealedToken } : {}) },
+      data: {
+        ...data,
+        // An API key's write carries neither field, so a stored value it
+        // resends cannot overwrite one changed since `owned` was read.
+        ...(apiKey ? { host: undefined, relayUrl: undefined } : {}),
+        ...(sealedToken !== undefined ? { relayToken: sealedToken } : {}),
+      },
     });
     if (changes) {
       await audit("server.update", c, server, changes);
@@ -643,10 +666,11 @@ serversRouter.post("/probe-vps", async (c) => {
 // create the Server row. Streams the installer output as SSE so the
 // wizard can show a live progress view.
 //
-// Authorization: any authenticated actor. Non-admin actors land their
-// new server with `userId = actor.userId` so it's only visible to them
-// (mirrors how the re-install / deploy / env routes already work).
-// Admins keep landing rows with `userId = null` (admin-shared fleet).
+// Authorization: a panel login or PANEL_TOKEN; an API key is refused
+// (`isApiKeyRequest`). Non-admin actors land their new server with
+// `userId = actor.userId` so it's only visible to them (mirrors how the
+// re-install / deploy / env routes already work). Admins keep landing rows
+// with `userId = null` (admin-shared fleet).
 //
 // Security posture (see agent-tasks 252556e3):
 // - Credentials live in the zod-parsed body for the scope of this
@@ -661,6 +685,7 @@ serversRouter.post("/install-relay", async (c) => {
   if (!actor.isAdmin && !actor.userId) {
     return c.json({ error: "forbidden", message: "auth required" }, 403);
   }
+  if (isApiKeyRequest(c)) return c.json(PANEL_AUTH_REQUIRED, 403);
 
   let body: unknown;
   try {
@@ -924,7 +949,7 @@ export const reinstallRelaySchema = z
 
 // POST /api/servers/:id/install-relay — re-install against an already-
 // registered server. Mirrors the first-install flow (same SSH exec, same
-// output parsing) but:
+// output parsing, same refusal of an API key) but:
 //   - Operates on an existing Server row (ownership gate, no create).
 //   - Pins the host-key fingerprint from DB when present (legacy rows
 //     without one fall back to TOFU and capture for next time).
@@ -941,6 +966,7 @@ serversRouter.post("/:id/install-relay", async (c) => {
   const actor = getActorContext(c);
   const server = await findOwnedServer(actor, c.req.param("id"));
   if (!server) return c.json({ error: "not_found" }, 404);
+  if (isApiKeyRequest(c)) return c.json(PANEL_AUTH_REQUIRED, 403);
 
   // SSH-only route: the host is the target. The row may predate the
   // registration check, so re-check here before any SSH.

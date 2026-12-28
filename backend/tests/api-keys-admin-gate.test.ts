@@ -27,6 +27,9 @@ vi.mock("../src/lib/prisma.js", () => ({
       // A public address literal: the non-admin target guard looks nothing up.
       findUnique: vi.fn().mockResolvedValue({ id: "srv-1", userId: "user-9", name: "srv-1", relayUrl: "https://93.184.215.14" }),
       findFirst: vi.fn().mockResolvedValue({ id: "srv-1", userId: "user-9", name: "srv-1", relayUrl: "https://93.184.215.14" }),
+      create: vi.fn(),
+      update: vi.fn(),
+      delete: vi.fn(),
     },
     app: {
       findUnique: vi.fn().mockResolvedValue({ id: "app-1" }),
@@ -52,6 +55,11 @@ vi.mock("../src/lib/relay.js", async (importOriginal) => {
   return { ...actual, relayRequest: vi.fn(async () => ({ entries })) };
 });
 
+vi.mock("../src/services/ssh-executor.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/services/ssh-executor.js")>();
+  return { ...actual, executeSshCommand: vi.fn() };
+});
+
 vi.mock("../src/config/index.js", () => ({
   config: {
     NODE_ENV: "test",
@@ -71,6 +79,7 @@ import { audit } from "../src/lib/audit.js";
 import { createApp } from "../src/app.js";
 import { _resetLoginRateLimit } from "../src/lib/login-rate-limit.js";
 import { createPanelSession } from "../src/lib/panel-session.js";
+import { executeSshCommand } from "../src/services/ssh-executor.js";
 
 const PANEL = "panel-token-must-be-16chars";
 
@@ -320,5 +329,124 @@ describe("env values per credential", () => {
     const put = await write(creds);
     expect(put.status).toBe(200);
     expect((await put.json()).entries).toEqual(expected);
+  });
+});
+
+// Where a server's relay is (host, relayUrl, the relay installer) is changed
+// with a panel login or PANEL_TOKEN, never with an API key. Real requireAuth;
+// every address is a public literal and SSH is a stub.
+describe("a server's relay target per credential", () => {
+  const STORED = { host: "93.184.215.14", relayUrl: "https://93.184.215.14" };
+  const row = { id: "srv-1", userId: "user-9", name: "srv-1", ...STORED, relayToken: null };
+  const moved = [
+    ["host", { host: "93.184.215.15" }],
+    ["relayUrl", { relayUrl: "https://93.184.215.15" }],
+  ] as const;
+  const keys = [
+    ["an admin API key", adminApiKey],
+    ["a user's API key", userApiKey],
+  ] as const;
+  const logins = [
+    ["PANEL_TOKEN", panelBearer],
+    ["an admin session", panelCookie],
+    ["a user session on its own server", userSession],
+  ] as const;
+
+  const db = prisma.server as unknown as Record<
+    "findUnique" | "create" | "update" | "delete",
+    ReturnType<typeof vi.fn>
+  >;
+
+  beforeEach(() => {
+    _resetLoginRateLimit();
+    mSession.findUnique.mockResolvedValue({ userId: "user-9", expiresAt: new Date(Date.now() + 60_000) });
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({ githubLogin: "owner" } as never);
+    // The row by its id; no server has the host a POST asks for.
+    db.findUnique.mockImplementation(async ({ where }: { where: { id?: string } }) => (where.id ? row : null));
+    db.create.mockResolvedValue(row);
+    db.update.mockResolvedValue(row);
+    db.delete.mockResolvedValue(row);
+    vi.mocked(executeSshCommand).mockRejectedValue(new Error("stubbed ssh"));
+  });
+
+  const send = (method: string, path: string, creds: Creds, body?: object) =>
+    app.request(path, {
+      method,
+      headers: { ...(body ? { "Content-Type": "application/json" } : {}), ...creds },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+
+  describe.each(keys)("%s", (_label, creds) => {
+    it.each(moved)("PATCH that changes %s answers 403 and writes nothing", async (_field, change) => {
+      const res = await send("PATCH", "/api/servers/srv-1", creds, { name: "renamed", ...change });
+
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ error: "panel_auth_required" });
+      expect(db.update).not.toHaveBeenCalled();
+      expect(audit).not.toHaveBeenCalled();
+    });
+
+    it("PATCH with the stored host and relayUrl writes the other fields only", async () => {
+      const res = await send("PATCH", "/api/servers/srv-1", creds, {
+        ...STORED,
+        name: "renamed",
+        sshKeyPath: "/keys/a",
+      });
+
+      expect(res.status).toBe(200);
+      expect(db.update).toHaveBeenCalledOnce();
+      expect(db.update.mock.calls[0][0].data).toStrictEqual({
+        name: "renamed",
+        sshKeyPath: "/keys/a",
+        host: undefined,
+        relayUrl: undefined,
+      });
+    });
+
+    it.each([
+      ["install-relay", "/api/servers/install-relay", { name: "new", host: "93.184.215.15", sshPassword: "pw" }],
+      ["re-install", "/api/servers/srv-1/install-relay", { sshPassword: "pw" }],
+    ])("%s answers 403 before SSH, a row and the event stream", async (_route, path, body) => {
+      const res = await send("POST", path, creds, body);
+
+      expect(res.status).toBe(403);
+      expect(res.headers.get("content-type")).toContain("application/json");
+      expect(await res.json()).toMatchObject({ error: "panel_auth_required" });
+      expect(executeSshCommand).not.toHaveBeenCalled();
+      expect(db.create).not.toHaveBeenCalled();
+      expect(db.update).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["create", "POST", "/api/servers", { name: "new", ...STORED }, 201],
+      ["read", "GET", "/api/servers/srv-1", undefined, 200],
+      ["test", "POST", "/api/servers/srv-1/test", undefined, 200],
+      ["delete", "DELETE", "/api/servers/srv-1", undefined, 200],
+    ] as const)("may still %s a server", async (_action, method, path, body, status) => {
+      // Without a relayUrl the connection test answers without calling a relay.
+      if (path.endsWith("/test")) db.findUnique.mockResolvedValue({ ...row, relayUrl: null });
+
+      expect((await send(method, path, creds, body)).status).toBe(status);
+    });
+  });
+
+  describe.each(logins)("%s", (_label, creds) => {
+    it.each(moved)("PATCH changes %s", async (field, change) => {
+      const res = await send("PATCH", "/api/servers/srv-1", creds, change);
+
+      expect(res.status).toBe(200);
+      expect(db.update.mock.calls[0][0].data[field]).toBe(Object.values(change)[0]);
+    });
+
+    it.each([
+      ["install-relay", "/api/servers/install-relay", { name: "new", host: "93.184.215.15", sshPassword: "pw" }],
+      ["re-install", "/api/servers/srv-1/install-relay", { sshPassword: "pw" }],
+    ])("%s opens SSH", async (_route, path, body) => {
+      const res = await send("POST", path, creds, body);
+
+      expect(res.status).toBe(200);
+      await res.text();
+      expect(executeSshCommand).toHaveBeenCalledOnce();
+    });
   });
 });

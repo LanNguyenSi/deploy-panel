@@ -328,7 +328,9 @@ describe("apps router — env values and managed secrets", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     relayEnv = STORED.map((e) => ({ ...e }));
-    mAppUpsert.mockResolvedValue({ id: "app-1" });
+    mAppUpsert.mockImplementation(async ({ where, create }: AppWhere & { create: { serverId: string; name: string } }) => ({
+      id: [where.serverId_name, create].every((a) => a.serverId === "srv-a" && a.name === "thd") ? "app-1" : "app-other",
+    }));
     storeAppRow();
     storeSecretKeys("METRICS_API_TOKEN");
     mRelay.mockImplementation(async ({ method, body }: { method: string; body?: { entries: typeof relayEnv } }) => {
@@ -345,7 +347,9 @@ describe("apps router — env values and managed secrets", () => {
     });
   const relayWrites = () => mRelay.mock.calls.filter((c) => c[0].method === "PUT");
   const changeRows = () =>
-    (mChanges.mock.calls[0]?.[0].data ?? []).map((r: { key: string; changeType: string }) => `${r.changeType}:${r.key}`);
+    (mChanges.mock.calls[0]?.[0].data ?? []).map(
+      (r: { appId: string; key: string; changeType: string }) => `${r.appId} ${r.changeType}:${r.key}`,
+    );
 
   it.each([undefined, "panel", "session", "api_key"])(
     "a GET answer sent back unchanged changes nothing (authType %s)",
@@ -415,7 +419,7 @@ describe("apps router — env values and managed secrets", () => {
     );
 
     expect(res.status).toBe(200);
-    expect(changeRows()).toEqual(["update:EMPTY"]);
+    expect(changeRows()).toEqual(["app-1 update:EMPTY"]);
   });
 
   it.each([
@@ -454,7 +458,12 @@ describe("apps router — env values and managed secrets", () => {
     const body = await res.json();
     expect(body.entries[2]).toEqual({ key: "METRICS_API_TOKEN", value: null, sensitive: true, managed: true });
     expect(body.changes).toBe(4);
-    expect(changeRows()).toEqual(["update:NODE_ENV", "create:NEW_KEY", "delete:DB_PASSWORD", "delete:EMPTY"]);
+    expect(changeRows()).toEqual([
+      "app-1 update:NODE_ENV",
+      "app-1 create:NEW_KEY",
+      "app-1 delete:DB_PASSWORD",
+      "app-1 delete:EMPTY",
+    ]);
     expect(mAudit.mock.calls[0][2]).toBe(
       "4 key(s): update:NODE_ENV, create:NEW_KEY, delete:DB_PASSWORD, delete:EMPTY",
     );
@@ -475,7 +484,7 @@ describe("apps router — env values and managed secrets", () => {
 
     expect(res.status).toBe(200);
     expect((await res.json()).changes).toBe(rows.length);
-    expect(changeRows()).toEqual(rows);
+    expect(changeRows()).toEqual(rows.map((row) => `app-1 ${row}`));
     expect(relayEnv).toContainEqual({ key: "DB_PASSWORD", value });
     expect(relayEnv).toContainEqual({ key: "NODE_ENV", value: "production" });
   });
