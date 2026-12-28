@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { prisma } from "../lib/prisma.js";
 import { getActorContext } from "../lib/ownership.js";
 import { parsePagination } from "../lib/pagination.js";
+import { isStorableText, unstorableMessage } from "../lib/storable.js";
 
 export const auditRouter = new Hono();
 
@@ -23,6 +24,9 @@ auditRouter.get("/", async (c) => {
     return c.json({ error: "bad_request", message: pagination.error }, 400);
   }
   const { limit, offset } = pagination;
+  if (action !== undefined && !isStorableText(action)) {
+    return c.json({ error: "bad_request", message: unstorableMessage("action") }, 400);
+  }
 
   const where: Record<string, unknown> = {};
   if (action) where.action = action;

@@ -5,6 +5,7 @@ vi.mock("../src/lib/prisma.js", () => ({
     server: {
       findUnique: vi.fn(),
       create: vi.fn(),
+      update: vi.fn(),
     },
     auditLog: {
       create: vi.fn().mockResolvedValue({}),
@@ -570,5 +571,60 @@ describe("POST /servers/install-relay (stream): progress and a client that does 
     // The row was stored, and the writer stopped instead of walking the queue.
     expect(openRelayToken(mServer.create.mock.calls[0]?.[0].data.relayToken)).toBe("gone-tok");
     expect(sseWrites.started).toBeLessThan(lines.length / 10);
+  });
+});
+
+describe("server routes: text the database cannot store", () => {
+  const stored = { id: "srv-a", name: "vps-1", host: "a.example", userId: null, relayUrl: null, relayToken: null, sshKeyPath: null };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mServer.findUnique.mockResolvedValue(null);
+    mServer.create.mockImplementation(async ({ data }: { data: object }) => ({ id: "srv-new", ...data }));
+    // What the database does with such a value.
+    vi.mocked(prisma.server.update).mockRejectedValue(new Error("invalid byte sequence"));
+  });
+
+  const send = (method: string, path: string, body: unknown) =>
+    appFor({ userId: null, isAdmin: true }).request(path, { ...asJson(body), method });
+
+  const server = { name: "vps-1", host: "a.example" };
+  const NUL = "a\u0000";
+  const LONE = "a\ud800";
+  const fields: Array<[string, Record<string, unknown>]> = [
+    ["name", { name: NUL }],
+    ["name", { name: LONE }],
+    ["host", { host: NUL }],
+    ["host", { host: LONE }],
+    ["sshKeyPath", { sshKeyPath: NUL }],
+    ["sshKeyPath", { sshKeyPath: LONE }],
+    ["relayUrl", { relayUrl: "https://relay.example/\u0000x" }],
+    ["relayUrl", { relayUrl: "https://relay.example/\ud800x" }],
+  ];
+
+  it.each<[string, string, Record<string, unknown>, string]>([
+    ...fields.map(([field, override]): [string, string, Record<string, unknown>, string] => ["POST", "/servers", { ...server, ...override }, field]),
+    ...fields.map(([field, override]): [string, string, Record<string, unknown>, string] => ["PATCH", "/servers/srv-a", override, field]),
+    ["POST", "/servers/install-relay", { ...validBody, name: NUL }, "name"],
+    ["POST", "/servers/install-relay", { ...validBody, host: LONE }, "host"],
+    ["POST", "/servers/probe-vps", { ...validBody, host: NUL }, "host"],
+  ])("%s %s with %j: 400, no lookup, write or SSH", async (method, path, body, field) => {
+    if (method === "PATCH") mServer.findUnique.mockResolvedValue(stored);
+
+    const res = await send(method, path, body);
+
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain(`${field} must not contain a NUL character or an unpaired surrogate`);
+    expect(mServer.findUnique).not.toHaveBeenCalled();
+    expect(mServer.create).not.toHaveBeenCalled();
+    expect(prisma.server.update).not.toHaveBeenCalled();
+    expect(executeSshCommand).not.toHaveBeenCalled();
+  });
+
+  it("POST /servers with an emoji in the name, a valid surrogate pair, creates the server", async () => {
+    const res = await send("POST", "/servers", { ...server, name: "box \u{1F680}" });
+
+    expect(res.status).toBe(201);
+    expect(mServer.create.mock.calls[0][0].data.name).toBe("box \u{1F680}");
   });
 });

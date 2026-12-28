@@ -16,7 +16,8 @@ import { listMaskedAppSecrets, setAppSecret, deleteAppSecret } from "../lib/app-
 import { evaluateRequiredEnv } from "../lib/required-env-gate.js";
 import { classifyDeployLogOutcome } from "../lib/deploy-log.js";
 import { keptHistoryWarning } from "../lib/history-warning.js";
-import { cleanText, storableCommit } from "../lib/storable.js";
+import { cleanText, isStorableText, storableCommit } from "../lib/storable.js";
+import { isJsonObject, NOT_AN_OBJECT_BODY } from "../lib/deploy-request-schemas.js";
 import { fetchUpstreamByApp, upstreamForApp, type Upstream } from "../lib/upstream.js";
 import { COMMIT_SHA_PATTERN } from "../lib/deploy-target.js";
 import { relayAppPath, InvalidAppNameError } from "../lib/relay-path.js";
@@ -133,8 +134,11 @@ appsRouter.get("/upstream", async (c) => {
 appsRouter.patch("/:name/tag", async (c) => {
   const serverId = getServerId(c);
   const name = c.req.param("name");
-  const body = await c.req.json();
-  const tag = body.tag; // production, development, ignored, or null
+  if (!isStorableText(name)) return c.json({ error: "not_found" }, 404);
+  // Invalid JSON arrives as null and is refused like any other non-object.
+  const body = await c.req.json().catch(() => null);
+  if (!isJsonObject(body)) return c.json(NOT_AN_OBJECT_BODY, 400);
+  const { tag } = body as { tag?: string | null }; // production, development, ignored, or null
 
   if (tag && !["production", "development", "ignored"].includes(tag)) {
     return c.json({ error: "Invalid tag. Use: production, development, ignored, or null" }, 400);
@@ -167,7 +171,9 @@ appsRouter.patch("/:name/tag", async (c) => {
 appsRouter.patch("/:name/live-url", async (c) => {
   const serverId = getServerId(c);
   const name = c.req.param("name");
+  if (!isStorableText(name)) return c.json({ error: "not_found" }, 404);
   const body = await c.req.json().catch(() => ({}));
+  if (!isJsonObject(body)) return c.json(NOT_AN_OBJECT_BODY, 400);
   const raw = typeof body.liveUrl === "string" ? body.liveUrl.trim() : null;
 
   // Guard against a multi-MB body bloating the row + audit detail. Every
@@ -229,6 +235,7 @@ appsRouter.patch("/:name/live-url", async (c) => {
 appsRouter.delete("/:name", async (c) => {
   const serverId = getServerId(c);
   const name = c.req.param("name");
+  if (!isStorableText(name)) return c.json({ error: "not_found" }, 404);
 
   try {
     await prisma.app.update({
@@ -260,6 +267,9 @@ appsRouter.post("/:name/deploy", async (c) => {
   // invalid_app_name the sibling :name routes (logs, preflight, env,
   // rollback) answer, and nothing is stored.
   if (!APP_NAME_PATTERN.test(name)) return c.json({ error: "invalid_app_name" }, 400);
+  // Before any row: a refused body must not leave a deploy in `running`.
+  if (!isJsonObject(body)) return c.json(NOT_AN_OBJECT_BODY, 400);
+  const { branch, force } = body as { branch?: string; force?: boolean };
 
   const app = await findOrCreateApp(serverId, name);
 
@@ -289,7 +299,7 @@ appsRouter.post("/:name/deploy", async (c) => {
     relayUrl: server?.relayUrl ?? "",
     relayToken: server?.relayToken ?? null,
     connectGuard: connectGuardRequired(server, getActorContext(c)),
-    body: { branch: body.branch, force: body.force },
+    body: { branch, force },
     previousStatus: app.status,
   });
 
@@ -307,6 +317,7 @@ appsRouter.post("/:name/deploy", async (c) => {
 appsRouter.get("/:name/deploys/:deployId", async (c) => {
   const serverId = getServerId(c);
   const deployId = c.req.param("deployId");
+  if (!isStorableText(c.req.param("name")) || !isStorableText(deployId)) return c.json({ error: "not_found" }, 404);
   const deploy = await prisma.deploy.findFirst({ where: { id: deployId, serverId } });
   if (!deploy) return c.json({ error: "not_found" }, 404);
   // A row without a history warning answers without the key.
@@ -343,7 +354,9 @@ function isValidRollbackTarget(value: unknown): boolean {
 appsRouter.post("/:name/rollback", async (c) => {
   const serverId = getServerId(c);
   const name = c.req.param("name");
-  const body = await c.req.json().catch(() => ({}));
+  const parsedBody = await c.req.json().catch(() => ({}));
+  if (!isJsonObject(parsedBody)) return c.json(NOT_AN_OBJECT_BODY, 400);
+  const body = parsedBody as { to_commit?: string };
 
   // An empty to_commit is a present-but-invalid value, not "absent": it
   // fails the pattern and answers 400, so the check is `!== undefined`
@@ -611,6 +624,7 @@ appsRouter.get("/:name/preflight", async (c) => {
 appsRouter.post("/bulk-deploy", async (c) => {
   const serverId = getServerId(c);
   const body = await c.req.json().catch(() => ({}));
+  if (!isJsonObject(body)) return c.json(NOT_AN_OBJECT_BODY, 400);
   const { apps: rawAppNames, force } = body as { apps?: string[]; force?: boolean };
 
   if (!rawAppNames || !Array.isArray(rawAppNames) || rawAppNames.length === 0) {
@@ -915,6 +929,7 @@ appsRouter.put("/:name/env", async (c) => {
 appsRouter.get("/:name/env/history", async (c) => {
   const serverId = getServerId(c);
   const name = c.req.param("name");
+  if (!isStorableText(name)) return c.json({ error: "not_found" }, 404);
   const app = await prisma.app.findUnique({
     where: { serverId_name: { serverId, name } },
   });
@@ -1004,6 +1019,7 @@ appsRouter.delete("/:name/secrets/:key", async (c) => {
   const name = c.req.param("name");
   const key = c.req.param("key");
   if (!APP_NAME_PATTERN.test(name)) return c.json({ error: "invalid_app_name" }, 400);
+  if (!isStorableText(key)) return c.json({ error: "not_found" }, 404);
 
   const app = await prisma.app.findUnique({ where: { serverId_name: { serverId, name } } });
   if (!app) return c.json({ error: "not_found" }, 404);

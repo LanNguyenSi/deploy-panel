@@ -20,6 +20,11 @@ export function isStorableText(text: string): boolean {
   return !UNSTORABLE.test(text);
 }
 
+/** The refusal text for a request value that fails `isStorableText`. */
+export function unstorableMessage(field: string): string {
+  return `${field} must not contain a NUL character or an unpaired surrogate`;
+}
+
 /** The text without the characters the database cannot store. */
 export function cleanText(text: string): string {
   return text.replace(UNSTORABLE_ALL, "");

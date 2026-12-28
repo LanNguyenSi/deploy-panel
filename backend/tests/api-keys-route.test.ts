@@ -303,3 +303,48 @@ describe("api-keys — residual edge coverage", () => {
     expect(body.keys[0]).toMatchObject({ id: "key-1", name: "ci", keyPrefix: "dp_abcdefgh" });
   });
 });
+
+describe("api-keys: request values that are refused before any write", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mApiKey.create.mockImplementation(async ({ data }: { data: object }) => ({ id: "key-1", ...data }));
+  });
+
+  const post = (body: string) =>
+    appFor().request("/", { method: "POST", headers: { "Content-Type": "application/json" }, body });
+
+  const NOT_AN_OBJECT = "Request body must be a JSON object";
+  const UNSTORABLE = "name must not contain a NUL character or an unpaired surrogate";
+
+  it.each([
+    ["null", NOT_AN_OBJECT],
+    ['["ci"]', NOT_AN_OBJECT],
+    ["42", NOT_AN_OBJECT],
+    ['"ci"', NOT_AN_OBJECT],
+    ['{"name":7}', "name is required"],
+    ['{"name":["ci"]}', "name is required"],
+    ['{"name":"ci\\u0000"}', UNSTORABLE],
+    ['{"name":"ci\\ud800"}', UNSTORABLE],
+  ])("POST with body %s: 400, no key is created", async (body, message) => {
+    const res = await post(body);
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "bad_request", message });
+    expect(mApiKey.create).not.toHaveBeenCalled();
+  });
+
+  it("POST with a name holding an emoji, a valid surrogate pair, creates the key", async () => {
+    const res = await post(JSON.stringify({ name: "ci \u{1F680}" }));
+
+    expect(res.status).toBe(201);
+    expect(mApiKey.create.mock.calls[0][0].data.name).toBe("ci \u{1F680}");
+  });
+
+  it("DELETE /:id with a NUL character answers 404 without a lookup", async () => {
+    const res = await appFor().request("/a%00", { method: "DELETE" });
+
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: "not_found", message: "API key not found" });
+    expect(mApiKey.delete).not.toHaveBeenCalled();
+  });
+});

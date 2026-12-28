@@ -20,9 +20,11 @@ vi.mock("../src/lib/prisma.js", () => ({
     app: {
       upsert: vi.fn(),
       update: vi.fn().mockResolvedValue({}),
+      findUnique: vi.fn(),
     },
     deploy: {
       create: vi.fn(),
+      findFirst: vi.fn(),
     },
     server: {
       findUnique: vi.fn(),
@@ -35,6 +37,12 @@ vi.mock("../src/lib/audit.js", () => ({
   getActor: vi.fn(() => "panel"),
   getActorUserId: vi.fn(() => "user-a"),
 }));
+
+// No test here may reach a relay.
+vi.mock("../src/lib/relay.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/lib/relay.js")>();
+  return { ...actual, relayRequest: vi.fn().mockRejectedValue(new Error("no relay in this test")) };
+});
 
 vi.mock("../src/lib/stream-deploy.js", () => ({ streamDeploy: vi.fn() }));
 vi.mock("../src/lib/deploy-recovery.js", () => ({
@@ -227,5 +235,74 @@ describe("apps POST /:name/deploy: refused app name answers 400 before any row",
     expect(mAppUpsert).not.toHaveBeenCalled();
     expect(mDeployCreate).not.toHaveBeenCalled();
     expect(mStreamDeploy).not.toHaveBeenCalled();
+  });
+});
+
+describe("apps router: request values that are refused before any lookup or write", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mAppUpsert.mockResolvedValue({ id: "app-a", name: "my-app" });
+    mAppUpdate.mockResolvedValue({ id: "app-a" });
+    mDeployCreate.mockResolvedValue({ id: "deploy-1", status: "running" });
+    mServerFindUnique.mockResolvedValue({ id: "srv-a", relayUrl: "http://relay.example", relayToken: "tok" });
+  });
+
+  const lookupsAndWrites = () => [
+    mAppUpsert,
+    mAppUpdate,
+    vi.mocked(prisma.app.findUnique),
+    mDeployCreate,
+    vi.mocked(prisma.deploy.findFirst),
+    mServerFindUnique,
+    mStreamDeploy,
+  ];
+
+  const send = (method: string, path: string, body?: string) =>
+    app().request(`/servers/srv-a/apps${path}`, { method, headers: { "Content-Type": "application/json" }, body });
+
+  const BODY_ROUTES = [
+    ["PATCH", "/my-app/tag"],
+    ["PATCH", "/my-app/live-url"],
+    ["POST", "/my-app/deploy"],
+    ["POST", "/my-app/rollback"],
+    ["POST", "/bulk-deploy"],
+  ] as const;
+  const NON_OBJECTS = ["null", '["my-app"]', "42", '"my-app"'];
+
+  it.each([
+    ...BODY_ROUTES.flatMap(([method, path]) => NON_OBJECTS.map((body) => [method, path, body] as const)),
+    ["PATCH", "/my-app/tag", "{not json"] as const,
+    ["PATCH", "/my-app/tag", ""] as const,
+  ])("%s %s with body %j: 400 bad_request, nothing read or written", async (method, path, body) => {
+    const res = await send(method, path, body);
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "bad_request", message: "Request body must be a JSON object" });
+    for (const call of lookupsAndWrites()) expect(call).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["PATCH", "/my-app/live-url", 200],
+    ["POST", "/my-app/deploy", 202],
+  ])("%s %s with an empty body keeps its meaning", async (method, path, status) => {
+    const res = await send(method, path);
+
+    expect(res.status).toBe(status);
+  });
+
+  it.each([
+    ["PATCH", "/bad%00name/tag"],
+    ["PATCH", "/bad%00name/live-url"],
+    ["DELETE", "/bad%00name"],
+    ["GET", "/bad%00name/env/history"],
+    ["GET", "/bad%00name/deploys/deploy-1"],
+    ["GET", "/my-app/deploys/bad%00id"],
+    ["DELETE", "/my-app/secrets/BAD%00KEY"],
+  ])("%s %s: 404 not_found without a lookup", async (method, path) => {
+    const res = await send(method, path, method === "PATCH" ? "{}" : undefined);
+
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: "not_found" });
+    for (const call of lookupsAndWrites()) expect(call).not.toHaveBeenCalled();
   });
 });

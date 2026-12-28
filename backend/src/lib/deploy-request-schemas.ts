@@ -43,6 +43,9 @@ export function isJsonObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** The answer for a JSON body that `isJsonObject` refuses. */
+export const NOT_AN_OBJECT_BODY = { error: "bad_request", message: "Request body must be a JSON object" } as const;
+
 /** The `bad_request` body for a failed parse, naming the first refused value. */
 export function badRequestBody(error: z.ZodError) {
   return { error: "bad_request", message: error.issues[0].message } as const;

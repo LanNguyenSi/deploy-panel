@@ -4,6 +4,15 @@ All endpoints are served by the Hono backend on `PORT` (default `3001`) and pref
 
 A request under `/api` that changes state can be refused before any route with `403` `origin_not_allowed` (it carries a session cookie and does not come from the panel's own origin) or `415` `unsupported_media_type` (its body is not sent with `Content-Type: application/json`, for example `curl -d` without that header): see [Requests that change state](configuration.md#requests-that-change-state).
 
+## Refused request values
+
+The database cannot store text with a NUL character or an unpaired surrogate, so such a request value is refused before the route looks anything up or writes. A server `name` or `id` in the v1 and scheduled routes is covered under [Request parameters](#request-parameters).
+
+- Query filters answer `400` `bad_request` for a NUL character: `app_id` and `status` of `GET /api/v1/deploys`; `serverId`, `appId` and `status` of `GET /api/deploys`; `action` of `GET /api/audit`; `status` of `GET /api/scheduled`.
+- Path ids answer `404` `not_found` for a NUL character: `:id` of `GET /api/v1/deploy/:id`, `/api/deploys/:id`, `/api/scheduled/:id`, `/api/api-keys/:id` and every `/api/servers/:id...` route, the `:serverId` and `:deployId` of the app routes, the secret `:key` of `DELETE .../secrets/:key`, and the app `:name` of `tag`, `live-url`, `env/history`, `deploys/:deployId` and `DELETE`. The other app routes already refuse such a `:name` with `400` `invalid_app_name`, and `PUT .../secrets/:key` such a key with `400` `bad_request`.
+- Body text fields answer `400`: the `name` of `POST /api/api-keys` (which also must be a string), and `name`, `host`, `sshKeyPath` and `relayUrl` of the server routes that take them (`POST` and `PATCH /api/servers`, `probe-vps` and `install-relay`; the last two refuse before SSH opens). A valid surrogate pair, such as an emoji, is accepted.
+- A JSON body that is not an object (`null`, a list, a number, a string or a boolean) answers `400` `bad_request` on the app `tag`, `live-url`, `deploy`, `rollback` and `bulk-deploy` routes and on `POST /api/api-keys`, so a list or a number as deploy body no longer starts a deploy. Invalid JSON answers the same on `tag`; `live-url`, `deploy`, `rollback` and `bulk-deploy` read a missing or invalid body as `{}`.
+
 ## Health
 
 | Method | Path                | Description                                                                 |
@@ -57,7 +66,7 @@ All app endpoints are nested under a server: `/api/servers/:serverId/apps`.
 | PATCH  | `/api/servers/:serverId/apps/:name/tag`         | Set the app tag; body `{ tag }` where tag is `production`, `development`, `ignored` or `null` (clears) |
 | PATCH  | `/api/servers/:serverId/apps/:name/live-url`    | Set or clear the app's live URL; body `{ liveUrl }` (http/https URL, empty string or null clears) |
 | DELETE | `/api/servers/:serverId/apps/:name`             | Hide the app from the panel (sets tag `ignored`; the row is not deleted). Returns `{ hidden: true }` |
-| GET    | `/api/servers/:serverId/apps/:name/deploys/:deployId` | Get one deploy by id, scoped to this server (404 if it belongs to another server); the `:name` segment is not checked. Carries `outcome` (see [Deploy outcome](#deploy-outcome)), and `historyWarning` when one is stored (see [History warning](#history-warning)) |
+| GET    | `/api/servers/:serverId/apps/:name/deploys/:deployId` | Get one deploy by id, scoped to this server (404 if it belongs to another server); the `:name` segment is not compared with the deploy. Carries `outcome` (see [Deploy outcome](#deploy-outcome)), and `historyWarning` when one is stored (see [History warning](#history-warning)) |
 | POST   | `/api/servers/:serverId/apps/bulk-deploy`       | Deploy several apps in one call; body `{ apps: string[], force?: boolean }` (deduplicated, at most 50 per call; `force` defaults to `false`, so a preflight failure blocks the app). Answers `202` before the relay has judged the deploys: poll each `deployId` for the outcome |
 | GET    | `/api/servers/:serverId/apps/:name/env`         | Read the app's env entries from the relay; each entry carries a `sensitive` flag derived from the key name |
 | PUT    | `/api/servers/:serverId/apps/:name/env`         | Replace the app's env set; body `{ entries: [{ key, value }] }` (max 500 entries, keys 1..128 chars, values at most 32768 chars). Request-body limits: this route accepts bodies up to 16,484,096 bytes (~15.7 MiB, `ENV_REPLACE_MAX_BODY_BYTES` in `backend/src/routes/apps.ts`, sized from those caps); every other `/api/*` body is capped at 1 MiB. Over the applicable limit: `413` `{ error: "payload_too_large", message }`. Records one env-history row per changed key (see `/env/history`) plus one `app.env.updated` audit-log entry when anything changed; the response includes `changes` (count of changed keys) and `needsRedeploy` |

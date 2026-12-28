@@ -585,3 +585,20 @@ describe("scheduled — residual edge coverage", () => {
     expect(where.status).toBe("cancelled");
   });
 });
+
+describe("scheduled filter and id with a NUL character", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it.each([
+    ["GET", "/?status=a%00", 400, { error: "bad_request", message: "status must not contain a NUL character or an unpaired surrogate" }],
+    ["DELETE", "/a%00", 404, { error: "not_found", message: "Scheduled deploy not found or already triggered" }],
+  ])("%s %s: %i without a lookup", async (method, path, status, body) => {
+    const res = await appFor({ userId: "user-a", isAdmin: false }).request(path, { method });
+
+    expect(res.status).toBe(status);
+    expect(await res.json()).toEqual(body);
+    for (const call of Object.values(mScheduled)) expect(call).not.toHaveBeenCalled();
+  });
+});

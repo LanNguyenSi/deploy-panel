@@ -442,3 +442,30 @@ describe("list pagination", () => {
     });
   }
 });
+
+describe("audit filter and server ids with a NUL character", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const admin = { userId: null, isAdmin: true };
+
+  it("/api/audit?action= answers 400 without a lookup", async () => {
+    const res = await appFor(admin).request("/audit?action=a%00");
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({
+      error: "bad_request",
+      message: "action must not contain a NUL character or an unpaired surrogate",
+    });
+    for (const call of Object.values(prisma.auditLog)) expect(call).not.toHaveBeenCalled();
+  });
+
+  it.each(["GET", "DELETE"])("%s /servers/:id answers 404 without a lookup", async (method) => {
+    const res = await appFor(admin).request("/servers/a%00", { method });
+
+    expect(res.status).toBe(404);
+    expect(mServer.findUnique).not.toHaveBeenCalled();
+    expect(mServer.delete).not.toHaveBeenCalled();
+  });
+});

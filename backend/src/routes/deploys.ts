@@ -3,6 +3,7 @@ import { prisma } from "../lib/prisma.js";
 import { getActorContext } from "../lib/ownership.js";
 import { classifyDeployLogOutcome, isPreflightBlockedDeployLog } from "../lib/deploy-log.js";
 import { parsePagination } from "../lib/pagination.js";
+import { isStorableText, unstorableMessage } from "../lib/storable.js";
 
 export const deploysRouter = new Hono();
 
@@ -20,6 +21,11 @@ deploysRouter.get("/", async (c) => {
     return c.json({ error: "bad_request", message: pagination.error }, 400);
   }
   const { limit, offset } = pagination;
+  for (const [field, value] of Object.entries({ serverId, appId, status })) {
+    if (value !== undefined && !isStorableText(value)) {
+      return c.json({ error: "bad_request", message: unstorableMessage(field) }, 400);
+    }
+  }
 
   const where: any = {};
   if (serverId) where.serverId = serverId;
@@ -63,6 +69,7 @@ deploysRouter.get("/", async (c) => {
 deploysRouter.get("/:id", async (c) => {
   const actor = getActorContext(c);
   const id = c.req.param("id");
+  if (!isStorableText(id)) return c.json({ error: "not_found" }, 404);
 
   const deploy = await prisma.deploy.findUnique({
     where: { id },
