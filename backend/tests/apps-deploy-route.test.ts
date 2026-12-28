@@ -25,6 +25,7 @@ vi.mock("../src/lib/prisma.js", () => ({
     deploy: {
       create: vi.fn(),
       findFirst: vi.fn(),
+      update: vi.fn().mockResolvedValue({}),
     },
     server: {
       findUnique: vi.fn(),
@@ -53,6 +54,7 @@ vi.mock("../src/lib/deploy-recovery.js", () => ({
 
 import { prisma } from "../src/lib/prisma.js";
 import { streamDeploy } from "../src/lib/stream-deploy.js";
+import { relayRequest } from "../src/lib/relay.js";
 import { appsRouter } from "../src/routes/apps.js";
 import { getActorContext } from "../src/lib/ownership.js";
 import { Hono } from "hono";
@@ -281,13 +283,54 @@ describe("apps router: request values that are refused before any lookup or writ
     for (const call of lookupsAndWrites()) expect(call).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ["PATCH", "/my-app/live-url", 200],
-    ["POST", "/my-app/deploy", 202],
-  ])("%s %s with an empty body keeps its meaning", async (method, path, status) => {
-    const res = await send(method, path);
+  it("PATCH /my-app/live-url with an empty body clears the URL", async () => {
+    const res = await send("PATCH", "/my-app/live-url");
 
-    expect(res.status).toBe(status);
+    expect(res.status).toBe(200);
+    expect(mAppUpdate).toHaveBeenCalledWith(expect.objectContaining({ data: { liveUrl: null } }));
+  });
+
+  it.each(["{not json", '{"liveUrl":"https://a.example"', " "])(
+    "PATCH /my-app/live-url with the unparsable body %j: 400, the stored URL stays",
+    async (body) => {
+      const res = await send("PATCH", "/my-app/live-url", body);
+
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: "bad_request", message: "Request body must be valid JSON" });
+      expect(mAppUpdate).not.toHaveBeenCalled();
+    },
+  );
+
+  it("POST /my-app/deploy with an empty body keeps its meaning", async () => {
+    const res = await send("POST", "/my-app/deploy");
+
+    expect(res.status).toBe(202);
+  });
+
+  it("POST /my-app/rollback with an empty body rolls back to the previous version", async () => {
+    vi.mocked(relayRequest).mockResolvedValueOnce({ success: false });
+
+    const res = await send("POST", "/my-app/rollback");
+
+    expect(res.status).toBe(200);
+    expect(relayRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ path: "/api/apps/my-app/rollback", body: { to_commit: undefined } }),
+    );
+  });
+
+  it("POST /bulk-deploy with an empty body asks for the apps array", async () => {
+    const res = await send("POST", "/bulk-deploy");
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "bad_request", message: "apps array is required" });
+  });
+
+  it.each(["A\u0000B", "A\ud800"])("PUT /my-app/env with the key %j: 400 before any write or relay call", async (key) => {
+    const res = await send("PUT", "/my-app/env", JSON.stringify({ entries: [{ key, value: "v" }] }));
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "key must not contain a NUL character or an unpaired surrogate" });
+    for (const call of [...lookupsAndWrites(), vi.mocked(relayRequest)]) expect(call).not.toHaveBeenCalled();
   });
 
   it.each([

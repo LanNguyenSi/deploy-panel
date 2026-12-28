@@ -16,7 +16,7 @@ import { listMaskedAppSecrets, setAppSecret, deleteAppSecret } from "../lib/app-
 import { evaluateRequiredEnv } from "../lib/required-env-gate.js";
 import { classifyDeployLogOutcome } from "../lib/deploy-log.js";
 import { keptHistoryWarning } from "../lib/history-warning.js";
-import { cleanText, isStorableText, storableCommit } from "../lib/storable.js";
+import { cleanText, isStorableText, storableCommit, unstorableMessage } from "../lib/storable.js";
 import { isJsonObject, NOT_AN_OBJECT_BODY } from "../lib/deploy-request-schemas.js";
 import { fetchUpstreamByApp, upstreamForApp, type Upstream } from "../lib/upstream.js";
 import { COMMIT_SHA_PATTERN } from "../lib/deploy-target.js";
@@ -172,7 +172,16 @@ appsRouter.patch("/:name/live-url", async (c) => {
   const serverId = getServerId(c);
   const name = c.req.param("name");
   if (!isStorableText(name)) return c.json({ error: "not_found" }, 404);
-  const body = await c.req.json().catch(() => ({}));
+  // Only an empty body reads as `{}`: a body that does not parse must not clear the URL.
+  const text = await c.req.text();
+  let body: unknown = {};
+  if (text !== "") {
+    try {
+      body = JSON.parse(text);
+    } catch {
+      return c.json({ error: "bad_request", message: "Request body must be valid JSON" }, 400);
+    }
+  }
   if (!isJsonObject(body)) return c.json(NOT_AN_OBJECT_BODY, 400);
   const raw = typeof body.liveUrl === "string" ? body.liveUrl.trim() : null;
 
@@ -838,6 +847,8 @@ appsRouter.put("/:name/env", async (c) => {
     if (key.length === 0 || key.length > ENV_MAX_KEY) {
       return c.json({ error: `Key length must be 1..${ENV_MAX_KEY}` }, 400);
     }
+    // The change history stores the key (never the value), and is written only after the relay.
+    if (!isStorableText(key)) return c.json({ error: unstorableMessage("key") }, 400);
     if (value.length > ENV_MAX_VALUE) {
       return c.json({ error: `Value for ${key} exceeds ${ENV_MAX_VALUE} chars` }, 400);
     }

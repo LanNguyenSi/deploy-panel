@@ -317,6 +317,7 @@ describe("api-keys: request values that are refused before any write", () => {
   const UNSTORABLE = "name must not contain a NUL character or an unpaired surrogate";
 
   it.each([
+    ["", "name is required"],
     ["null", NOT_AN_OBJECT],
     ['["ci"]', NOT_AN_OBJECT],
     ["42", NOT_AN_OBJECT],
