@@ -64,6 +64,7 @@ model Server {
   deploys          Deploy[]
   scheduledDeploys ScheduledDeploy[]
   metricSamples    ServerMetricSample[]
+  alertStates      ServerAlertState[]
 
   @@index([userId])
   @@map("servers")
@@ -82,11 +83,29 @@ model ServerMetricSample {
   memoryUsedMb  Float?
   memoryTotalMb Float?
   diskPercent   Float?
+  // A failed sample taken while an install or relay update of the server ran:
+  // the alerts do not count it.
+  duringInstall Boolean  @default(false)
 
   server Server @relation(fields: [serverId], references: [id], onDelete: Cascade)
 
   @@index([serverId, takenAt])
   @@map("server_metric_samples")
+}
+
+// One row per open alert problem of a server (lib/alerts.ts). `kind` is
+// "memory", "disk" or "unreachable". `phase` is "starting" (the start message
+// is not accepted yet), "open", or "ending" (over, the end message is not
+// accepted yet).
+model ServerAlertState {
+  serverId String
+  kind     String
+  phase    String
+
+  server Server @relation(fields: [serverId], references: [id], onDelete: Cascade)
+
+  @@id([serverId, kind])
+  @@map("server_alert_states")
 }
 
 // ── Apps ─────────────────────────────────────────────────────────────────────

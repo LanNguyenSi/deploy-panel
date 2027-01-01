@@ -138,6 +138,21 @@ describe("TRUSTED_RELAY_SERVER_IDS reaches the backend container", () => {
   });
 });
 
+describe("the ntfy settings reach the backend container", () => {
+  const names = ["NTFY_URL", "NTFY_TOPIC", "NTFY_TOKEN"];
+  it.each(names.flatMap((name) => [["prod", name, prod] as const, ["dev", name, dev] as const]))(
+    "%s compose forwards %s with an empty default",
+    (_file, name, file) => {
+      const env = file.services.backend.environment as Record<string, string>;
+      expect(env[name]).toBe(`\${${name}:-}`);
+    },
+  );
+
+  it.each(names)(".env.example documents %s as a commented entry", (name) => {
+    expect(envExampleText).toMatch(new RegExp(`^# ${name}=$`, "m"));
+  });
+});
+
 describe("docker-compose.prod.yml: logging and resource limits", () => {
   it("prod defines exactly the db, backend and frontend services", () => {
     expect(prodServices).toEqual(["backend", "db", "frontend"]);

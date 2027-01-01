@@ -9,9 +9,9 @@ import type { PrismaClient } from "@prisma/client";
 /**
  * The parts of the metric history that a fake Prisma cannot show: the SQL of
  * `GET /api/servers/:id/metrics` that averages the buckets, whether it can
- * average what the sampler stores, and what the committed migration does to a
- * server (its `alertsEnabled` default and the cascade to its samples). A
- * separate file because, like
+ * average what the sampler stores, what the committed migration does to a
+ * server (its `alertsEnabled` default and the cascade to its samples), and the
+ * alerts' queries and stored state. A separate file because, like
  * deploy-recovery-pg.test.ts, it needs a REAL Postgres.
  *
  * Gated on DEPLOY_PANEL_PG_TEST_URL, a Postgres connection URL for a database
@@ -59,6 +59,10 @@ describe.skipIf(!enabled)("metric history on a real Postgres", () => {
     db = new Client({ datasourceUrl: scratchUrl });
     // lib/prisma.ts builds its client from DATABASE_URL on first import.
     process.env.DATABASE_URL = scratchUrl;
+    // config/index.ts reads these on first import. Every test that samples
+    // stubs `fetch`, so nothing is sent to this address.
+    process.env.NTFY_URL = "http://127.0.0.1:9/";
+    process.env.NTFY_TOPIC = "alerts";
     const { serversRouter } = await import("../src/routes/servers.js");
     app.use("/*", async (c, next) => {
       (c as unknown as { set: (k: string, v: unknown) => void }).set("isAdmin", true);
@@ -190,6 +194,86 @@ describe.skipIf(!enabled)("metric history on a real Postgres", () => {
     expect(await db.serverMetricSample.count({ where: { serverId: "srv-old" } })).toBe(0);
     expect(await db.serverMetricSample.count({ where: { serverId: "srv-kept" } })).toBe(1);
   });
+
+  it("stores open alerts across a restart and forgets them when alerts are turned off", async () => {
+    for (const id of ["srv-full", "srv-down"]) {
+      await insertServer(id);
+      await db.server.update({ where: { id }, data: { relayUrl: `https://${id}.example.test` } });
+    }
+    const full = { memoryUsedMb: 950, memoryTotalMb: 1000 };
+    await db.serverMetricSample.createMany({
+      data: [
+        ...["11:58:30", "11:59:30", "12:00:30", "12:01:30"].map((time) =>
+          sample("srv-full", `2026-03-10T${time}.000Z`, full),
+        ),
+        // Not counted: a failed sample from during an install.
+        { ...sample("srv-full", "2026-03-10T12:01:00.000Z", {}), duringInstall: true },
+        sample("srv-down", "2026-03-10T12:00:30.000Z", {}),
+        sample("srv-down", "2026-03-10T12:01:30.000Z", {}),
+      ],
+    });
+
+    let disk = "90%";
+    const sent: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url.startsWith("http://127.0.0.1:9/")) {
+        sent.push((JSON.parse(String(init?.body)) as { title: string }).title);
+        return new Response("{}");
+      }
+      if (url.includes("srv-down")) throw new TypeError("fetch failed");
+      // A server an earlier test left behind: nothing to report.
+      if (!url.includes("srv-full")) return new Response("{}");
+      return new Response(JSON.stringify({ memory: { usedMb: 950, totalMb: 1000 }, disk: { percent: disk } }));
+    });
+    const states = async () =>
+      (await db.serverAlertState.findMany({ orderBy: [{ serverId: "asc" }, { kind: "asc" }] })).map(
+        (s) => `${s.serverId} ${s.kind} ${s.phase}`,
+      );
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    vi.setSystemTime(new Date("2026-03-10T12:02:30.000Z"));
+    try {
+      const { startMetricsSampler } = await import("../src/lib/metrics-sampler.js");
+      startMetricsSampler();
+      await vi.waitFor(
+        async () =>
+          expect(await states()).toEqual(["srv-down unreachable open", "srv-full disk open", "srv-full memory open"]),
+        { timeout: 5_000 },
+      );
+      expect([...sent].sort()).toEqual(["srv-down: unreachable", "srv-full: RAM high", "srv-full: disk full"]);
+
+      // A restart: only the database knows which messages are out.
+      vi.clearAllTimers();
+      vi.setSystemTime(new Date("2026-03-10T12:03:30.000Z"));
+      sent.length = 0;
+      disk = "10%";
+      startMetricsSampler();
+      await vi.waitFor(
+        async () => expect(await states()).toEqual(["srv-down unreachable open", "srv-full memory open"]),
+        { timeout: 5_000 },
+      );
+      expect(sent).toEqual(["srv-full: disk back to normal"]);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+
+    const patch = (alertsEnabled: boolean) =>
+      app.request("/servers/srv-full", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ alertsEnabled }),
+      });
+    expect((await patch(true)).status).toBe(200);
+    expect(await states()).toEqual(["srv-down unreachable open", "srv-full memory open"]);
+    expect((await patch(false)).status).toBe(200);
+    expect(await states()).toEqual(["srv-down unreachable open"]);
+    expect((await patch(true)).status).toBe(200);
+    expect(await states()).toEqual(["srv-down unreachable open"]);
+
+    await db.server.delete({ where: { id: "srv-down" } });
+    expect(await states()).toEqual([]);
+  }, 30_000);
 
   it("refuses a sample of a server that is gone with P2003, which the sampler treats as no error", async () => {
     await expect(
