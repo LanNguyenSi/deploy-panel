@@ -584,6 +584,45 @@ describe("ServersPage: servers and devices", () => {
     expect(add).toHaveFocus();
   });
 
+  it("moves the focus to the card treated as server, not to the one tested after it", async () => {
+    mTestServer.mockImplementation(async (id: string) => ({
+      status: "online",
+      ...(id === "a" ? { roleMismatch: { stored: "metrics", reported: "full" } } : {}),
+    }));
+    mTreatAsServer.mockResolvedValue({});
+    const user = renderList(device("a"), device("b"));
+    await screen.findByRole("link", { name: "a" });
+    const [testA, testB] = screen.getAllByRole("button", { name: "Test" });
+    await user.click(testA!);
+    await user.click(testB!);
+
+    mGetServers.mockResolvedValue({ servers: [entry("a"), device("b")] });
+    await user.click(screen.getByRole("button", { name: "Treat as server" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Treat as server" }));
+
+    await waitFor(() => expect(buttons("a")).toContain("Delete"));
+    expect(screen.getByRole("link", { name: "a" })).toHaveFocus();
+  });
+
+  it("does not move the focus when the tested card stays in its group", async () => {
+    let answer!: () => void;
+    mTestServer.mockImplementation(() => new Promise((resolve) => { answer = () => resolve({ status: "online" }); }));
+    const user = renderList(device("a"));
+    await screen.findByRole("link", { name: "a" });
+    await user.click(screen.getByRole("button", { name: "Test" }));
+    // The button is disabled while testing; leave the focus on nothing, as a click elsewhere does.
+    const add = screen.getByRole("button", { name: "+ Add Server" });
+    add.focus();
+    add.blur();
+
+    mGetServers.mockResolvedValue({ servers: [device("a")] });
+    await act(async () => answer());
+
+    await screen.findByText(/Device online/);
+    expect(mGetServers).toHaveBeenCalledTimes(2);
+    expect(document.body).toHaveFocus();
+  });
+
   it("Remove on a device names the history it takes along", async () => {
     mDeleteServer.mockResolvedValue({});
     const user = renderList(device("a"));
