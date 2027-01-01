@@ -1,6 +1,10 @@
 # Log
 
 <!-- Add new entries at the top, newest first. -->
+- 2027-01-01T09:22:28Z, the restore drill section of `docs/configuration.md` names the metric samples table: no secrets or ownership claim rests on it. Re-stamped: app-secrets-config-footgun.md, auth-and-ownership-model.md.
+
+- 2027-01-01T09:13:10Z, the backend samples every relay and stores a metric history (`backend/prisma/schema.prisma`, `backend/src/lib/metrics-sampler.ts`, `backend/src/routes/servers.ts`, `docs/api.md`): the ownership rules, the update channels, the install facts, the secrets rules and the migration steps were read against the change and hold; moved line citations are corrected. Re-stamped: app-secrets-config-footgun.md, auth-and-ownership-model.md, realtime-update-strategy.md, schema-migrations-mechanism.md, vps-onboarding-relay-provisioning.md.
+
 - 2026-12-28T15:14:26Z, Re-verified after API keys were refused a change of a server's relay address. Re-stamped: app-secrets-config-footgun.md, auth-and-ownership-model.md, realtime-update-strategy.md, vps-onboarding-relay-provisioning.md.
 
 - 2026-12-28T14:51:11Z, the env routes show no managed value to anyone and no value to an API key, and a request that is refused creates no app row (`backend/src/routes/apps.ts`, `backend/src/lib/env-presentation.ts`, `docs/configuration.md`, `docs/api.md`, `frontend/src/lib/api.ts`): `auth-and-ownership-model.md` names the env routes as readers of the auth type; the claims of the other docs were read against the change and hold. Re-stamped: app-secrets-config-footgun.md, auth-and-ownership-model.md, deploy-outcome-trust-chain.md, realtime-update-strategy.md.

@@ -4,7 +4,7 @@ How deploy-panel turns a fleet of VPS boxes into a single web UI plus a CI-frien
 
 ## Layers
 
-The diagram shows the network edges of a running panel: the clients that call the backend, the stores and hosts the backend talks to, and the scheduler that runs inside the backend process.
+The diagram shows the network edges of a running panel: the clients that call the backend, the stores and hosts the backend talks to, and the background jobs that run inside the backend process.
 
 ```mermaid
 flowchart TD
@@ -15,7 +15,7 @@ flowchart TD
   end
   subgraph proc["backend process"]
     H["Hono backend :3001<br/>/api and /api/v1"]
-    S["Scheduler and<br/>stuck-deploy sweep"]
+    S["Scheduler, stuck-deploy sweep<br/>and metric sampler"]
   end
   subgraph db["Database"]
     D[("PostgreSQL 16")]
@@ -34,7 +34,7 @@ flowchart TD
   H -->|Prisma| D
   S -->|Prisma| D
   H -->|"HTTP, Bearer relayToken"| R
-  S -->|"HTTP: scheduled deploys,<br/>stuck-deploy checks"| R
+  S -->|"HTTP: scheduled deploys,<br/>stuck-deploy checks,<br/>system metrics"| R
   H -->|"SSH: probe, install,<br/>re-install, image update"| V
   H -->|"HTTPS: OAuth, user lookup"| G
   H -->|post-deploy route probe| L
@@ -64,6 +64,14 @@ The backend also calls the relay for env reads and writes, app listing and detai
 
 Relay calls use per-operation timeouts: 5 seconds for connectivity and system-info checks, 5 minutes for standard relay operations (rollback, logs, preflight), and per-wait silence windows plus a total ceiling for streaming deploys. Every wait (response headers, each gap between chunks) tolerates up to 10 minutes of silence (`STREAM_FIRST_BYTE_TIMEOUT_MS`) until the stream has proven it sends heartbeats; once the relay's first `: ping` SSE comment line (agent-relay with the SSE heartbeat, every 15 seconds) has been seen, 90 seconds without any bytes (`STREAM_IDLE_TIMEOUT_MS`) drops the stream and falls back to connection-loss recovery, and any bytes re-arm that window. Step events do not start the short window, so an older relay without the heartbeat keeps 10 minutes per silent gap, never worse than before; before the first byte the worst case is up to 10 minutes for the headers and again up to 10 minutes for the first chunk. The timer runs only while a read is pending, not while the panel handles an event, and all three constants live in `backend/src/lib/stream-deploy.ts`. The two windows bound silence only, so a stream that keeps sending heartbeats or step events without ever finishing is bounded by a total ceiling of 4 hours measured from the start of the dispatch (`STREAM_TOTAL_CEILING_MS`): its abort has its own reason and ends through the same connection-loss recovery as a silence timeout. A relay 4xx or a relay-reported failure marks the deploy failed. A deploy the relay blocks at preflight (SSE `blocked` event or `result.blocked` in a JSON response) also ends `failed`, but nothing was deployed, so the app keeps the status it had before the dispatch (it is not marked `unhealthy` and `lastDeployAt` is not touched) and the deploy log is a steps array with one failed step per failed preflight check (`name`, `message`, `output`, `critical`). When the connection is lost or the relay answers 5xx, connection-loss recovery marks the deploy success only when the post-deploy health gate confirms the app and the relay history shows this deploy reached its target, interrupted when the app is healthy but that proof is missing, and failed otherwise; see `docs/okf/deploy-outcome-trust-chain.md` for the full mechanism. The outcome is visible in deploy history either way.
 
+## Metric sampling
+
+`backend/src/lib/metrics-sampler.ts` keeps the CPU, memory and disk history of the fleet. The boot sequence starts it after the scheduler. At start and then every 60 seconds it lists the servers that have a `relayUrl` and asks each one for `GET /api/system`, with its relay token, at most 8 at a time and with a 5 second timeout. A server whose previous sample is still queued or running is left out of that round, so a slow relay never has two requests open; it delays other servers only when 8 slow ones hold every slot.
+
+A server with an owner gets the same private-target check as a scheduled deploy, and the connection itself is guarded by the same rule as every relay call (see [Private targets](api.md#private-targets-for-non-admin-callers)). A refused target, a token that cannot be opened, a network error, a non-2xx answer or a body that is not a JSON object is stored as a sample with `reachable` false and no values. The relay's values are checked one by one: a percentage outside 0 to 100, a negative or implausibly large memory size, more memory used than there is, or a disk percentage that is not of the form `42%` is stored as `null`, and the other values of the sample are kept. Memory sizes are stored in whole MB; with a total of 0 (what the relay answers for memory it could not read) both memory values are `null`. The sampler does not change a server's `status` or `lastSeenAt`.
+
+Samples are kept for 30 days; older ones are deleted at start and every hour. Deleting a server deletes its samples. `GET /api/servers/:id/metrics` (`backend/src/lib/metrics-history.ts`) lets the database average them into buckets, see [Metric history](api.md#metric-history).
+
 ## Base image updates and hard rebuild
 
 A deploy builds its images once, from the pulled commit. agent-relay builds the pulled commit itself after the git pull and normally reuses the Docker build cache, which is right for normal deploys; the panel's own `.relay.yml` has no `pre_update` hook, because `pre_update` runs against the pre-pull tree and a build there would build the old commit.
@@ -81,7 +89,8 @@ This is a manual step, not part of the relay flow; the CI job `relay-config` (`s
 
 ## Data model
 
-- **Server**: a VPS instance with host, optional SSH key path, relay URL/token, and connection status (`online`: the relay answered a probe; `auth`: the relay answered 401/403, so the stored relay token is wrong; `unknown`: the column default before any probe, or the relay answered a non-2xx status, answered 2xx with a body that cannot be parsed, or the probe timed out; `offline`: the relay was unreachable (network failure: connection refused, DNS failure); a local exception such as a database error is no relay status and leaves the column unchanged; `no-relay`: no relay configured).
+- **Server**: a VPS instance with host, optional SSH key path, relay URL/token, and connection status (`online`: the relay answered a probe; `auth`: the relay answered 401/403, so the stored relay token is wrong; `unknown`: the column default before any probe, or the relay answered a non-2xx status, answered 2xx with a body that cannot be parsed, or the probe timed out; `offline`: the relay was unreachable (network failure: connection refused, DNS failure); a local exception such as a database error is no relay status and leaves the column unchanged; `no-relay`: no relay configured). `alertsEnabled` (default `true`) records whether the panel raises alerts for the server.
+- **ServerMetricSample**: one stored answer, or failure, of a server's `/api/system`: time, `reachable`, CPU percent, memory used and total, disk percent (the values nullable). See [Metric sampling](#metric-sampling).
 - **App**: a deployed application per server with health status (`unknown`, `healthy`, `unhealthy`, `deploying`, `offline`); unique per `(serverId, name)`. The app status `offline` is an app-level value, distinct from the Server status `offline` above: the sync route (`POST /api/servers/:serverId/sync`) stores it when the relay lists an app as configured but the relay's `GET /api/apps/:name` detail call fails because the relay is unreachable; a relay that answered badly gives `unknown`, and a local error aborts the sync (`backend/src/routes/sync.ts`). Apps enter the panel through relay sync (only apps the relay reports as configured; the server page syncs on every load) or on the first panel action that names the app: a UI deploy, bulk deploy or rollback, an env, secret or required-env edit, or a scheduled deploy. `/api/v1` never creates apps and answers 404 for an app the panel does not know yet.
 - **Deploy**: deployment history with commit SHAs (before / after), status (`running`, `success`, `failed`, `rolled_back`, `interrupted`), duration, logs, trigger source, and `kind` (`deploy`, the column default for every row not written as `rollback` or `refused`; `rollback`, written by both rollback routes; `refused`, a scheduled deploy the scheduler refused before dispatch). The field is returned by the UI routes `GET /api/deploys` and `GET /api/deploys/:id`, not by the `/api/v1` deploy responses; see [Deploy kind](api.md#deploy-kind). Every writer creates a row as `running`; `pending` is only the column default and is never written. A `failed` row gets a derived `outcome` in the API (`rolled_back_healthy` when the relay's `rollback: health check` step succeeded, else `outage`), see [Deploy outcome](api.md#deploy-outcome).
 - **Audit**: append-only audit trail of user-initiated actions (deploy, rollback, server changes, etc.), unless the operator opts in to pruning (see [configuration](configuration.md#backup-and-restore)).

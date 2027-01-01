@@ -35,6 +35,7 @@ import {
   isTrustedRelayServer,
 } from "../services/probe-guard.js";
 import { denyPrivateServerTargets } from "../lib/target-guard.js";
+import { isHistoryRange, readMetricHistory } from "../lib/metrics-history.js";
 import { relayFetch } from "../lib/relay-fetch.js";
 import { readRelayJson } from "../lib/relay-body.js";
 import { createProgressRelay, hideRelayToken } from "../lib/progress-relay.js";
@@ -110,6 +111,7 @@ function serverChangeDetail(
     sshKeyPath: string | null;
     relayUrl: string | null;
     relayToken: string | null;
+    alertsEnabled: boolean;
   },
   data: z.infer<typeof updateServerSchema>,
 ): string {
@@ -124,6 +126,9 @@ function serverChangeDetail(
   if (data.sshKeyPath !== undefined && data.sshKeyPath !== before.sshKeyPath) changed.push("sshKeyPath");
   if (data.relayToken !== undefined && relayTokenChanges(before.relayToken, data.relayToken)) {
     changed.push(`relayToken: ${data.relayToken === "" ? "cleared" : "set"}`);
+  }
+  if (data.alertsEnabled !== undefined && data.alertsEnabled !== before.alertsEnabled) {
+    changed.push(`alertsEnabled: ${data.alertsEnabled ? "on" : "off"}`);
   }
   return changed.join(", ");
 }
@@ -153,7 +158,9 @@ export const createServerSchema = z.object({
   relayToken: z.string().optional(),
 });
 
-const updateServerSchema = createServerSchema.partial();
+const updateServerSchema = createServerSchema.partial().extend({
+  alertsEnabled: z.boolean().optional(),
+});
 
 // GET /api/servers — list all servers the actor can see
 serversRouter.get("/", async (c) => {
@@ -396,6 +403,19 @@ serversRouter.post("/:id/test", async (c) => {
       relayOutdated: null,
     });
   }
+});
+
+// GET /api/servers/:id/metrics — stored CPU/RAM/Disk history
+serversRouter.get("/:id/metrics", async (c) => {
+  const actor = getActorContext(c);
+  const server = await findOwnedServer(actor, c.req.param("id"));
+  if (!server) return c.json({ error: "not_found" }, 404);
+
+  const range = c.req.query("range");
+  if (!isHistoryRange(range)) {
+    return c.json({ error: "bad_request", message: "range must be 24h, 7d or 30d" }, 400);
+  }
+  return c.json(await readMetricHistory(server.id, range, new Date()));
 });
 
 // GET /api/servers/:id/system — get CPU/RAM/Disk from relay
