@@ -246,7 +246,7 @@ describe("guardedLookup option pass-through", () => {
 
 describe("relayFetch guarded", () => {
   it("never follows a redirect and hides what the redirecting host sent", async () => {
-    const res = await relayFetch(`http://relay.test:${port}/redirect`, {}, { guarded: true });
+    const res = await relayFetch({ relayUrl: `http://relay.test:${port}`, relayRole: null }, "/redirect", {}, { guarded: true });
     expect(res.status).toBe(502);
     expect(await res.text()).toBe(RELAY_REDIRECT_MESSAGE);
     expect(seen.map((s) => s.url)).toEqual(["/redirect"]);

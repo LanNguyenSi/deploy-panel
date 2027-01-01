@@ -4,6 +4,7 @@ vi.mock("../src/lib/prisma.js", () => ({
   prisma: {
     server: {
       findUnique: vi.fn(),
+      findMany: vi.fn().mockResolvedValue([]),
       create: vi.fn(),
       update: vi.fn().mockResolvedValue({}),
     },
@@ -363,9 +364,10 @@ describe("shared SSH budget of non-admins", () => {
     ...overrides,
   });
   // By id: the row under test. By host (first install): not registered yet.
-  const rows = (row: ReturnType<typeof serverRow> | null, registered = false) =>
-    vi.mocked(prisma.server.findUnique).mockImplementation((async ({ where }: any) =>
-      where.id ? row : registered ? serverRow() : null) as never);
+  const rows = (row: ReturnType<typeof serverRow> | null, registered = false) => {
+    vi.mocked(prisma.server.findUnique).mockImplementation((async () => row) as never);
+    vi.mocked(prisma.server.findMany).mockResolvedValue((registered ? [serverRow()] : []) as never);
+  };
 
   const send = async (
     target: { path: string; body: unknown },
@@ -414,6 +416,29 @@ describe("shared SSH budget of non-admins", () => {
     expect(executeSshCommand).not.toHaveBeenCalled();
     expect(probeVps).not.toHaveBeenCalled();
     expect(activeInstalls.size).toBe(0);
+  });
+
+  const device = (host: string) =>
+    void vi.mocked(prisma.server.findMany).mockResolvedValue([{ host, relayRole: "metrics" }] as never);
+  const probeOf = (host: string) => ({ ...PROBE, body: { ...validBody, host } });
+
+  it.each([
+    { name: "as stored", stored: "box.example.com", typed: "box.example.com", status: 409 },
+    { name: "stored with other case and a trailing dot", stored: "Box.Example.COM.", typed: "box.example.com", status: 409 },
+    { name: "typed with other case and a trailing dot", stored: "box.example.com", typed: "BOX.example.com.", status: 409 },
+    { name: "a device on another host", stored: "box.example.org", typed: "box.example.com", status: 200 },
+  ])("a probe of a device's host is refused before SSH: $name", async ({ stored, typed, status }) => {
+    device(stored);
+    expect((await send(probeOf(typed), ADMIN)).status).toBe(status);
+    expect(probeVps).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+  });
+
+  it("looks for a device only after the private-host check and the SSH budget of a non-admin", async () => {
+    device("10.0.0.5");
+    expect((await send(probeOf("10.0.0.5"))).status).toBe(400);
+    device("1.2.3.4");
+    for (let i = 0; i < 5; i++) expect((await send(probeOf("1.2.3.4"))).status).toBe(409);
+    expect((await send(probeOf("1.2.3.4"))).status).toBe(429);
   });
 
   it.each([INSTALL, REINSTALL, UPDATE])("admins are not limited on $path", async (target) => {

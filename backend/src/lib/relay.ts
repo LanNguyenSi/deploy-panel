@@ -1,6 +1,7 @@
 import { prisma } from "./prisma.js";
 import { connectGuardRequired } from "./connect-guard.js";
-import { relayFetch } from "./relay-fetch.js";
+import { MetricsOnlyError, relayFetch } from "./relay-fetch.js";
+import { METRICS_ONLY } from "./relay-role.js";
 import { openRelayToken } from "./relay-token.js";
 import {
   RELAY_ERROR_BODY_MAX_BYTES,
@@ -46,12 +47,16 @@ export async function relayRequest<T>(options: RelayRequestOptions): Promise<T> 
     headers["Authorization"] = `Bearer ${openRelayToken(server.relayToken)}`;
   }
 
-  const response = await relayFetch(`${server.relayUrl}${path}`, {
+  const response = await relayFetch(server, path, {
     method,
     headers,
     body: body ? JSON.stringify(body) : undefined,
     signal: AbortSignal.timeout(timeoutMs),
-  }, { guarded: connectGuardRequired(server, actor) });
+  }, { guarded: connectGuardRequired(server, actor) }).catch((err: unknown) => {
+    // In the shape the routes answer a relay error: 409 `metrics_only`.
+    if (err instanceof MetricsOnlyError) throw RelayError.local(METRICS_ONLY.error, 409);
+    throw err;
+  });
 
   if (!response.ok) {
     // The body is bounded like any answer (cut at the cap, never an error of

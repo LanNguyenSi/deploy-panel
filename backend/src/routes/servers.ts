@@ -37,6 +37,7 @@ import {
 import { denyPrivateServerTargets } from "../lib/target-guard.js";
 import { isHistoryRange, readMetricHistory } from "../lib/metrics-history.js";
 import { relayFetch } from "../lib/relay-fetch.js";
+import { applyReportedRole, isMetricsOnly, METRICS_ONLY } from "../lib/relay-role.js";
 import { readRelayJson } from "../lib/relay-body.js";
 import { createProgressRelay, hideRelayToken } from "../lib/progress-relay.js";
 import { connectGuardRequired, connectGuardRequiredForActor } from "../lib/connect-guard.js";
@@ -83,7 +84,7 @@ function isApiKeyRequest(c: Context): boolean {
 const PANEL_AUTH_REQUIRED = {
   error: "panel_auth_required",
   message:
-    "an API key cannot change a server's host or relay URL or run the relay installer; use a panel login or PANEL_TOKEN",
+    "an API key cannot change a server's host, relay URL or relay role or run the relay installer; use a panel login or PANEL_TOKEN",
 };
 
 /**
@@ -112,6 +113,8 @@ function serverChangeDetail(
     relayUrl: string | null;
     relayToken: string | null;
     alertsEnabled: boolean;
+    alertUnreachable: boolean;
+    relayRole: string | null;
   },
   data: z.infer<typeof updateServerSchema>,
 ): string {
@@ -130,6 +133,12 @@ function serverChangeDetail(
   if (data.alertsEnabled !== undefined && data.alertsEnabled !== before.alertsEnabled) {
     changed.push(`alertsEnabled: ${data.alertsEnabled ? "on" : "off"}`);
   }
+  if (data.alertUnreachable !== undefined && data.alertUnreachable !== before.alertUnreachable) {
+    changed.push(`alertUnreachable: ${data.alertUnreachable ? "on" : "off"}`);
+  }
+  if (data.relayRole !== undefined && data.relayRole !== before.relayRole) {
+    changed.push(`relayRole: ${before.relayRole ?? "unknown"} -> ${data.relayRole}`);
+  }
   return changed.join(", ");
 }
 
@@ -146,6 +155,14 @@ function installerRelayUrlMessage(unparsable: boolean): string {
 
 export const serversRouter = new Hono();
 
+/** The servers registered under a host, whatever its case or a trailing dot. */
+async function serversOnHost(host: string) {
+  const key = (value: string) => value.toLowerCase().replace(/\.$/, "");
+  // Compared here: a case-insensitive match in the query reads `_` and `%` as patterns.
+  const servers = await prisma.server.findMany({ select: { name: true, host: true, relayRole: true } });
+  return servers.filter((server) => key(server.host) === key(host));
+}
+
 /** A request text that the database stores, so one it cannot store is refused. */
 const storable = <S extends z.ZodType<string>>(schema: S, field: string) =>
   schema.refine(isStorableText, { error: unstorableMessage(field) });
@@ -160,6 +177,9 @@ export const createServerSchema = z.object({
 
 const updateServerSchema = createServerSchema.partial().extend({
   alertsEnabled: z.boolean().optional(),
+  alertUnreachable: z.boolean().optional(),
+  // Only back to `full`: a server becomes a device by what its relay reports.
+  relayRole: z.literal("full").optional(),
 });
 
 // GET /api/servers — list all servers the actor can see
@@ -236,8 +256,9 @@ serversRouter.patch("/:id", validatedJson(updateServerSchema), async (c) => {
   const movesRelay =
     (data.relayUrl !== undefined && data.relayUrl !== owned.relayUrl) ||
     (data.host !== undefined && data.host !== owned.host);
+  const changesRole = data.relayRole !== undefined && data.relayRole !== owned.relayRole;
   const apiKey = isApiKeyRequest(c);
-  if (apiKey && movesRelay) return c.json(PANEL_AUTH_REQUIRED, 403);
+  if (apiKey && (movesRelay || changesRole)) return c.json(PANEL_AUTH_REQUIRED, 403);
 
   // A server listed in TRUSTED_RELAY_SERVER_IDS keeps the host and relayUrl
   // the operator set: its use sites skip the private-target check, so a
@@ -278,19 +299,29 @@ serversRouter.patch("/:id", validatedJson(updateServerSchema), async (c) => {
   // empty bearer and report hasRelayToken true). Sealed OUTSIDE the try: a
   // throw there (no APP_SECRETS_KEY) must not masquerade as the row's 404.
   const sealedToken = data.relayToken !== undefined ? (data.relayToken === "" ? null : sealRelayToken(data.relayToken)) : undefined;
+  // A server that stops being a device raises the unreachable alert again,
+  // unless this PATCH says otherwise.
+  const patch =
+    isMetricsOnly(owned) && data.relayRole === "full" && data.alertUnreachable === undefined
+      ? { ...data, alertUnreachable: true }
+      : data;
   // Against the row as it was before the write.
-  const changes = serverChangeDetail(owned, data);
+  const changes = serverChangeDetail(owned, patch);
   try {
     const server = await prisma.server.update({
       where: { id },
       data: {
-        ...data,
-        // An API key's write carries neither field, so a stored value it
+        ...patch,
+        // An API key's write carries none of these, so a stored value it
         // resends cannot overwrite one changed since `owned` was read.
-        ...(apiKey ? { host: undefined, relayUrl: undefined } : {}),
+        ...(apiKey ? { host: undefined, relayUrl: undefined, relayRole: undefined } : {}),
         ...(sealedToken !== undefined ? { relayToken: sealedToken } : {}),
         // Turning alerts off forgets the open problems without a message.
-        ...(data.alertsEnabled === false ? { alertStates: { deleteMany: {} } } : {}),
+        ...(data.alertsEnabled === false
+          ? { alertStates: { deleteMany: {} } }
+          : data.alertUnreachable === false
+            ? { alertStates: { deleteMany: { kind: "unreachable" } } }
+            : {}),
       },
     });
     if (changes) {
@@ -345,7 +376,7 @@ serversRouter.post("/:id/test", async (c) => {
   const endpoint = relayHealthEndpoint(server);
 
   try {
-    const response = await relayFetch(`${server.relayUrl}${endpoint.path}`, {
+    const response = await relayFetch(server, endpoint.path, {
       headers: endpoint.headers,
       signal: AbortSignal.timeout(5000),
     }, { guarded: connectGuardRequired(server, actor) });
@@ -355,6 +386,10 @@ serversRouter.post("/:id/test", async (c) => {
       // The documented `{ status, version, revision }`, its build fields
       // filled only by an answer from the authenticated endpoint.
       const answer = relayHealthAnswer(data, endpoint.reportsBuild);
+      // The role and platform come from the authenticated answer only.
+      const roleMismatch = endpoint.reportsBuild
+        ? await applyReportedRole(server.id, server.relayUrl, data)
+        : null;
       const latestRevision = await getLatestRelayRevision();
       const relayOutdated = computeRelayOutdated(answer.revision, latestRevision);
       // Probe source — an in-flight install / re-install / update-image
@@ -367,6 +402,7 @@ serversRouter.post("/:id/test", async (c) => {
         relayRevision: answer.revision,
         latestRevision,
         relayOutdated,
+        ...(roleMismatch ? { roleMismatch } : {}),
       });
     }
 
@@ -436,7 +472,7 @@ serversRouter.get("/:id/system", async (c) => {
     // catch below (502) and the stored value is never sent.
     if (server.relayToken) headers["Authorization"] = `Bearer ${openRelayToken(server.relayToken)}`;
 
-    const res = await relayFetch(`${server.relayUrl}/api/system`, {
+    const res = await relayFetch(server, "/api/system", {
       headers,
       signal: AbortSignal.timeout(5000),
     }, { guarded: connectGuardRequired(server, actor) });
@@ -641,6 +677,11 @@ serversRouter.post("/probe-vps", async (c) => {
     }
   }
 
+  // The probe opens SSH: refused for the host of a server stored as a device,
+  // whoever owns it. Looked up after the checks above, so it costs a non-admin
+  // a request of the SSH budget to learn that a host is one.
+  if ((await serversOnHost(input.host)).some(isMetricsOnly)) return c.json(METRICS_ONLY, 409);
+
   try {
     const outcome = await probeVps({
       guardTarget: connectGuardRequiredForActor(actor),
@@ -756,7 +797,7 @@ serversRouter.post("/install-relay", async (c) => {
   // The 409 message leaks another tenant's server name to a non-admin
   // caller, so condition the rich detail on `actor.isAdmin` and give
   // non-admins a generic conflict instead.
-  const existing = await prisma.server.findUnique({ where: { host: input.host } });
+  const [existing] = await serversOnHost(input.host);
   if (existing) {
     return c.json(
       {
@@ -989,6 +1030,7 @@ serversRouter.post("/:id/install-relay", async (c) => {
   const server = await findOwnedServer(actor, c.req.param("id"));
   if (!server) return c.json({ error: "not_found" }, 404);
   if (isApiKeyRequest(c)) return c.json(PANEL_AUTH_REQUIRED, 403);
+  if (isMetricsOnly(server)) return c.json(METRICS_ONLY, 409);
 
   // SSH-only route: the host is the target. The row may predate the
   // registration check, so re-check here before any SSH.
@@ -1475,6 +1517,7 @@ serversRouter.post("/:id/update-relay-image", async (c) => {
   const actor = getActorContext(c);
   const server = await findOwnedServer(actor, c.req.param("id"));
   if (!server) return c.json({ error: "not_found" }, 404);
+  if (isMetricsOnly(server)) return c.json(METRICS_ONLY, 409);
 
   // SSH to the host, then a health fetch of the relay URL: both targets.
   // Checked once up front, before the SSE stream and any SSH.
@@ -1715,7 +1758,7 @@ serversRouter.post("/:id/update-relay-image", async (c) => {
         for (const delay of [0, 2000, 4000]) {
           if (delay > 0) await new Promise((r) => setTimeout(r, delay));
           try {
-            const response = await relayFetch(`${server.relayUrl}/health`, {
+            const response = await relayFetch(server, "/health", {
               signal: AbortSignal.timeout(5000),
             }, { guarded: connectGuardRequired(server, actor) });
             // Only the status counts here; release the connection unread.
@@ -1822,6 +1865,7 @@ serversRouter.post("/:id/relay-self-update", async (c) => {
   const actor = getActorContext(c);
   const server = await findOwnedServer(actor, c.req.param("id"));
   if (!server) return c.json({ error: "not_found" }, 404);
+  if (isMetricsOnly(server)) return c.json(METRICS_ONLY, 409);
 
   if (!server.relayUrl) {
     return c.json(
@@ -1949,7 +1993,7 @@ serversRouter.post("/:id/relay-self-update", async (c) => {
 
     let triggerRes: Response;
     try {
-      triggerRes = await relayFetch(`${server.relayUrl}/api/self-update`, {
+      triggerRes = await relayFetch(server, "/api/self-update", {
         method: "POST",
         headers,
         body: JSON.stringify(parsed.data.tag ? { tag: parsed.data.tag } : {}),

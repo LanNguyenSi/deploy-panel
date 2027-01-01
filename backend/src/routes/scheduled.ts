@@ -5,6 +5,7 @@ import { audit, getActor, getActorUserId } from "../lib/audit.js";
 import { AMBIGUOUS_SERVER_BODY, findOwnedServerByIdOrName, getActorContext } from "../lib/ownership.js";
 import { badRequestBody, isJsonObject, scheduledBodySchema } from "../lib/deploy-request-schemas.js";
 import { isValidAppName } from "../lib/app-name.js";
+import { isMetricsOnly, METRICS_ONLY } from "../lib/relay-role.js";
 import { isStorableText, unstorableMessage } from "../lib/storable.js";
 
 export const scheduledRouter = new Hono();
@@ -65,6 +66,7 @@ scheduledRouter.post("/", async (c) => {
     return c.json({ error: "not_found", message: `Server "${server}" not found` }, 404);
   }
   const srv = resolved.server;
+  if (isMetricsOnly(srv)) return c.json(METRICS_ONLY, 409);
 
   const entry = await prisma.scheduledDeploy.create({
     data: {

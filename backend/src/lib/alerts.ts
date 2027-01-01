@@ -11,7 +11,9 @@
  * problem that ends while "starting" sends nothing, and one that comes back
  * while "ending" is open again without a new message.
  *
- * Only a server without an owner and with `alertsEnabled` alerts.
+ * Only a server without an owner and with `alertsEnabled` alerts; the
+ * unreachable alert needs `alertUnreachable` too. An evaluation that finds its
+ * state gone, or alerts turned off, while it waited for ntfy sends nothing more.
  */
 import { prisma } from "./prisma.js";
 import { ntfyConfigured, publishNtfy } from "./ntfy.js";
@@ -100,43 +102,58 @@ async function unreachableVerdict(sample: StoredSample): Promise<Verdict> {
   return last.length === UNREACHABLE_SAMPLES && last.every((s) => !s.reachable) ? "start" : null;
 }
 
-/** Moves one kind of one server on by one sample and sends the message that is due. */
+/** Whether a new problem of this kind may still be opened, read now. */
+async function stillAlerts(serverId: string, kind: Kind): Promise<boolean> {
+  const server = await prisma.server.findUnique({
+    where: { id: serverId },
+    select: { alertsEnabled: true, alertUnreachable: true },
+  });
+  return Boolean(server?.alertsEnabled && (kind !== "unreachable" || server.alertUnreachable));
+}
+
+/**
+ * Moves one kind of one server on by one sample and sends the message that is
+ * due. False when the evaluation is to send nothing more: its state is gone, or
+ * alerts were turned off, since it started.
+ */
 async function advance(
   serverId: string,
   serverName: string,
   kind: Kind,
   stored: string | undefined,
   verdict: Verdict,
-): Promise<void> {
-  // `updateMany` and `deleteMany` do nothing when the row is gone meanwhile
+): Promise<boolean> {
+  // `updateMany` and `deleteMany` count 0 when the row is gone meanwhile
   // (alerts turned off, server deleted), so such a row is not brought back.
   const where = { serverId, kind };
   let phase = stored;
   if (phase === undefined) {
-    if (verdict !== "start") return;
+    if (verdict !== "start") return true;
+    if (!(await stillAlerts(serverId, kind))) return false;
     await prisma.serverAlertState.create({ data: { ...where, phase: "starting" } });
     phase = "starting";
   } else if (phase === "starting" && verdict === "end") {
     await prisma.serverAlertState.deleteMany({ where });
-    return;
-  } else if (phase === "open") {
-    if (verdict !== "end") return;
-    await prisma.serverAlertState.updateMany({ where, data: { phase: "ending" } });
-    phase = "ending";
-  } else if (phase === "ending" && verdict === "start") {
-    await prisma.serverAlertState.updateMany({ where, data: { phase: "open" } });
-    return;
+    return true;
+  } else {
+    if (phase === "open" && verdict !== "end") return true;
+    const reopened = phase === "ending" && verdict === "start";
+    const next = phase === "open" ? "ending" : reopened ? "open" : phase;
+    const { count } = await prisma.serverAlertState.updateMany({ where, data: { phase: next } });
+    if (count === 0) return false;
+    if (reopened) return true;
+    phase = next;
   }
 
   const { title, message } = MESSAGES[kind][phase === "starting" ? "start" : "end"];
   // The name is a panel user's text: it stays on the title's one line.
   const name = serverName.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ");
-  if (!(await publishNtfy(`${name}: ${title}`, message))) return;
-  if (phase === "starting") {
-    await prisma.serverAlertState.updateMany({ where, data: { phase: "open" } });
-  } else {
-    await prisma.serverAlertState.deleteMany({ where });
-  }
+  if (!(await publishNtfy(`${name}: ${title}`, message))) return true;
+  const { count } =
+    phase === "starting"
+      ? await prisma.serverAlertState.updateMany({ where, data: { phase: "open" } })
+      : await prisma.serverAlertState.deleteMany({ where });
+  return count > 0;
 }
 
 async function evaluate(sample: StoredSample): Promise<void> {
@@ -144,7 +161,7 @@ async function evaluate(sample: StoredSample): Promise<void> {
   const { serverId } = sample;
   const server = await prisma.server.findUnique({
     where: { id: serverId },
-    select: { name: true, userId: true, alertsEnabled: true },
+    select: { name: true, userId: true, alertsEnabled: true, alertUnreachable: true },
   });
   if (!server || server.userId) return;
   if (!server.alertsEnabled) {
@@ -160,7 +177,12 @@ async function evaluate(sample: StoredSample): Promise<void> {
   };
   for (const kind of KINDS) {
     const stored = states.find((s) => s.kind === kind)?.phase;
-    await advance(serverId, server.name, kind, stored, verdicts[kind]);
+    // Turned off for this kind alone: its open problem is forgotten without a message.
+    if (kind === "unreachable" && !server.alertUnreachable) {
+      if (stored !== undefined) await prisma.serverAlertState.deleteMany({ where: { serverId, kind } });
+      continue;
+    }
+    if (!(await advance(serverId, server.name, kind, stored, verdicts[kind]))) return;
   }
 }
 
