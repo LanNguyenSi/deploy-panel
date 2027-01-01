@@ -9,9 +9,9 @@ import type { PrismaClient } from "@prisma/client";
 /**
  * The parts of the metric history that a fake Prisma cannot show: the SQL of
  * `GET /api/servers/:id/metrics` that averages the buckets, whether it can
- * average what the sampler stores, and what the committed migration does to a
- * server (its `alertsEnabled` default and the cascade to its samples). A
- * separate file because, like
+ * average what the sampler stores, what the committed migrations do to a
+ * server (its defaults and the cascade to its samples), the alerts' queries and
+ * stored state, and the writes that store a relay's role. A separate file because, like
  * deploy-recovery-pg.test.ts, it needs a REAL Postgres.
  *
  * Gated on DEPLOY_PANEL_PG_TEST_URL, a Postgres connection URL for a database
@@ -59,6 +59,10 @@ describe.skipIf(!enabled)("metric history on a real Postgres", () => {
     db = new Client({ datasourceUrl: scratchUrl });
     // lib/prisma.ts builds its client from DATABASE_URL on first import.
     process.env.DATABASE_URL = scratchUrl;
+    // config/index.ts reads these on first import. Every test that samples
+    // stubs `fetch`, so nothing is sent to this address.
+    process.env.NTFY_URL = "http://127.0.0.1:9/";
+    process.env.NTFY_TOPIC = "alerts";
     const { serversRouter } = await import("../src/routes/servers.js");
     app.use("/*", async (c, next) => {
       (c as unknown as { set: (k: string, v: unknown) => void }).set("isAdmin", true);
@@ -175,7 +179,7 @@ describe.skipIf(!enabled)("metric history on a real Postgres", () => {
     expect(buckets.at(-1)).toMatchObject({ memoryPercent: 0, memoryUsedMb: 0, memoryTotalMb: 4096 });
   });
 
-  it("gives a server inserted without alertsEnabled the value true and drops its samples with it", async () => {
+  it("gives a server inserted without the later columns their defaults and drops its samples with it", async () => {
     await insertServer("srv-old");
     await insertServer("srv-kept");
     await db.serverMetricSample.createMany({
@@ -184,11 +188,113 @@ describe.skipIf(!enabled)("metric history on a real Postgres", () => {
         sample("srv-kept", "2026-03-10T11:00:00.000Z", {}),
       ],
     });
-    expect((await db.server.findUnique({ where: { id: "srv-old" } }))?.alertsEnabled).toBe(true);
+    const { server } = (await (await app.request("/servers/srv-old")).json()) as { server: Record<string, unknown> };
+    expect(server).toMatchObject({ alertsEnabled: true, alertUnreachable: true, relayRole: null, platform: null });
 
     await db.server.delete({ where: { id: "srv-old" } });
     expect(await db.serverMetricSample.count({ where: { serverId: "srv-old" } })).toBe(0);
     expect(await db.serverMetricSample.count({ where: { serverId: "srv-kept" } })).toBe(1);
+  });
+
+  it("stores open alerts across a restart and forgets them when alerts are turned off", async () => {
+    for (const id of ["srv-full", "srv-down"]) {
+      await insertServer(id);
+      await db.server.update({ where: { id }, data: { relayUrl: `https://${id}.example.test` } });
+    }
+    const full = { memoryUsedMb: 950, memoryTotalMb: 1000 };
+    await db.serverMetricSample.createMany({
+      data: [
+        ...["11:58:30", "11:59:30", "12:00:30", "12:01:30"].map((time) =>
+          sample("srv-full", `2026-03-10T${time}.000Z`, full),
+        ),
+        // Not counted: a failed sample from during an install.
+        { ...sample("srv-full", "2026-03-10T12:01:00.000Z", {}), duringInstall: true },
+        sample("srv-down", "2026-03-10T12:00:30.000Z", {}),
+        sample("srv-down", "2026-03-10T12:01:30.000Z", {}),
+      ],
+    });
+
+    let disk = "90%";
+    const sent: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url.startsWith("http://127.0.0.1:9/")) {
+        sent.push((JSON.parse(String(init?.body)) as { title: string }).title);
+        return new Response("{}");
+      }
+      if (url.includes("srv-down")) throw new TypeError("fetch failed");
+      // A server an earlier test left behind: nothing to report.
+      if (!url.includes("srv-full")) return new Response("{}");
+      return new Response(JSON.stringify({ memory: { usedMb: 950, totalMb: 1000 }, disk: { percent: disk } }));
+    });
+    const states = async () =>
+      (await db.serverAlertState.findMany({ orderBy: [{ serverId: "asc" }, { kind: "asc" }] })).map(
+        (s) => `${s.serverId} ${s.kind} ${s.phase}`,
+      );
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    vi.setSystemTime(new Date("2026-03-10T12:02:30.000Z"));
+    try {
+      const { startMetricsSampler } = await import("../src/lib/metrics-sampler.js");
+      startMetricsSampler();
+      await vi.waitFor(
+        async () =>
+          expect(await states()).toEqual(["srv-down unreachable open", "srv-full disk open", "srv-full memory open"]),
+        { timeout: 5_000 },
+      );
+      expect([...sent].sort()).toEqual(["srv-down: unreachable", "srv-full: RAM high", "srv-full: disk full"]);
+
+      // A restart: only the database knows which messages are out.
+      vi.clearAllTimers();
+      vi.setSystemTime(new Date("2026-03-10T12:03:30.000Z"));
+      sent.length = 0;
+      disk = "10%";
+      startMetricsSampler();
+      await vi.waitFor(
+        async () => expect(await states()).toEqual(["srv-down unreachable open", "srv-full memory open"]),
+        { timeout: 5_000 },
+      );
+      expect(sent).toEqual(["srv-full: disk back to normal"]);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+
+    const patch = (alertsEnabled: boolean) =>
+      app.request("/servers/srv-full", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ alertsEnabled }),
+      });
+    expect((await patch(true)).status).toBe(200);
+    expect(await states()).toEqual(["srv-down unreachable open", "srv-full memory open"]);
+    expect((await patch(false)).status).toBe(200);
+    expect(await states()).toEqual(["srv-down unreachable open"]);
+    expect((await patch(true)).status).toBe(200);
+    expect(await states()).toEqual(["srv-down unreachable open"]);
+
+    await db.server.delete({ where: { id: "srv-down" } });
+    expect(await states()).toEqual([]);
+  }, 30_000);
+
+  it.each([
+    { name: "without apps", id: "srv-role-empty", apps: 0, stored: "metrics", mismatch: undefined },
+    { name: "with an app", id: "srv-role-apps", apps: 1, stored: null, mismatch: { stored: null, reported: "metrics" } },
+  ])("stores the metrics role of a server $name as $stored", async ({ id, apps, stored, mismatch }) => {
+    await insertServer(id);
+    await db.server.update({ where: { id }, data: { relayUrl: `https://${id}.example.test`, relayToken: "relay-token" } });
+    if (apps > 0) await db.app.create({ data: { serverId: id, name: "web", path: "/opt/web" } });
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ status: "ok", role: "metrics", platform: "win32" })));
+    try {
+      const res = await app.request(`/servers/${id}/test`, { method: "POST" });
+      expect(((await res.json()) as { roleMismatch?: unknown }).roleMismatch).toEqual(mismatch);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(await db.server.findUnique({ where: { id } })).toMatchObject({
+      relayRole: stored,
+      platform: stored ? "win32" : null,
+      alertUnreachable: stored === null,
+    });
   });
 
   it("refuses a sample of a server that is gone with P2003, which the sampler treats as no error", async () => {

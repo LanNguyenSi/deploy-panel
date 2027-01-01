@@ -37,7 +37,7 @@ export type RelayRecordOutcome =
     };
 
 export interface ReadRecordOpts {
-  server: { id: string; userId: string | null; relayUrl?: string | null; relayToken?: string | null };
+  server: { id: string; userId: string | null; relayUrl: string | null; relayRole: string | null; relayToken?: string | null };
   /** Connect-time guard; defaults to the row's own rule. Callers with an actor pass `connectGuardRequired(server, actor)`. */
   guarded?: boolean;
   /** Revision the relay reported before the trigger, if known. */
@@ -77,7 +77,7 @@ export async function readRelaySelfUpdateOutcome(
     // into the catch below → `{ kind: "none" }`, and the stored value is
     // never sent as a bearer.
     if (server.relayToken) headers["Authorization"] = `Bearer ${openRelayToken(server.relayToken)}`;
-    const res = await relayFetch(`${server.relayUrl}/api/self-update`, {
+    const res = await relayFetch(server, "/api/self-update", {
       headers,
       signal: AbortSignal.timeout(opts.timeoutMs ?? 5000),
     }, { guarded: opts.guarded ?? connectGuardRequired(server) });

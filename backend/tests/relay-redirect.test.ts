@@ -125,7 +125,7 @@ function adminApp() {
 
 describe("relay redirects are not followed", () => {
   it("relayFetch turns a 3xx into a fixed 502 and never requests the Location", async () => {
-    const res = await relayFetch(`${relayUrl}/health`);
+    const res = await relayFetch({ relayUrl, relayRole: null }, "/health");
     expect(res.status).toBe(502);
     expect(await res.text()).toBe(RELAY_REDIRECT_MESSAGE);
     expect(internalHits).toBe(0);

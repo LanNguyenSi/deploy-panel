@@ -25,7 +25,7 @@ pass_count=0
 pass() { pass_count=$((pass_count + 1)); echo "PASS: $1"; }
 fail() { fail_count=$((fail_count + 1)); echo "FAIL: $1"; }
 
-TABLES="servers server_metric_samples apps app_secrets env_var_changes users sessions api_keys deploys audit_logs scheduled_deploys"
+TABLES="servers server_metric_samples server_alert_states apps app_secrets env_var_changes users sessions api_keys deploys audit_logs scheduled_deploys"
 
 # What the fake pg_restore -f - prints: one COPY block per table, one line per row.
 # Rows per table: users 2, sessions 1, app_secrets 3, deploys 5, every other table empty.
@@ -121,7 +121,7 @@ touch -t 202603010000 "$DUMPS/deploy-panel-20260301_000000.dump"
 {
   reset_actual
   run_drill BACKUP_DIR="$DUMPS" --
-  if [ "$rc" -eq 0 ] && grep -q "PASSED (11 rows in 11 tables)" <<< "$out_text" \
+  if [ "$rc" -eq 0 ] && grep -q "PASSED (11 rows in 12 tables)" <<< "$out_text" \
     && grep -q "drill: ok: users = 2" <<< "$out_text" && grep -q "drill: ok: scheduled_deploys = 0" <<< "$out_text" \
     && grep -q "^FAKEPGDMP new" "$WORKDIR/restore_stdin" && removed_ok \
     && grep -q "^run -d --name deploy-panel-drill-[0-9]* --cidfile [^ ]*/cid -e POSTGRES_USER=deploy_panel .* -e POSTGRES_DB=deploy_panel postgres:16-alpine$" "$FAKE_DOCKER_LOG" \
@@ -276,7 +276,7 @@ touch -t 202603010000 "$DUMPS/deploy-panel-20260301_000000.dump"
 {
   reset_actual
   run_drill FAKE_SQL="$WORKDIR/copy_row.sql" BACKUP_DIR="$DUMPS" --
-  if [ "$rc" -eq 0 ] && grep -q "drill: ok: users = 2" <<< "$out_text" && grep -q "PASSED (11 rows in 11 tables)" <<< "$out_text"; then
+  if [ "$rc" -eq 0 ] && grep -q "drill: ok: users = 2" <<< "$out_text" && grep -q "PASSED (11 rows in 12 tables)" <<< "$out_text"; then
     pass "(j2) a data row starting with COPY is counted as a row"
   else
     fail "(j2) COPY-looking data row: rc=$rc out=$out_text"

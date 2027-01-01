@@ -5,6 +5,7 @@ import { relayAppPath, InvalidAppNameError } from "../lib/relay-path.js";
 import { storableHealth } from "../lib/storable.js";
 import { findOwnedServer, getActorContext } from "../lib/ownership.js";
 import { denyPrivateServerTargets } from "../lib/target-guard.js";
+import { isMetricsOnly, METRICS_ONLY } from "../lib/relay-role.js";
 import {
   setServerStatus,
   classifyProbeError,
@@ -32,6 +33,7 @@ syncRouter.post("/:serverId/sync", async (c) => {
 
   const server = await findOwnedServer(actor, serverId);
   if (!server) return c.json({ error: "not_found" }, 404);
+  if (isMetricsOnly(server)) return c.json(METRICS_ONLY, 409);
   if (!server.relayUrl) return c.json({ error: "no_relay", message: "No relay configured" }, 400);
 
   const denied = await denyPrivateServerTargets(c, actor, { relayUrl: server.relayUrl }, server.id);

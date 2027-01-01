@@ -95,6 +95,26 @@ describe("streamDeploy — pre-deploy secret provisioning + required-env gate", 
     fetchSpy.mockRestore();
   });
 
+  it("blocks a server stored as a device before any request to its relay", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+    await streamDeploy({ ...baseOpts, relayRole: "metrics", previousStatus: "healthy" });
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    // provisioning writes to the relay too
+    expect(mProvision).not.toHaveBeenCalled();
+    expect(lastCall(mDeployUpdate).data.status).toBe("failed");
+    expect(lastCall(mAppUpdate).data.status).toBe("healthy");
+    expect(JSON.parse(lastCall(mDeployUpdate).data.log).at(-1)).toMatchObject({
+      name: "server-role",
+      kind: "preflight-check",
+      status: "failure",
+      output: expect.stringContaining("metrics_only"),
+    });
+    expect(recoverBrokenDeploy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
+  });
+
   it("env block without a captured previous status: falls back to the last non-blocked finished deploy", async () => {
     mProvision.mockResolvedValue({ provisionedKeys: [], wrote: false, missing: ["METRICS_API_TOKEN"] });
     mDeployFindMany.mockResolvedValue([

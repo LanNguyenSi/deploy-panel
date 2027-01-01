@@ -15,6 +15,7 @@ import { provisionAndCheckAppSecrets, type ProvisionResult } from "./provision-s
 import { envUnreadableRelayMessage, RelayError } from "./relay.js";
 import { InvalidAppNameError, relayAppPath } from "./relay-path.js";
 import { openRelayToken, RelayTokenDecryptError } from "./relay-token.js";
+import { isMetricsOnly, METRICS_ONLY_NOTE } from "./relay-role.js";
 import {
   CONFLICT_STEP_KIND,
   PREFLIGHT_CHECK_KIND,
@@ -271,6 +272,8 @@ export async function streamDeploy(opts: {
   appName: string;
   relayUrl: string;
   relayToken: string | null;
+  /** The stored role of the server; a device is refused before any request. */
+  relayRole: string | null;
   body: { branch?: string; force?: boolean };
   /** Override of the two silence windows and the total ceiling; for tests only. */
   timeouts?: { firstByteMs?: number; idleMs?: number; totalCeilingMs?: number };
@@ -313,6 +316,29 @@ export async function streamDeploy(opts: {
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
 
   try {
+    // The deploy request below is built here, past the guard of the shared
+    // relay call, so a device is refused here too. Nothing ran: the app keeps
+    // its previous status.
+    if (isMetricsOnly(opts)) {
+      steps.push({
+        name: "server-role",
+        kind: PREFLIGHT_CHECK_KIND,
+        status: "failure",
+        durationMs: 0,
+        message: METRICS_ONLY_NOTE,
+        output: METRICS_ONLY_NOTE,
+      });
+      await finalizeBlockedDeploy({
+        deployId,
+        appId,
+        previousStatus,
+        steps,
+        duration: Date.now() - startedAt,
+        keepAppStatus: previousStatus === "deploying",
+      });
+      return;
+    }
+
     // Provision panel-managed secrets into the relay's .env BEFORE compose
     // runs, and check whether every app-declared required env key resolves.
     // See lib/provision-secrets.ts — this is what makes a stored secret

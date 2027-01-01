@@ -241,10 +241,10 @@ describe("relayRequest for a server with an owner", () => {
 describe("relayFetch option", () => {
   it("guarded refuses a private target, unguarded (admin) connects", async () => {
     await expect(
-      relayFetch(`http://127.0.0.1:${relayUrlBase}/health`, {}, { guarded: true }),
+      relayFetch({ relayUrl: `http://127.0.0.1:${relayUrlBase}`, relayRole: null }, "/health", {}, { guarded: true }),
     ).rejects.toMatchObject(DENIED);
     expect(hits).toBe(0);
-    const res = await relayFetch(`http://127.0.0.1:${relayUrlBase}/health`, {}, { guarded: false });
+    const res = await relayFetch({ relayUrl: `http://127.0.0.1:${relayUrlBase}`, relayRole: null }, "/health", {}, { guarded: false });
     expect(res.status).toBe(200);
     expect(hits).toBe(1);
   });

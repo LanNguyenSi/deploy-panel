@@ -51,6 +51,14 @@ model Server {
   updatedAt   DateTime @updatedAt
   // Whether the panel raises alerts for this server; on unless turned off.
   alertsEnabled Boolean @default(true)
+  // Whether the unreachable alert is raised too; set to false when the relay
+  // turns out to be a metrics relay (a machine that may well be switched off).
+  alertUnreachable Boolean @default(true)
+  // What the relay reported about itself (lib/relay-role.ts): "full" or
+  // "metrics", null while not known, which is treated as "full"; and Node's
+  // platform name, null when not known.
+  relayRole   String?
+  platform    String?
 
   // Ownership. Non-null for a server a user owns (users only see their own).
   // Null = admin-shared (visible to panel-token / session admins; legacy rows
@@ -64,6 +72,7 @@ model Server {
   deploys          Deploy[]
   scheduledDeploys ScheduledDeploy[]
   metricSamples    ServerMetricSample[]
+  alertStates      ServerAlertState[]
 
   @@index([userId])
   @@map("servers")
@@ -82,11 +91,29 @@ model ServerMetricSample {
   memoryUsedMb  Float?
   memoryTotalMb Float?
   diskPercent   Float?
+  // A failed sample taken while an install or relay update of the server ran:
+  // the alerts do not count it.
+  duringInstall Boolean  @default(false)
 
   server Server @relation(fields: [serverId], references: [id], onDelete: Cascade)
 
   @@index([serverId, takenAt])
   @@map("server_metric_samples")
+}
+
+// One row per open alert problem of a server (lib/alerts.ts). `kind` is
+// "memory", "disk" or "unreachable". `phase` is "starting" (the start message
+// is not accepted yet), "open", or "ending" (over, the end message is not
+// accepted yet).
+model ServerAlertState {
+  serverId String
+  kind     String
+  phase    String
+
+  server Server @relation(fields: [serverId], references: [id], onDelete: Cascade)
+
+  @@id([serverId, kind])
+  @@map("server_alert_states")
 }
 
 // ── Apps ─────────────────────────────────────────────────────────────────────

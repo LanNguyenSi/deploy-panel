@@ -1,5 +1,11 @@
 /**
- * The one way the panel fetches a server's `relayUrl`.
+ * The one way the panel fetches a server's `relayUrl`, apart from the deploy
+ * stream (lib/stream-deploy.ts), whose routes refuse a device themselves.
+ *
+ * A server stored as `metrics` is asked for health and system values only
+ * (lib/relay-role.ts); every other path is refused before any request. The
+ * caller hands over the row's role with the URL, so a new call falls under this
+ * rule without doing anything.
  *
  * Redirects are never followed. The non-admin target guard checks the host
  * of the stored `relayUrl`; a relay that answers `302 Location:
@@ -11,6 +17,7 @@
  * the redirecting host sent is passed on.
  */
 import { guardedFetch } from "./guarded-fetch.js";
+import { isMetricsOnly, METRICS_RELAY_PATHS } from "./relay-role.js";
 
 export const RELAY_REDIRECT_MESSAGE =
   "the relay answered with a redirect, which the panel does not follow";
@@ -24,11 +31,22 @@ export interface RelayFetchOptions {
   guarded?: boolean;
 }
 
+/** Thrown for a path a device is not asked for; no request was made. */
+export class MetricsOnlyError extends Error {
+  constructor(path: string) {
+    super(`metrics_only: the panel does not ask a metrics relay for ${path}`);
+    this.name = "MetricsOnlyError";
+  }
+}
+
 export async function relayFetch(
-  url: string,
+  server: { relayUrl: string | null; relayRole: string | null },
+  path: string,
   init: RequestInit = {},
   options: RelayFetchOptions = {},
 ): Promise<Response> {
+  if (isMetricsOnly(server) && !METRICS_RELAY_PATHS.has(path)) throw new MetricsOnlyError(path);
+  const url = `${server.relayUrl}${path}`;
   const res = options.guarded
     ? await guardedFetch(url, init)
     : await fetch(url, { ...init, redirect: "manual" });

@@ -45,6 +45,13 @@ const configSchema = z.object({
   // Deliberately independent from SESSION_SECRET so routine session-secret
   // rotation doesn't brick every stored app secret.
   APP_SECRETS_KEY: z.string().min(16).optional(),
+  // The ntfy server, topic and optional access token of the alerts
+  // (lib/ntfy.ts). Empty counts as unset (compose forwards an unset host
+  // variable as ""); without URL or topic nothing is sent. Checked below the
+  // parse, so that no message holds a value.
+  NTFY_URL: z.string().default(""),
+  NTFY_TOPIC: z.string().default(""),
+  NTFY_TOKEN: z.string().default(""),
   // Comma-separated server ids whose stored relayUrl/host a non-admin owner may
   // make the panel connect to even when it resolves to a private address (a
   // relay on the panel's own Docker network, reached as http://agent-relay:8222).
@@ -110,6 +117,37 @@ if (
   console.error(
     `Invalid config: PANEL_TOKEN must be at least ${PANEL_TOKEN_MIN_LENGTH} characters when NODE_ENV=production; ` +
       "generate one with `openssl rand -hex 32`",
+  );
+  process.exit(1);
+}
+
+// A set NTFY_URL or NTFY_TOKEN must be usable. The messages name the variable
+// and never hold its value.
+const ntfyUrl = URL.canParse(config.NTFY_URL) ? new URL(config.NTFY_URL) : null;
+if (
+  config.NTFY_URL !== "" &&
+  (!ntfyUrl || !["http:", "https:"].includes(ntfyUrl.protocol) || ntfyUrl.username || ntfyUrl.password)
+) {
+  console.error(
+    "Invalid config: NTFY_URL must be an http or https URL without a user name or password; " +
+      "an access token goes into NTFY_TOKEN",
+  );
+  process.exit(1);
+}
+// ntfy's own topic pattern: anything else is refused by the server on every message.
+if (config.NTFY_TOPIC !== "" && !/^[-_A-Za-z0-9]{1,64}$/.test(config.NTFY_TOPIC)) {
+  console.error("Invalid config: NTFY_TOPIC must be 1 to 64 letters, digits, hyphens or underscores");
+  process.exit(1);
+}
+// fetch quotes a header value it refuses in its error message, so such a token stops here.
+if (config.NTFY_TOKEN !== "" && !/^[\x21-\x7e]+$/.test(config.NTFY_TOKEN)) {
+  console.error("Invalid config: NTFY_TOKEN must hold only visible ASCII characters, without spaces");
+  process.exit(1);
+}
+if (config.NODE_ENV === "production" && config.NTFY_TOKEN !== "" && ntfyUrl?.protocol === "http:") {
+  console.error(
+    "Invalid config: NTFY_URL must be an https URL when NTFY_TOKEN is set and NODE_ENV=production; " +
+      "over plain http the token would cross the network unencrypted",
   );
   process.exit(1);
 }

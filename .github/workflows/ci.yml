@@ -260,13 +260,15 @@ jobs:
       # The backend-test job mocks Prisma, so the relation filter that
       # connection-lost recovery sends when it writes an App card
       # (lib/deploy-recovery.ts, newerRowsKeepCard) is only compared as an
-      # object there. This runs it against the migrated database: the test
-      # applies the committed migrations to its own scratch schema, seeds
-      # Deploy rows of each kind and state, and drops the schema afterwards.
+      # object there, and the queries of the metric history and the alerts
+      # (lib/metrics-history.ts, lib/alerts.ts) run against fakes. This runs
+      # them against a real database: each test file applies the committed
+      # migrations to its own scratch schema, seeds its rows and drops the
+      # schema afterwards.
       # The result is read from vitest's JSON report, not from the console
       # summary (vitest colours it when CI is set). A skipped or empty run must
       # not pass: every test must have run and passed.
-      - name: App-card guard of connection-lost recovery on a real database
+      - name: Recovery, metric and alert queries on a real database
         env:
           DEPLOY_PANEL_PG_TEST_URL: postgresql://postgres:postgres@localhost:5432/deploy_panel
         run: |

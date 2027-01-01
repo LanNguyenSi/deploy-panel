@@ -3,7 +3,7 @@ type: overview
 title: Schema migrations mechanism, committed Prisma migrations applied by migrate.sh
 description: Every path that applies the schema (Docker entrypoint, local `make db-migrate`) runs backend/scripts/migrate.sh, which uses `prisma migrate deploy` against the committed baseline migration, baselines a db-push database only when it equals the frozen baseline.prisma, and never runs `prisma db push`; relay rollbacks restore code, not the schema.
 tags: [prisma, migrations, entrypoint, rollback]
-timestamp: 2027-01-01T09:13:10Z
+timestamp: 2027-01-01T11:10:38Z
 sources:
   - backend/prisma/migrations/README.md
   - backend/scripts/migrate.sh
@@ -41,10 +41,12 @@ holds the cross-file picture.
   `npm run db:migrate --workspace=backend`.
 - **CI**: the `migrations` job runs it against a Postgres service and
   `scripts/backend-migrate.test.sh` covers every outcome. The same job runs
-  `backend/tests/deploy-recovery-pg.test.ts` (gated on
-  `DEPLOY_PANEL_PG_TEST_URL`, skipped elsewhere), which applies the committed
-  migrations to a scratch schema and runs the App-card guard's filter on
-  Deploy rows of each `kind`.
+  `backend/tests/deploy-recovery-pg.test.ts` and
+  `backend/tests/server-metrics-pg.test.ts` (both gated on
+  `DEPLOY_PANEL_PG_TEST_URL`, skipped elsewhere), which apply the committed
+  migrations to a scratch schema each: the first runs the App-card guard's
+  filter on Deploy rows of each `kind`, the second the metric history and
+  alert queries.
 
 The script picks by database state: a history table with a finished migration,
 or an empty database, means `prisma migrate deploy`. Tables without history (a

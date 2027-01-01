@@ -107,6 +107,11 @@ services:
       # owner may use, e.g. a relay on this host's Docker network. Empty = none.
       # Only list servers whose relayUrl you control (see docs/configuration.md).
       TRUSTED_RELAY_SERVER_IDS: ${TRUSTED_RELAY_SERVER_IDS:-}
+      # ntfy alerts for servers without an owner (see docs/configuration.md#alerts).
+      # Empty = no alerts. A token needs an https NTFY_URL in production.
+      NTFY_URL: ${NTFY_URL:-}
+      NTFY_TOPIC: ${NTFY_TOPIC:-}
+      NTFY_TOKEN: ${NTFY_TOKEN:-}
       # Native GitHub OAuth (pairs with #60 — standalone login). Empty =
       # disabled (routes 503, frontend hides button). Set GITHUB_CLIENT_ID
       # and GITHUB_CLIENT_SECRET in the prod .env to enable. With OAuth

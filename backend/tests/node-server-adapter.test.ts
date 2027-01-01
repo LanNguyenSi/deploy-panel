@@ -19,6 +19,7 @@ vi.mock("../src/lib/prisma.js", () => ({
   prisma: {
     server: {
       findUnique: vi.fn().mockResolvedValue(null),
+      findMany: vi.fn().mockResolvedValue([]),
       create: vi.fn(),
     },
     auditLog: {

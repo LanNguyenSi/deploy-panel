@@ -7,16 +7,24 @@
  * at most `SAMPLE_CONCURRENCY` at a time, and one row is stored per server,
  * also for a failed request. A server whose previous sample is still queued or
  * running is left out of the round, so two samples of one server never
- * overlap. Rows older than the retention are deleted hourly.
+ * overlap. Rows older than the retention are deleted hourly. Each stored row
+ * is handed to the alert evaluator (lib/alerts.ts), without waiting for it.
  *
  * It never writes `Server.status` or `lastSeenAt`: services/server-status.ts
  * owns those.
+ *
+ * A server whose relay role is not known is also asked for `GET /api/health`,
+ * after a good sample and at most once an hour, and what it says about itself is
+ * stored by lib/relay-role.ts.
  */
 import { prisma } from "./prisma.js";
 import { relayFetch } from "./relay-fetch.js";
 import { readRelayJson } from "./relay-body.js";
 import { openRelayToken } from "./relay-token.js";
 import { connectGuardRequired } from "./connect-guard.js";
+import { applyReportedRole } from "./relay-role.js";
+import { createAlertEvaluator, type StoredSample } from "./alerts.js";
+import { isServerMutating } from "../services/active-installs.js";
 import { assertServerTargetsAllowed } from "../services/probe-guard.js";
 
 const SAMPLE_INTERVAL_MS = 60_000;
@@ -24,6 +32,7 @@ const SAMPLE_CONCURRENCY = 8;
 const RELAY_TIMEOUT_MS = 5_000;
 const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
+const ROLE_ASK_INTERVAL_MS = 60 * 60 * 1000;
 /** Bound on a reported memory size, so the database can average the column. */
 const MAX_MEMORY_MB = 2_147_483_647;
 
@@ -32,6 +41,7 @@ interface SampledServer {
   userId: string | null;
   relayUrl: string | null;
   relayToken: string | null;
+  relayRole: string | null;
 }
 
 interface SampleValues {
@@ -73,14 +83,21 @@ function diskPercentOf(value: unknown): number | null {
  * value is checked on its own, so one bad value does not drop the others.
  */
 function valuesOf(body: Record<string, any>): SampleValues {
-  const total = wholeMb(body.memory?.totalMb, MAX_MEMORY_MB);
+  const rawTotal = inRange(body.memory?.totalMb, MAX_MEMORY_MB);
+  const total = wholeMb(rawTotal, MAX_MEMORY_MB);
   return {
     cpuPercent: inRange(body.cpu?.usage, 100),
     // A total of 0 is the relay's answer for memory it could not read, so its used value says nothing.
-    memoryUsedMb: total === 0 ? null : wholeMb(body.memory?.usedMb, total ?? MAX_MEMORY_MB),
+    // Used is checked against the total as sent, then rounded: an equal fractional pair stays.
+    memoryUsedMb: total === 0 ? null : wholeMb(body.memory?.usedMb, rawTotal ?? MAX_MEMORY_MB),
     memoryTotalMb: total || null,
     diskPercent: diskPercentOf(body.disk?.percent),
   };
+}
+
+function relayHeaders(server: SampledServer): Record<string, string> {
+  const token = openRelayToken(server.relayToken);
+  return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
 /** Asks the relay once. Throws for every reason that makes the sample a failed one. */
@@ -91,13 +108,10 @@ async function readValues(server: SampledServer): Promise<SampleValues> {
     if (!check.ok) throw new Error(`relay target refused: ${check.reason}`);
   }
 
-  const headers: Record<string, string> = {};
-  const token = openRelayToken(server.relayToken);
-  if (token) headers["Authorization"] = `Bearer ${token}`;
-
   const response = await relayFetch(
-    `${server.relayUrl}/api/system`,
-    { headers, signal: AbortSignal.timeout(RELAY_TIMEOUT_MS) },
+    server,
+    "/api/system",
+    { headers: relayHeaders(server), signal: AbortSignal.timeout(RELAY_TIMEOUT_MS) },
     { guarded: connectGuardRequired(server) },
   );
   if (!response.ok) {
@@ -111,24 +125,57 @@ async function readValues(server: SampledServer): Promise<SampleValues> {
   return valuesOf(body);
 }
 
-/** One sample of one server. Never rejects. */
-async function sampleServer(server: SampledServer): Promise<void> {
+/** Asks a relay whose role is not known for it, on the authenticated endpoint. Never rejects. */
+async function askRole(server: SampledServer): Promise<void> {
+  let health: unknown;
+  try {
+    const response = await relayFetch(
+      server,
+      "/api/health",
+      { headers: relayHeaders(server), signal: AbortSignal.timeout(RELAY_TIMEOUT_MS) },
+      { guarded: connectGuardRequired(server) },
+    );
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      return;
+    }
+    health = await readRelayJson(response);
+  } catch {
+    return; // The next try is an hour away.
+  }
+  try {
+    await applyReportedRole(server.id, server.relayUrl, health);
+  } catch (err) {
+    console.error(`[metrics] storing the relay role of server ${server.id} failed:`, err);
+  }
+}
+
+/** One sample of one server; true when the relay answered it. Never rejects. */
+async function sampleServer(server: SampledServer, alert: (sample: StoredSample) => void): Promise<boolean> {
   const takenAt = new Date();
+  // An install or update that starts or ends while the relay is asked counts too.
+  const mutating = isServerMutating(server.id);
   let values: SampleValues | null = null;
   try {
     values = await readValues(server);
   } catch {
     // Stored below as a failed sample.
   }
+  const duringInstall = values === null && (mutating || isServerMutating(server.id));
+  const sample = { serverId: server.id, takenAt, reachable: values !== null, ...(values ?? NO_VALUES) };
   try {
     await prisma.serverMetricSample.create({
-      data: { serverId: server.id, takenAt, reachable: values !== null, ...(values ?? NO_VALUES) },
+      data: { ...sample, ...(duringInstall ? { duringInstall } : {}) },
     });
+    alert({ ...sample, duringInstall });
   } catch (err) {
     // A foreign key failure: the server was deleted after it was listed.
-    if ((err as { code?: string }).code === "P2003") return;
-    console.error(`[metrics] storing a sample of server ${server.id} failed:`, err);
+    if ((err as { code?: string }).code !== "P2003") {
+      console.error(`[metrics] storing a sample of server ${server.id} failed:`, err);
+    }
+    return false;
   }
+  return values !== null;
 }
 
 /** Runs at most `max` of the given tasks at a time, in the order they arrive. */
@@ -161,8 +208,20 @@ async function pruneOldSamples(): Promise<void> {
 
 export function startMetricsSampler(): void {
   const limit = createLimiter(SAMPLE_CONCURRENCY);
+  const alert = createAlertEvaluator();
   /** Servers whose sample is queued or running. */
   const busy = new Set<string>();
+  /** When a server was last asked for its relay role. */
+  const roleAskedAt = new Map<string, number>();
+
+  const sampleOne = async (server: SampledServer): Promise<void> => {
+    if (!(await sampleServer(server, alert))) return;
+    // The role is asked for only with a token: the public health answer has none.
+    if (server.relayRole !== null || !server.relayToken) return;
+    if (Date.now() - (roleAskedAt.get(server.id) ?? -Infinity) < ROLE_ASK_INTERVAL_MS) return;
+    roleAskedAt.set(server.id, Date.now());
+    await askRole(server);
+  };
 
   // Neither function handed to setInterval rejects: an unhandled rejection
   // would end the process (see the sweep in lib/scheduler.ts).
@@ -170,14 +229,14 @@ export function startMetricsSampler(): void {
     try {
       const servers = await prisma.server.findMany({
         where: { relayUrl: { not: null } },
-        select: { id: true, userId: true, relayUrl: true, relayToken: true },
+        select: { id: true, userId: true, relayUrl: true, relayToken: true, relayRole: true },
       });
       await Promise.all(
         servers
           .filter((server) => !busy.has(server.id))
           .map(async (server) => {
             busy.add(server.id);
-            await limit(() => sampleServer(server));
+            await limit(() => sampleOne(server));
             busy.delete(server.id);
           }),
       );

@@ -4,6 +4,7 @@ import { recoverStuckDeploys } from "./startup.js";
 import { assertServerTargetsAllowed } from "../services/probe-guard.js";
 import { isValidAppName } from "./app-name.js";
 import { connectGuardRequired } from "./connect-guard.js";
+import { isMetricsOnly } from "./relay-role.js";
 import { audit } from "./audit.js";
 import { isAllowedUser } from "../middleware/auth.js";
 
@@ -65,6 +66,18 @@ export async function checkScheduled() {
       });
       console.warn(`[scheduler] Cancelled scheduled deploy ${entry.id}: app name ${JSON.stringify(entry.appName)} is not a safe path segment`);
       await audit("schedule.cancel", entry.appName, "cancelled by the scheduler: app name is not a safe path segment", "scheduler", null);
+      continue;
+    }
+
+    // The server became a device after the entry was made: cancel it before any
+    // row or relay call, like an unsafe app name above.
+    if (isMetricsOnly(entry.server)) {
+      await prisma.scheduledDeploy.update({
+        where: { id: entry.id },
+        data: { status: "cancelled" },
+      });
+      console.warn(`[scheduler] Cancelled scheduled deploy ${entry.id}: metrics_only, the server's relay only reports metrics`);
+      await audit("schedule.cancel", entry.appName, "cancelled by the scheduler: metrics_only, the server's relay only reports metrics", "scheduler", null);
       continue;
     }
 
@@ -163,6 +176,7 @@ export async function checkScheduled() {
       appName: entry.appName,
       relayUrl: entry.server.relayUrl ?? "",
       relayToken: entry.server.relayToken ?? null,
+      relayRole: entry.server.relayRole,
       connectGuard: connectGuardRequired(entry.server),
       body: { force: entry.force },
       // upsert returned the row before the `deploying` update above, so this
