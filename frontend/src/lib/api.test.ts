@@ -306,6 +306,19 @@ describe("destructive/mutating functions: exact fetch-call construction", () => 
     expect(result.requiredEnvKeys).toEqual(["METRICS_API_TOKEN"]);
   });
 
+  it.each(["24h", "7d", "30d"] as const)("getServerMetrics GETs the history of the %s range", async (range) => {
+    await api.getServerMetrics("srv-1", range);
+    expect(fetchMock.mock.calls[0][0]).toBe(`${BASE}/api/servers/srv-1/metrics?range=${range}`);
+    expect(fetchMock.mock.calls[0][1].method).toBeUndefined();
+  });
+
+  it.each([true, false])("setServerAlerts PATCHes only alertsEnabled=%s", async (alertsEnabled) => {
+    await api.setServerAlerts("srv-1", alertsEnabled);
+    expect(fetchMock.mock.calls[0][0]).toBe(`${BASE}/api/servers/srv-1`);
+    expect(fetchMock.mock.calls[0][1].method).toBe("PATCH");
+    expect(fetchMock.mock.calls[0][1].body).toBe(JSON.stringify({ alertsEnabled }));
+  });
+
   it("testServer POSTs /api/servers/:id/test with no body", async () => {
     await api.testServer("srv-1");
 

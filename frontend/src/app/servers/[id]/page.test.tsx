@@ -32,12 +32,17 @@ const mHideApp = vi.fn();
 const mSetAppLiveUrl = vi.fn();
 const mUpdateRelayImageStream = vi.fn();
 const mReinstallRelayStream = vi.fn();
+// Pending unless a test answers it; resetAllMocks returns to this, so no test reaches the real API.
+const mGetServerMetrics = vi.fn((..._args: unknown[]): Promise<unknown> => new Promise(() => {}));
+const mSetServerAlerts = vi.fn();
 
 vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
   return {
     ...actual,
     getServer: (...args: unknown[]) => mGetServer(...args),
+    getServerMetrics: (...args: unknown[]) => mGetServerMetrics(...args),
+    setServerAlerts: (...args: unknown[]) => mSetServerAlerts(...args),
     getApps: (...args: unknown[]) => mGetApps(...args),
     syncServer: (...args: unknown[]) => mSyncServer(...args),
     rollbackApp: (...args: unknown[]) => mRollbackApp(...args),
@@ -1917,5 +1922,154 @@ describe("ServerDetailPage — no reload after leaving", () => {
       props.onReinstalled();
     });
     expect(reads()).toEqual(afterUnmount);
+  });
+});
+
+function historyOf(cpu: (number | null)[], memory = cpu, disk = cpu) {
+  return {
+    range: "24h",
+    bucketSeconds: 300,
+    buckets: cpu.map((value, i) => ({
+      start: new Date(Date.UTC(2026, 0, 2, 12, i * 5)).toISOString(),
+      cpuPercent: value,
+      memoryPercent: memory[i],
+      memoryUsedMb: null,
+      memoryTotalMb: null,
+      diskPercent: disk[i],
+    })),
+  };
+}
+
+const runs = (metric: string) =>
+  within(screen.getByTestId(`chart-${metric}`)).queryAllByTestId("chart-run").map((p) => p.getAttribute("d"));
+
+describe("ServerDetailPage: resource history", () => {
+  it("draws missing buckets as gaps, a real 0 at the bottom, and names the latest and highest value", async () => {
+    mGetServerMetrics.mockResolvedValue(
+      historyOf([10, null, 90, 30, null], [0, 0, null, null, 50], [null, null, null, null, null]),
+    );
+    await renderPage();
+
+    const cpu = await screen.findByRole("img", { name: /^CPU, last 24 hours: Latest 30% \(2 Jan, \d\d:\d\d\), highest 90%$/ });
+    expect(cpu).toBeInTheDocument();
+    // A lone reading is a dot; nothing spans the missing bucket.
+    expect(runs("cpu")).toEqual(["M 0 87.6 h 0", "M 500 12.4 L 750 68.8"]);
+    expect(runs("ram")).toEqual(["M 0 97 L 250 97", "M 1000 50 h 0"]);
+    expect(runs("disk")).toEqual([]);
+    expect(screen.getByRole("img", { name: "Disk, last 24 hours: No readings" })).toBeInTheDocument();
+  });
+
+  it("asks for the chosen range and labels the charts with it", async () => {
+    mGetServerMetrics.mockResolvedValue(historyOf([10, 20]));
+    const user = await renderPage();
+    await screen.findByRole("img", { name: /^CPU, last 24 hours/ });
+    expect(mGetServerMetrics.mock.calls).toEqual([["srv-a", "24h"]]);
+
+    for (const [label, range, text] of [["7 days", "7d", "last 7 days"], ["30 days", "30d", "last 30 days"]]) {
+      await user.click(screen.getByRole("button", { name: label }));
+      await screen.findByRole("img", { name: new RegExp(`^CPU, ${text}`) });
+      expect(mGetServerMetrics).toHaveBeenLastCalledWith("srv-a", range);
+      expect(screen.getByRole("button", { name: label })).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByRole("button", { name: "24 hours" })).toHaveAttribute("aria-pressed", "false");
+    }
+  });
+
+  it("keeps the selected range when the answer for an earlier one arrives late", async () => {
+    let answerFirst!: (value: unknown) => void;
+    mGetServerMetrics.mockImplementationOnce(() => new Promise((resolve) => { answerFirst = resolve; }));
+    mGetServerMetrics.mockResolvedValue(historyOf([50, 60]));
+    const user = await renderPage();
+    await user.click(screen.getByRole("button", { name: "7 days" }));
+    await screen.findByRole("img", { name: /^CPU, last 7 days: Latest 60%/ });
+    await act(async () => answerFirst(historyOf([10, 20])));
+
+    expect(screen.getByRole("img", { name: /^CPU, last 7 days: Latest 60%/ })).toBeInTheDocument();
+  });
+
+  it.each([
+    ["loading", () => new Promise(() => {}), "Loading resource history"],
+    ["no samples yet", () => Promise.resolve(historyOf([null, null])), "No samples in the last 24 hours yet."],
+    ["request failed", () => Promise.reject(new Error("boom")), "The resource history could not be loaded. It is tried again every minute."],
+  ])("%s: says so and leaves the rest of the page alone", async (_name, answer, text) => {
+    mGetServerMetrics.mockImplementation(answer as () => Promise<unknown>);
+    await renderPage();
+
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    expect(screen.queryByRole("img", { name: /^CPU/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Rollback" })).toBeEnabled();
+  });
+
+  it("reloads the history once a minute, not with faster page polling", async () => {
+    vi.useFakeTimers();
+    mGetServer.mockResolvedValue(SERVER);
+    mGetApps.mockResolvedValue(APPS);
+    mSyncServer.mockResolvedValue({ synced: true, apps: 1, created: 0, updated: 0 });
+    mGetServerMetrics.mockResolvedValue(historyOf([10, 20]));
+    const view = render(
+      <Providers>
+        <ServerDetailPage />
+      </Providers>,
+    );
+    await flush();
+
+    await tick(59_999);
+    expect(mGetServerMetrics).toHaveBeenCalledTimes(1);
+    await tick(1);
+    expect(mGetServerMetrics).toHaveBeenCalledTimes(2);
+
+    view.unmount();
+    await tick(120_000);
+    expect(mGetServerMetrics).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("ServerDetailPage: alert switch", () => {
+  async function renderWithAlerts(alertsEnabled: boolean) {
+    mGetServer.mockResolvedValue({ server: { ...SERVER.server, alertsEnabled } });
+    mGetApps.mockResolvedValue(APPS);
+    mSyncServer.mockResolvedValue({ synced: true, apps: 1, created: 0, updated: 0 });
+    render(
+      <Providers>
+        <ServerDetailPage />
+      </Providers>,
+    );
+    return screen.findByRole("switch", { name: "Alerts for this server" });
+  }
+
+  it.each([
+    [true, "Alerts turned off"],
+    [false, "Alerts turned on"],
+  ])("saves the change from stored %s and keeps it", async (stored, message) => {
+    mSetServerAlerts.mockResolvedValue({ server: {} });
+    const control = await renderWithAlerts(stored);
+    expect(control).toHaveProperty("checked", stored);
+
+    await userEvent.setup().click(control);
+
+    expect(await screen.findByText(`✓ ${message}`)).toBeInTheDocument();
+    expect(mSetServerAlerts.mock.calls).toEqual([["srv-a", !stored]]);
+    expect(control).toHaveProperty("checked", !stored);
+  });
+
+  it.each([
+    [true, "still on"],
+    [false, "still off"],
+  ])("returns to the stored value %s and says so when saving fails", async (stored, still) => {
+    let fail!: (err: Error) => void;
+    mSetServerAlerts.mockImplementation(() => new Promise((_resolve, reject) => { fail = reject; }));
+    const control = await renderWithAlerts(stored);
+    const user = userEvent.setup();
+
+    await user.click(control);
+    expect(control).toHaveProperty("checked", !stored);
+    expect(control).toHaveAttribute("aria-busy", "true");
+    // A second click while saving sends nothing.
+    await user.click(control);
+    expect(mSetServerAlerts).toHaveBeenCalledTimes(1);
+    await act(async () => fail(new Error("write failed")));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(`Alerts could not be changed, they are ${still}: write failed`);
+    expect(control).toHaveProperty("checked", stored);
+    expect(control).toHaveAttribute("aria-busy", "false");
   });
 });

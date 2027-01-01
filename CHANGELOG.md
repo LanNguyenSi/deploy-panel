@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Added
 
 - The panel now stores a CPU, memory and disk history of every server that has a relay. The backend asks each relay for `GET /api/system` once a minute, without an open browser, keeps the samples for 30 days, and answers them in buckets on the new `GET /api/servers/:id/metrics?range=24h|7d|30d`. Servers also have `alertsEnabled` (default `true`), which the `/api/servers` answers carry (`GET /api/v1/servers` does not) and `PATCH /api/servers/:id` changes and records in the audit entry. Details: `docs/api.md`, "Metric history". Tests: `backend/tests/server-metrics.test.ts`, `backend/tests/server-metrics-pg.test.ts` (needs a Postgres), `backend/tests/relay-token-routes.test.ts`, `backend/tests/server-isolation.test.ts`.
+- The server detail page shows that history for CPU, RAM and disk over 24 hours, 7 days or 30 days, with gaps where there was no reading and a text alternative per chart, and has a switch that turns alerts for the server on and off. Tests: `frontend/src/app/servers/[id]/page.test.tsx`, `frontend/src/lib/api.test.ts`.
 
 ### Removed
 
@@ -27,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A server card shows a dash and an empty bar for a CPU, RAM or disk value the relay did not report, also when the request for the values fails; before, such a value could appear as a number like 0 or `NaN`, and an answer without a disk entry broke the whole server list. Tests: `frontend/src/app/servers/page.test.tsx`.
 - A toast with a long unbroken text now wraps and stays inside the screen with the same margin on both sides; on a narrow screen it ran off the left edge. Tests: `frontend/src/components/Toast.test.tsx`.
 - After a failed logout the sidebar now scrolls the Logout button back into view: on a short screen the alert above it pushed the button out. Tests: `frontend/src/components/Sidebar.test.tsx`.
 - A value from the relay that the database cannot store (a NUL character, an unpaired surrogate, a commit id that is not a string, a duration that does not fit the column) no longer fails the write that finishes a deploy or rollback, stores a refused rollback's message on the session rollback route, or syncs an app's health. A commit id of that kind is stored as null (one read from the relay's history is not written), such a duration is not written, and health text and that refused message are stored without those characters. A commit id in the relay's history that is not a string is read like a missing one so connection-lost recovery and the startup sweep no longer report such an entry as an unreachable relay. Tests: `backend/tests/stream-deploy-gate.test.ts`, `backend/tests/apps-rollback-route.test.ts`, `backend/tests/v1-api.test.ts`, `backend/tests/deploy-recovery.test.ts`, `backend/tests/sync-relay-name-skip.test.ts`.

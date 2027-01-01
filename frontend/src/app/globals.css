@@ -1276,6 +1276,54 @@ a.status-row:hover .status-row-subject {
   flex-wrap: wrap;
 }
 
+/* ── Switch ─────────────────────────────────────────────────────── */
+
+/* A checkbox with role="switch": the track is the box, the knob its ::before. */
+.switch {
+  appearance: none;
+  position: relative;
+  flex-shrink: 0;
+  width: 44px;
+  height: 24px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--text-dim);
+  background: var(--bg-steel);
+  cursor: pointer;
+  transition: background-color var(--transition);
+}
+
+.switch::before {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--text-secondary);
+  transition: transform var(--transition);
+}
+
+.switch:checked {
+  background: var(--primary);
+  border-color: var(--primary);
+}
+
+.switch:checked::before {
+  background: var(--primary-contrast);
+  transform: translateX(20px);
+}
+
+.switch:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
+.switch[aria-busy="true"] {
+  opacity: 0.6;
+  cursor: progress;
+}
+
 /* ── Responsive ─────────────────────────────────────────────────── */
 
 @media (max-width: 768px) {

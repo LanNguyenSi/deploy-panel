@@ -236,13 +236,7 @@ export default function ServersPage() {
                 </div>
               </div>
               {/* Health metrics */}
-              {metrics[s.id] && (
-                <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--space-4)", marginTop: "var(--space-3)", paddingTop: "var(--space-3)", borderTop: "1px solid var(--border)" }}>
-                  <MetricBar label="CPU" value={metrics[s.id].cpu.usage} max={100} unit="%" />
-                  <MetricBar label="RAM" value={metrics[s.id].memory.usedMb} max={metrics[s.id].memory.totalMb} unit="MB" />
-                  <MetricBar label="Disk" value={parseInt(metrics[s.id].disk.percent)} max={100} unit="%" />
-                </div>
-              )}
+              <HealthMetrics system={metrics[s.id]} />
             </div>
             );
           })}
@@ -427,18 +421,46 @@ function AddServerForm({
   );
 }
 
-function MetricBar({ label, value, max, unit }: { label: string; value: number; max: number; unit: string }) {
-  const pct = max > 0 ? Math.min(100, (value / max) * 100) : 0;
+/** A finite number, or null for everything a relay may send instead. */
+function reading(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/** CPU, RAM and disk of one server card; a value that is not there shows a dash, never 0. */
+function HealthMetrics({ system }: { system: SystemMetrics | null | undefined }) {
+  const usedMb = reading(system?.memory?.usedMb);
+  // A total of 0 is the relay's answer for memory it could not read.
+  const totalMb = reading(system?.memory?.totalMb) || null;
+  const disk = parseInt(system?.disk?.percent ?? "", 10);
+
+  return (
+    <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--space-4)", marginTop: "var(--space-3)", paddingTop: "var(--space-3)", borderTop: "1px solid var(--border)" }}>
+      <MetricBar label="CPU" value={reading(system?.cpu?.usage)} max={100} unit="%" />
+      <MetricBar label="RAM" value={totalMb === null ? null : usedMb} max={totalMb ?? 0} unit="MB" />
+      <MetricBar label="Disk" value={reading(disk)} max={100} unit="%" />
+    </div>
+  );
+}
+
+function MetricBar({ label, value, max, unit }: { label: string; value: number | null; max: number; unit: string }) {
+  const pct = value !== null && max > 0 ? Math.min(100, (value / max) * 100) : 0;
   const color = pct > 90 ? "var(--danger)" : pct > 75 ? "var(--warning)" : "var(--primary)";
 
   return (
-    <div style={{ flex: "1 1 120px", minWidth: 120 }}>
+    <div data-testid={`metric-${label.toLowerCase()}`} style={{ flex: "1 1 120px", minWidth: 120 }}>
       <div style={{ display: "flex", justifyContent: "space-between", gap: "var(--space-2)", fontSize: "var(--text-xs)", color: "var(--muted)", marginBottom: 4 }}>
         <span>{label}</span>
-        <span style={{ whiteSpace: "nowrap" }}>{unit === "MB" ? `${value}/${max} ${unit}` : `${Math.round(pct)}${unit}`}</span>
+        <span style={{ whiteSpace: "nowrap" }}>
+          {value === null ? (
+            <>
+              <span aria-hidden="true">–</span>
+              <span className="sr-only">no value</span>
+            </>
+          ) : unit === "MB" ? `${value}/${max} ${unit}` : `${Math.round(pct)}${unit}`}
+        </span>
       </div>
       <div style={{ height: 4, background: "var(--border)", borderRadius: 2, overflow: "hidden" }}>
-        <div style={{ height: "100%", width: `${pct}%`, background: color, borderRadius: 2, transition: "width 0.3s ease" }} />
+        <div data-testid="metric-fill" style={{ height: "100%", width: `${pct}%`, background: color, borderRadius: 2, transition: "width 0.3s ease" }} />
       </div>
     </div>
   );
