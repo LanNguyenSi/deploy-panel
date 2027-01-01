@@ -14,6 +14,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 const cfg = vi.hoisted(() => ({
   NODE_ENV: "test",
   TRUSTED_RELAY_SERVER_IDS: [] as string[],
+  ALERT_SERVER_IDS: [] as string[],
   NTFY_URL: "",
   NTFY_TOPIC: "",
   NTFY_TOKEN: "",
@@ -200,7 +201,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
   vi.setSystemTime(new Date("2026-03-10T12:00:00.000Z"));
   vi.clearAllMocks();
-  Object.assign(cfg, { NTFY_URL: base, NTFY_TOPIC: "secret-topic", NTFY_TOKEN: "tk_secret_token" });
+  Object.assign(cfg, { NTFY_URL: base, NTFY_TOPIC: "secret-topic", NTFY_TOKEN: "tk_secret_token", ALERT_SERVER_IDS: [] });
   reply = 200;
   received = [];
   elsewhereHits = 0;
@@ -708,10 +709,13 @@ describe("the message", () => {
 });
 
 describe("which servers alert", () => {
-  it.each<{ name: string; row: Partial<Server> }>([
-    { name: "a server with an owner", row: { userId: "user-a" } },
-    { name: "a server with alerts off", row: { alertsEnabled: false } },
-  ])("$name does not", async ({ row }) => {
+  it.each<{ name: string; row: Partial<Server>; listed: string[] }>([
+    { name: "a server with an owner", row: { userId: "user-a" }, listed: [] },
+    { name: "a server with an owner next to a listed one", row: { userId: "user-a" }, listed: ["srv", "srv-ab"] },
+    { name: "a server with alerts off", row: { alertsEnabled: false }, listed: [] },
+    { name: "a listed server with alerts off", row: { userId: "user-a", alertsEnabled: false }, listed: ["srv-a"] },
+  ])("$name does not", async ({ row, listed }) => {
+    cfg.ALERT_SERVER_IDS = listed;
     servers = [server("srv-a", row)];
     // An owned server's private relay address is refused, so its samples fail.
     await start("down");
@@ -721,6 +725,18 @@ describe("which servers alert", () => {
     expect(samples).toHaveLength(4);
     expect(received).toEqual([]);
     expect(states.size).toBe(0);
+  });
+
+  it.each([
+    ["with an owner that is listed", "user-a"],
+    ["without an owner while others are listed", null],
+  ])("a server %s does", async (_name, userId) => {
+    cfg.ALERT_SERVER_IDS = ["srv-b", ...(userId ? ["srv-a"] : [])];
+    servers = [server("srv-a", { userId })];
+    await start("down");
+    await sample();
+    await sample();
+    expect(titles()).toEqual(["srv-a: unreachable"]);
   });
 
   it.each<{ field: "alertsEnabled" | "alertUnreachable"; problem: Reading; title: string }>([

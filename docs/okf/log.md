@@ -1,6 +1,8 @@
 # Log
 
 <!-- Add new entries at the top, newest first. -->
+- 2027-01-01T14:37:57Z, servers listed in `ALERT_SERVER_IDS` alert although they have an owner (`backend/src/config/index.ts`, `docs/configuration.md`): the setting opens no route and no connection, so the secrets and ownership rules hold; the moved citation of the config exit is corrected. Re-stamped: app-secrets-config-footgun.md, auth-and-ownership-model.md.
+
 - 2027-01-01T13:30:09Z, the Servers page groups servers and devices, and a device page asks only for its reading and history (`frontend/src/app/servers/page.tsx`, `frontend/src/app/servers/[id]/page.tsx`, `frontend/src/app/page.tsx`, `frontend/src/lib/api.ts`): the ownership doc names the role change refused to API keys, the polling row names the device refresh, and the citation of the re-install locks is corrected; the other claims were read against the change and hold. Re-stamped: auth-and-ownership-model.md, realtime-update-strategy.md, vps-onboarding-relay-provisioning.md.
 
 - 2027-01-01T11:24:11Z, the server detail page shows a metric history and asks again once a minute (`frontend/src/app/servers/[id]/page.tsx`, `frontend/src/components/ServerMetricHistory.tsx`, `frontend/src/app/servers/page.tsx`, `frontend/src/lib/api.ts`): the polling row names the new poll, the other channels were read against the change and hold; moved line citations are corrected. Re-stamped: realtime-update-strategy.md.

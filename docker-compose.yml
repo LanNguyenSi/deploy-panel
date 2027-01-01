@@ -75,11 +75,12 @@ services:
       # owner may use, e.g. a relay on this host's Docker network. Empty = none.
       # Only list servers whose relayUrl you control (see docs/configuration.md).
       TRUSTED_RELAY_SERVER_IDS: ${TRUSTED_RELAY_SERVER_IDS:-}
-      # ntfy alerts for servers without an owner (see docs/configuration.md#alerts).
+      # ntfy alerts for servers without an owner and those in ALERT_SERVER_IDS (see docs/configuration.md#alerts).
       # Empty = no alerts. A token needs an https NTFY_URL in production.
       NTFY_URL: ${NTFY_URL:-}
       NTFY_TOPIC: ${NTFY_TOPIC:-}
       NTFY_TOKEN: ${NTFY_TOKEN:-}
+      ALERT_SERVER_IDS: ${ALERT_SERVER_IDS:-}
       # Optional native GitHub OAuth. Empty = disabled (routes 503, frontend
       # hides the button). Set both ID and secret to enable; BACKEND_URL must
       # then be the public backend origin so the callback URL resolves.
