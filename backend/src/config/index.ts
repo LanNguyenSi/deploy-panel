@@ -2,6 +2,17 @@ import { z } from "zod";
 import { urlV3 } from "../lib/zod-url.js";
 import { trimTrailingSlashes } from "../lib/origin.js";
 
+/** Comma-separated server ids as a trimmed list without empty entries; unset or empty = none. */
+const serverIdList = z
+  .string()
+  .default("")
+  .transform((v) =>
+    v
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean),
+  );
+
 const configSchema = z.object({
   PORT: z.coerce.number().default(3001),
   // Reserved: nothing reads it today (GitHub sessions are random tokens
@@ -57,15 +68,10 @@ const configSchema = z.object({
   // relay on the panel's own Docker network, reached as http://agent-relay:8222).
   // Parsed to a trimmed list without empty entries; unset or empty = none.
   // Applies only where a stored row is used, never when a target is written.
-  TRUSTED_RELAY_SERVER_IDS: z
-    .string()
-    .default("")
-    .transform((v) =>
-      v
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean),
-    ),
+  TRUSTED_RELAY_SERVER_IDS: serverIdList,
+  // Comma-separated server ids that alert although they have an owner
+  // (lib/alerts.ts). Unset or empty = only servers without an owner alert.
+  ALERT_SERVER_IDS: serverIdList,
 });
 
 const result = configSchema.safeParse(process.env);

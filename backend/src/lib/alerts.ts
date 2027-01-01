@@ -11,10 +11,13 @@
  * problem that ends while "starting" sends nothing, and one that comes back
  * while "ending" is open again without a new message.
  *
- * Only a server without an owner and with `alertsEnabled` alerts; the
- * unreachable alert needs `alertUnreachable` too. An evaluation that finds its
- * state gone, or alerts turned off, while it waited for ntfy sends nothing more.
+ * Only a server with `alertsEnabled` that has no owner or is listed in
+ * `ALERT_SERVER_IDS` alerts (the topic is the operator's, so a user's server
+ * does not write to it unasked); the unreachable alert needs
+ * `alertUnreachable` too. An evaluation that finds its state gone, or alerts
+ * turned off, while it waited for ntfy sends nothing more.
  */
+import { config } from "../config/index.js";
 import { prisma } from "./prisma.js";
 import { ntfyConfigured, publishNtfy } from "./ntfy.js";
 
@@ -163,7 +166,7 @@ async function evaluate(sample: StoredSample): Promise<void> {
     where: { id: serverId },
     select: { name: true, userId: true, alertsEnabled: true, alertUnreachable: true },
   });
-  if (!server || server.userId) return;
+  if (!server || (server.userId && !config.ALERT_SERVER_IDS.includes(serverId))) return;
   if (!server.alertsEnabled) {
     await prisma.serverAlertState.deleteMany({ where: { serverId } });
     return;

@@ -138,8 +138,8 @@ describe("TRUSTED_RELAY_SERVER_IDS reaches the backend container", () => {
   });
 });
 
-describe("the ntfy settings reach the backend container", () => {
-  const names = ["NTFY_URL", "NTFY_TOPIC", "NTFY_TOKEN"];
+describe("the alert settings reach the backend container", () => {
+  const names = ["NTFY_URL", "NTFY_TOPIC", "NTFY_TOKEN", "ALERT_SERVER_IDS"];
   it.each(names.flatMap((name) => [["prod", name, prod] as const, ["dev", name, dev] as const]))(
     "%s compose forwards %s with an empty default",
     (_file, name, file) => {

@@ -1,24 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
- * TRUSTED_RELAY_SERVER_IDS is a comma-separated list of server ids, parsed
- * once at import time into a trimmed array without empty entries. Unset and
- * empty both mean "no server is trusted".
+ * TRUSTED_RELAY_SERVER_IDS and ALERT_SERVER_IDS are comma-separated lists of
+ * server ids, parsed once at import time into a trimmed array without empty
+ * entries. Unset and empty both mean "no server is listed".
  */
+type ListName = "TRUSTED_RELAY_SERVER_IDS" | "ALERT_SERVER_IDS";
 
-async function loadConfig(value: string | undefined) {
+async function loadList(name: ListName, value: string | undefined) {
   vi.resetModules();
   vi.unstubAllEnvs();
   vi.stubEnv("NODE_ENV", "test");
-  if (value === undefined) delete process.env.TRUSTED_RELAY_SERVER_IDS;
-  else vi.stubEnv("TRUSTED_RELAY_SERVER_IDS", value);
+  if (value === undefined) delete process.env[name];
+  else vi.stubEnv(name, value);
   vi.spyOn(console, "error").mockImplementation(() => {});
   const mod = await import("../src/config/index.js");
-  return mod.config.TRUSTED_RELAY_SERVER_IDS;
+  return mod.config[name];
 }
 
-describe("config: TRUSTED_RELAY_SERVER_IDS", () => {
-  const original = process.env.TRUSTED_RELAY_SERVER_IDS;
+describe.each<ListName>(["TRUSTED_RELAY_SERVER_IDS", "ALERT_SERVER_IDS"])("config: %s", (name) => {
+  const original = process.env[name];
+  const loadConfig = (value: string | undefined) => loadList(name, value);
 
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -27,8 +29,8 @@ describe("config: TRUSTED_RELAY_SERVER_IDS", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
-    if (original === undefined) delete process.env.TRUSTED_RELAY_SERVER_IDS;
-    else process.env.TRUSTED_RELAY_SERVER_IDS = original;
+    if (original === undefined) delete process.env[name];
+    else process.env[name] = original;
   });
 
   it("is an empty list when absent", async () => {
