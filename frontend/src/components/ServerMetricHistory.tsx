@@ -25,7 +25,8 @@ type History = { bucketSeconds: number; buckets: MetricBucket[] };
 export function ServerMetricHistory({ serverId, children }: { serverId: string; children?: ReactNode }) {
   const [range, setRange] = useState<MetricRange>("24h");
   // Keyed by server and range: an answer for another selection never shows.
-  const [result, setResult] = useState<{ key: string; history: History | "failed" } | null>(null);
+  // `outdated`: the history shown is older than the last refresh, which failed.
+  const [result, setResult] = useState<{ key: string; history: History | "failed"; outdated?: boolean } | null>(null);
   const key = `${serverId}:${range}`;
 
   useEffect(() => {
@@ -41,7 +42,12 @@ export function ServerMetricHistory({ serverId, children }: { serverId: string; 
         history = "failed";
       }
       if (cancelled) return;
-      setResult({ key: `${serverId}:${range}`, history });
+      const key = `${serverId}:${range}`;
+      setResult((last) =>
+        history === "failed" && last?.key === key && last.history !== "failed"
+          ? { ...last, outdated: true }
+          : { key, history },
+      );
       timer = setTimeout(load, REFRESH_MS);
     }
     void load();
@@ -51,7 +57,8 @@ export function ServerMetricHistory({ serverId, children }: { serverId: string; 
     };
   }, [serverId, range]);
 
-  const history = result?.key === key ? result.history : null;
+  const current = result?.key === key ? result : null;
+  const history = current?.history ?? null;
   const rangeText = RANGES.find((r) => r.value === range)!.text;
   const empty =
     history !== null &&
@@ -83,6 +90,12 @@ export function ServerMetricHistory({ serverId, children }: { serverId: string; 
           </div>
         </div>
       </div>
+
+      {current?.outdated && (
+        <p style={{ fontSize: "var(--text-sm)", color: "var(--warning-fg)", marginBottom: "var(--space-3)" }}>
+          The last refresh failed, so this history may be out of date. It is tried again every minute.
+        </p>
+      )}
 
       {history === null ? (
         <div>
@@ -179,7 +192,8 @@ function MetricChart({ label, rangeText, longRange, starts, values }: {
           preserveAspectRatio="none"
           role="img"
           aria-label={`${label}, ${rangeText}: ${summary}`}
-          style={{ width: "100%", height: 80, display: "block" }}
+          // A reading in the first or last bucket sits on the edge; its dot may reach past it.
+          style={{ width: "100%", height: 80, display: "block", overflow: "visible" }}
         >
           {[PAD, H / 2, H - PAD].map((y) => (
             <line key={y} x1="0" x2={W} y1={y} y2={y} stroke="var(--border)" strokeWidth="1" vectorEffect="non-scaling-stroke" />
@@ -210,10 +224,11 @@ function MetricChart({ label, rangeText, longRange, starts, values }: {
 }
 
 /** Turns alerts for one server on and off; shows the stored value again when saving fails. */
-export function AlertsSwitch({ serverId, stored, onStored }: {
+export function AlertsSwitch({ serverId, stored, onStored, onSaving }: {
   serverId: string;
   stored: boolean;
   onStored: (alertsEnabled: boolean) => void;
+  onSaving: (saving: boolean) => void;
 }) {
   // The value being saved; null when nothing is on its way.
   const [pending, setPending] = useState<boolean | null>(null);
@@ -222,6 +237,7 @@ export function AlertsSwitch({ serverId, stored, onStored }: {
   async function change(next: boolean) {
     if (pending !== null) return;
     setPending(next);
+    onSaving(true);
     try {
       await setServerAlerts(serverId, next);
       onStored(next);
@@ -229,6 +245,7 @@ export function AlertsSwitch({ serverId, stored, onStored }: {
     } catch (err) {
       toast(`Alerts could not be changed, they are still ${stored ? "on" : "off"}: ${(err as Error).message}`, "error");
     } finally {
+      onSaving(false);
       setPending(null);
     }
   }
