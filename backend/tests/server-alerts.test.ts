@@ -598,4 +598,11 @@ describe("failed samples during an install or relay update", () => {
     await sample({});
     expect(titles()).toEqual([...LOST, "srv-a: reachable again"]);
   });
+
+  it("leave a good sample during an install to count for the RAM shortage", async () => {
+    activeInstalls.add("update-image:srv-a");
+    await start({ mem: 90 });
+    for (let i = 0; i < 4; i++) await sample();
+    expect(titles()).toEqual(["srv-a: RAM high"]);
+  });
 });

@@ -264,6 +264,8 @@ describe.skipIf(!enabled)("metric history on a real Postgres", () => {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ alertsEnabled }),
       });
+    expect((await patch(true)).status).toBe(200);
+    expect(await states()).toEqual(["srv-down unreachable open", "srv-full memory open"]);
     expect((await patch(false)).status).toBe(200);
     expect(await states()).toEqual(["srv-down unreachable open"]);
     expect((await patch(true)).status).toBe(200);
