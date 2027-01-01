@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Providers } from "@/components/Providers";
@@ -9,6 +9,10 @@ const mGetServerSystem = vi.fn();
 const mGetServerRelayStatus = vi.fn();
 const mSelfUpdateServerRelay = vi.fn();
 const mCreateServer = vi.fn();
+const mTestServer = vi.fn();
+const mTreatAsServer = vi.fn();
+const mDeleteServer = vi.fn();
+const mGetServerMetrics = vi.fn();
 
 vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
@@ -19,6 +23,10 @@ vi.mock("@/lib/api", async (importOriginal) => {
     getServerRelayStatus: (...args: unknown[]) => mGetServerRelayStatus(...args),
     selfUpdateServerRelay: (...args: unknown[]) => mSelfUpdateServerRelay(...args),
     createServer: (...args: unknown[]) => mCreateServer(...args),
+    testServer: (...args: unknown[]) => mTestServer(...args),
+    treatAsServer: (...args: unknown[]) => mTreatAsServer(...args),
+    deleteServer: (...args: unknown[]) => mDeleteServer(...args),
+    getServerMetrics: (...args: unknown[]) => mGetServerMetrics(...args),
   };
 });
 
@@ -304,5 +312,328 @@ describe("ServersPage: CPU, RAM and disk on a server card", () => {
       if (texts[i] === DASH || texts[i].startsWith("0")) expect(fill.style.width).toBe("0%");
       else expect(fill.style.width).not.toBe("0%");
     });
+  });
+});
+
+function entry(id: string, over: Record<string, unknown> = {}) {
+  return {
+    id,
+    name: id,
+    host: "192.0.2.1",
+    status: "online",
+    lastSeenAt: null,
+    createdAt: "2026-10-01T00:00:00Z",
+    relayRole: "full",
+    _count: { apps: 0 },
+    ...over,
+  };
+}
+const device = (id: string, over: Record<string, unknown> = {}) => entry(id, { relayRole: "metrics", platform: "darwin", ...over });
+
+// The panel's answers to a live reading: none of these but the first says anything about the relay.
+const panelError = (status: number, text: string) => () => Promise.reject(Object.assign(new Error(text), { status }));
+const LIVE = {
+  answered: () => Promise.resolve({ cpu: { usage: 10 } }),
+  unreachable: panelError(502, "unreachable"),
+  "a relay error": panelError(502, "relay_error"),
+  "a proxy error": panelError(502, "Request failed"),
+  "a panel error": panelError(500, "unreachable"),
+  "a network error": () => Promise.reject(new TypeError("Failed to fetch")),
+};
+
+function renderList(...servers: Record<string, unknown>[]) {
+  return renderLive("answered", ...servers);
+}
+
+function renderLive(live: keyof typeof LIVE, ...servers: Record<string, unknown>[]) {
+  mGetServers.mockResolvedValue({ servers });
+  mGetServerSystem.mockImplementation(LIVE[live]);
+  // Outdated, so a card that can update its relay shows the button.
+  mGetServerRelayStatus.mockResolvedValue({ relayRevision: OLD_SHA, latestRevision: NEW_SHA, relayOutdated: true, state: "outdated" });
+  render(
+    <Providers>
+      <ServersPage />
+    </Providers>,
+  );
+  return userEvent.setup();
+}
+
+const card = (name: string) => screen.getByRole("link", { name }).closest<HTMLElement>(".card")!;
+const buttons = (name: string) => within(card(name)).getAllByRole("button").map((b) => b.textContent);
+
+describe("ServersPage: servers and devices", () => {
+  it.each([
+    ["servers only", [entry("a"), entry("b", { relayRole: null })], [], "2 servers configured"],
+    ["mixed", [device("d"), entry("a")], ["Servers: a", "Devices: d"], "1 server and 1 device configured"],
+    ["devices only", [device("d"), device("e")], ["Devices: d,e"], "0 servers and 2 devices configured"],
+  ])("%s", async (_name, servers, groups, subtitle) => {
+    renderList(...servers);
+    await screen.findByRole("link", { name: servers[0].name as string });
+
+    const shown = screen.queryAllByRole("region", { name: /^(Servers|Devices)$/ }).map(
+      (region) => `${within(region).getByRole("heading", { level: 2 }).textContent}: ${within(region).getAllByRole("link").map((l) => l.textContent)}`,
+    );
+    expect(shown).toEqual(groups);
+    expect(screen.queryAllByRole("heading", { level: 2 })).toHaveLength(groups.length);
+    expect(screen.getByText((_, el) => el?.tagName === "P" && el.textContent === subtitle)).toBeInTheDocument();
+  });
+
+  it.each([
+    ["darwin", "macOS"],
+    ["win32", "Windows"],
+    ["linux", "Linux"],
+    ["freebsd", "Unknown system"],
+    [null, "Unknown system"],
+  ])("a device on platform %s shows %s, the bars, and offers Test and Remove only", async (platform, system) => {
+    renderList(device("d", { platform }), entry("a"));
+
+    await waitFor(() => expect(within(card("a")).getByRole("button", { name: "Update relay" })).toBeInTheDocument());
+    await screen.findByTestId("relay-outdated-d");
+    expect(card("d")).toHaveTextContent(`192.0.2.1 · ${system} · Metrics`);
+    expect(card("d")).not.toHaveTextContent(/\d+ apps?\b/);
+    expect(buttons("d")).toEqual(["Test", "Remove"]);
+    for (const id of ["cpu", "ram", "disk"]) expect(within(card("d")).getByTestId(`metric-${id}`)).toBeInTheDocument();
+    expect(card("a")).toHaveTextContent("192.0.2.1 · 0 apps");
+    expect(buttons("a")).toEqual(["Update relay", "Update via SSH (fallback)", "Test", "Delete"]);
+  });
+
+  const at = (day: number, hour: number) => new Date(2026, 0, day, hour, 5).toISOString();
+  const buckets = (...starts: (string | null)[]) => ({
+    buckets: [
+      ...starts.map((start) => ({ start, cpuPercent: 1, memoryPercent: null, diskPercent: null })),
+      // Later buckets without a reading are not a contact.
+      { start: at(9, 9), cpuPercent: null, memoryPercent: null, diskPercent: null },
+    ],
+  });
+
+  // `lastSeenAt` is set by the failed test itself, so it must not be what is shown.
+  it.each([
+    ["offline, read today", "offline", [buckets(at(2, 11), at(2, 12))], "Last seen 2 Jan, 12:05"],
+    ["unknown, read days ago", "unknown", [buckets(), buckets(at(1, 8))], "Last seen 1 Jan, 08:05"],
+    ["offline, never read", "offline", [buckets(), buckets()], "Last seen: no reading in the last 30 days"],
+    ["offline, history fails", "offline", [new Error("boom")], "Last seen: not known"],
+  ])("an unreachable device is grey, %s", async (_name, status, answers, text) => {
+    for (const answer of answers) {
+      if (answer instanceof Error) mGetServerMetrics.mockRejectedValueOnce(answer);
+      else mGetServerMetrics.mockResolvedValueOnce(answer);
+    }
+    renderLive("a network error", device("d", { status, lastSeenAt: at(5, 5) }));
+
+    await waitFor(() => expect(card("d")).toHaveTextContent(text));
+    expect(card("d").querySelector(".status-dot")).toHaveClass("status-dot-unknown");
+    expect(within(card("d")).getByText(status)).toHaveClass("badge-neutral");
+  });
+
+  it.each([
+    ["server offline", entry("a", { status: "offline" }), "badge-danger", "status-dot-offline"],
+    ["server offline, relay answering", entry("a", { status: "offline" }), "badge-danger", "status-dot-offline", "answered"],
+    ["server online, relay gone", entry("a"), "badge-success", "status-dot-online", "unreachable"],
+    ["device with a refused token", device("a", { status: "auth" }), "badge-warning", "status-dot-auth", "unreachable"],
+    ["device online", device("a"), "badge-success", "status-dot-online"],
+  ])("%s looks as its status says", async (_name, server, badge, dot, live = "answered") => {
+    renderLive(live as keyof typeof LIVE, server);
+    await screen.findByRole("link", { name: "a" });
+
+    expect(card("a").querySelector(".status-dot")).toHaveClass(dot);
+    expect(card("a").querySelector(`.badge.${badge}`)).toBeInTheDocument();
+    expect(card("a")).not.toHaveTextContent("Last seen");
+    expect(mGetServerMetrics).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["online", "unreachable", "offline", "Last seen 2 Jan, 12:05"],
+    ["online", "a relay error", "online", null],
+    ["online", "a proxy error", "online", null],
+    ["online", "a panel error", "online", null],
+    ["online", "a network error", "online", null],
+    ["offline", "answered", "online", null],
+    ["offline", "a relay error", "offline", "Last seen 2 Jan, 12:05"],
+    ["unknown", "answered", "online", null],
+    ["auth", "answered", "online", null],
+    ["auth", "unreachable", "auth failed", null],
+    ["no-relay", "unreachable", "no-relay", null],
+    ["no-relay", "answered", "online", null],
+  ] as const)("a device stored %s, live reading %s, shows %s", async (stored, live, label, contact) => {
+    mGetServerMetrics.mockResolvedValue(buckets(at(2, 12)));
+    renderLive(live, device("d", { status: stored }));
+    await screen.findByTestId("relay-outdated-d");
+
+    expect(within(card("d")).getByText(label)).toHaveClass("badge");
+    if (contact) expect(card("d")).toHaveTextContent(contact);
+    else expect(card("d")).not.toHaveTextContent("Last seen");
+  });
+
+  const FULL_NOW = "The relay now reports that it can deploy. This entry is still stored as a device.";
+  const METRICS_NOW = "The relay reports that it only gives metrics. This entry is still stored as a server.";
+
+  it.each([
+    ["device, relay reports full", device("a"), { stored: "metrics", reported: "full" }, FULL_NOW, ["Test", "Remove", "Treat as server"]],
+    ["server, relay reports metrics", entry("a"), { stored: "full", reported: "metrics" }, METRICS_NOW, ["Update relay", "Update via SSH (fallback)", "Test", "Delete"]],
+  ])("%s: the card says so until a reachable test finds no difference", async (_name, server, roleMismatch, text, offered) => {
+    mTestServer.mockResolvedValueOnce({ status: "online", roleMismatch });
+    mTestServer.mockResolvedValueOnce({ status: "offline" });
+    mTestServer.mockResolvedValueOnce({ status: "online" });
+    const user = renderList(server);
+    await screen.findByTestId("relay-outdated-a");
+    const test = () => user.click(screen.getByRole("button", { name: "Test" }));
+
+    await test();
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    expect([...buttons("a")].sort()).toEqual([...offered].sort());
+    await test();
+    expect(screen.getByText(text)).toBeInTheDocument();
+    await test();
+    await waitFor(() => expect(screen.queryByText(text)).not.toBeInTheDocument());
+  });
+
+  it("'Treat as server' asks first, says that deploys become possible, and moves the entry", async () => {
+    mTestServer.mockResolvedValue({ status: "online", roleMismatch: { stored: "metrics", reported: "full" } });
+    mTreatAsServer.mockResolvedValue({ server: {} });
+    const user = renderList(device("a"));
+    await screen.findByRole("link", { name: "a" });
+    await user.click(screen.getByRole("button", { name: "Test" }));
+    const offer = await screen.findByRole("button", { name: "Treat as server" });
+
+    await user.click(offer);
+    const dialog = await screen.findByRole("dialog", { name: "Treat as server" });
+    expect(dialog).toHaveTextContent("Deploys become possible");
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(mTreatAsServer).not.toHaveBeenCalled();
+
+    mGetServers.mockResolvedValue({ servers: [entry("a")] });
+    await user.click(offer);
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Treat as server" }));
+
+    expect(mTreatAsServer.mock.calls).toEqual([["a"]]);
+    await waitFor(() => expect(buttons("a")).toContain("Delete"));
+    // The card is mounted anew in its new group and takes the focus back.
+    expect(screen.getByRole("link", { name: "a" })).toHaveFocus();
+    expect(screen.queryByRole("heading", { name: "Devices" })).not.toBeInTheDocument();
+    expect(screen.queryByText(FULL_NOW)).not.toBeInTheDocument();
+  });
+
+  it("keeps the offer and says why when the change is refused", async () => {
+    mTestServer.mockResolvedValue({ status: "online", roleMismatch: { stored: "metrics", reported: "full" } });
+    mTreatAsServer.mockRejectedValue(new Error("panel login needed"));
+    const user = renderList(device("a"));
+    await screen.findByRole("link", { name: "a" });
+    await user.click(screen.getByRole("button", { name: "Test" }));
+    await user.click(await screen.findByRole("button", { name: "Treat as server" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Treat as server" }));
+
+    expect(await screen.findByText(/Change failed: panel login needed/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Treat as server" })).toBeInTheDocument();
+  });
+
+  // A sleeping device is not a failure of the panel; a sleeping server is one.
+  it.each([
+    ["device offline", device("a"), "offline", false],
+    ["device with a refused token", device("a"), "auth", true],
+    ["server offline", entry("a"), "offline", true],
+  ])("%s: says whether the test result is an error", async (_name, server, status, isError) => {
+    mTestServer.mockResolvedValue({ status });
+    const user = renderList(server);
+    await screen.findByRole("link", { name: "a" });
+
+    await user.click(screen.getByRole("button", { name: "Test" }));
+
+    const toast = await screen.findByText(new RegExp(`(Device|Server) ${status}`));
+    // The toast marks an error with a cross.
+    expect(toast.textContent!.startsWith("✗")).toBe(isError);
+  });
+
+  it("drops the notice when the entry has meanwhile taken the reported role", async () => {
+    mTestServer.mockResolvedValue({ status: "online", roleMismatch: { stored: "metrics", reported: "full" } });
+    const user = renderList(device("a"));
+    await screen.findByRole("link", { name: "a" });
+
+    // Changed elsewhere between the test and the reload that follows it.
+    mGetServers.mockResolvedValue({ servers: [entry("a")] });
+    await user.click(screen.getByRole("button", { name: "Test" }));
+
+    await waitFor(() => expect(buttons("a")).toContain("Delete"));
+    expect(screen.queryByText(FULL_NOW)).not.toBeInTheDocument();
+  });
+
+  it("a new relay entry moves to Devices with the first test", async () => {
+    mTestServer.mockResolvedValue({ status: "online" });
+    const user = renderList(entry("a", { relayRole: null, status: "unknown" }));
+    await screen.findByRole("link", { name: "a" });
+    expect(screen.queryByRole("heading", { name: "Devices" })).not.toBeInTheDocument();
+
+    mGetServers.mockResolvedValue({ servers: [device("a")] });
+    await user.click(screen.getByRole("button", { name: "Test" }));
+
+    expect(await screen.findByRole("heading", { name: "Devices" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "a" })).toHaveFocus();
+  });
+
+  it("leaves the focus where the user has moved it while the card changes its group", async () => {
+    let answer!: () => void;
+    mTestServer.mockImplementation(() => new Promise((resolve) => { answer = () => resolve({ status: "online" }); }));
+    const user = renderList(entry("a", { relayRole: null }));
+    await screen.findByRole("link", { name: "a" });
+    await user.click(screen.getByRole("button", { name: "Test" }));
+    const add = screen.getByRole("button", { name: "+ Add Server" });
+    add.focus();
+
+    mGetServers.mockResolvedValue({ servers: [device("a")] });
+    await act(async () => answer());
+
+    await screen.findByRole("heading", { name: "Devices" });
+    expect(add).toHaveFocus();
+  });
+
+  it("moves the focus to the card treated as server, not to the one tested after it", async () => {
+    mTestServer.mockImplementation(async (id: string) => ({
+      status: "online",
+      ...(id === "a" ? { roleMismatch: { stored: "metrics", reported: "full" } } : {}),
+    }));
+    mTreatAsServer.mockResolvedValue({});
+    const user = renderList(device("a"), device("b"));
+    await screen.findByRole("link", { name: "a" });
+    const [testA, testB] = screen.getAllByRole("button", { name: "Test" });
+    await user.click(testA!);
+    await user.click(testB!);
+
+    mGetServers.mockResolvedValue({ servers: [entry("a"), device("b")] });
+    await user.click(screen.getByRole("button", { name: "Treat as server" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Treat as server" }));
+
+    await waitFor(() => expect(buttons("a")).toContain("Delete"));
+    expect(screen.getByRole("link", { name: "a" })).toHaveFocus();
+  });
+
+  it("does not move the focus when the tested card stays in its group", async () => {
+    let answer!: () => void;
+    mTestServer.mockImplementation(() => new Promise((resolve) => { answer = () => resolve({ status: "online" }); }));
+    const user = renderList(device("a"));
+    await screen.findByRole("link", { name: "a" });
+    await user.click(screen.getByRole("button", { name: "Test" }));
+    // The button is disabled while testing; leave the focus on nothing, as a click elsewhere does.
+    const add = screen.getByRole("button", { name: "+ Add Server" });
+    add.focus();
+    add.blur();
+
+    mGetServers.mockResolvedValue({ servers: [device("a")] });
+    await act(async () => answer());
+
+    await screen.findByText(/Device online/);
+    expect(mGetServers).toHaveBeenCalledTimes(2);
+    expect(document.body).toHaveFocus();
+  });
+
+  it("Remove on a device names the history it takes along", async () => {
+    mDeleteServer.mockResolvedValue({});
+    const user = renderList(device("a"));
+    await screen.findByRole("link", { name: "a" });
+
+    await user.click(screen.getByRole("button", { name: "Remove" }));
+    const dialog = await screen.findByRole("dialog", { name: "Remove Device" });
+    expect(dialog).toHaveTextContent('Remove "a"? This also removes its metric history.');
+    await user.click(within(dialog).getByRole("button", { name: "Remove" }));
+
+    expect(mDeleteServer.mock.calls).toEqual([["a"]]);
+    expect(await screen.findByText(/Device "a" removed/)).toBeInTheDocument();
   });
 });

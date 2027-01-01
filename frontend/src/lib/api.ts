@@ -49,6 +49,12 @@ export interface Server {
   relayComposeFile?: string | null;
   /** Whether alerts are on for this server. */
   alertsEnabled?: boolean;
+  /** Whether the alert for a server that stops answering is on; needs `alertsEnabled` too. */
+  alertUnreachable?: boolean;
+  /** `metrics` is a device (see lib/devices.ts); null or absent counts as a full server. */
+  relayRole?: "full" | "metrics" | null;
+  /** The Node platform name the relay reports, e.g. `darwin`. */
+  platform?: string | null;
   /** Indicates we have a pinned host-key fingerprint stored — re-install will pin against it. */
   hasHostKeyPinned?: boolean;
 }
@@ -395,6 +401,15 @@ export async function setServerAlerts(id: string, alertsEnabled: boolean): Promi
   return request(`/api/servers/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ alertsEnabled }) });
 }
 
+export async function setServerUnreachableAlert(id: string, alertUnreachable: boolean): Promise<{ server: Server }> {
+  return request(`/api/servers/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ alertUnreachable }) });
+}
+
+/** Turns a device back into a server the panel deploys to; only a panel login may. */
+export async function treatAsServer(id: string): Promise<{ server: Server }> {
+  return request(`/api/servers/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ relayRole: "full" }) });
+}
+
 export type MetricRange = "24h" | "7d" | "30d";
 
 /** One time bucket of the stored history; a value without a reading is null, never 0. */
@@ -414,7 +429,13 @@ export async function getServerMetrics(
   return request(`/api/servers/${encodeURIComponent(id)}/metrics?range=${range}`);
 }
 
-export async function testServer(id: string): Promise<{ status: string; message?: string }> {
+/** The stored relay role and the one the relay reported, when a test finds them different. */
+export interface RoleMismatch {
+  stored: "full" | "metrics" | null;
+  reported: "full" | "metrics";
+}
+
+export async function testServer(id: string): Promise<{ status: string; message?: string; roleMismatch?: RoleMismatch }> {
   return request(`/api/servers/${id}/test`, { method: "POST" });
 }
 

@@ -3,7 +3,7 @@ type: invariant
 title: Auth and ownership model — three credential shapes, one actor context
 description: requireAuth resolves API key / PANEL_TOKEN / session cookie into a single { userId, isAdmin } actor context that lib/ownership.ts uses to gate every server-scoped route; admin-shared servers (userId = null) are invisible to non-admin actors by design, and requirePanelAuth restricts the api-keys management routes to admin actors (panel token or a live panel_session admin session), refusing API keys and non-admin GitHub sessions.
 tags: [auth, authz, ownership, security]
-timestamp: 2027-01-01T11:10:38Z
+timestamp: 2027-01-01T13:30:09Z
 sources:
   - backend/src/middleware/auth.ts
   - backend/src/lib/ownership.ts
@@ -43,7 +43,7 @@ A credential that fails does not just draw a 401: each failed presentation (an u
 
 **`requirePanelAuth` makes key management admin-only.** Mounted after `requireAuth` on the api-keys paths only (`/api/api-keys/*` and `/api/api-keys`, `backend/src/app.ts:111-113#"apiKeysRouter);"`), it 403s a request in two cases (`backend/src/middleware/auth.ts:309-316`): `authType` is `"api_key"` (a `dp_...` key can deploy, read servers, etc., but cannot list, create, or revoke API keys, not even a legacy admin key), or `isAdmin` is not `true`. The second check matters because a native GitHub OAuth `user_session` also has `authType: "session"`, but it is non-admin; the first check alone let such a user `POST` a key, and an `ApiKey` row without `userId` is a legacy admin key (shape 1 above), so any signed-in user could mint an admin credential. Past the gate the actor is the panel token (`authType: "panel"`) or a live `panel_session` admin session (`authType: "session"`), both `isAdmin: true`, or the unset-`PANEL_TOKEN` dev fallback. `routes/api-keys.ts` itself does no ownership filtering (`GET /` lists ALL keys, each with its user's GitHub login as `owner`, `DELETE /:id` deletes by bare id) and records the audit actor with `getActor`/`getActorUserId`; it relies entirely on `requirePanelAuth` restricting the route to admin actors.
 
-**The relay target needs a panel login or `PANEL_TOKEN`.** Ownership says which servers an actor reaches; where a server's relay is (`host`, `relayUrl`, the relay installer) is also limited by credential type. `isApiKeyRequest` (`backend/src/routes/servers.ts:80#"function isApiKeyRequest"`) is the one check: with any `dp_` key, admin keys included, `PATCH /api/servers/:id` refuses a change of either field and never writes them (`routes/servers.ts:256-261#"if (apiKey && (movesRelay || changesRole))"`), and the first install (`routes/servers.ts:751#"isApiKeyRequest(c)"`) and the re-install (`routes/servers.ts:1032#"isApiKeyRequest(c)"`) answer 403 `panel_auth_required`. An unset `authType` (the dev fallback) passes.
+**The relay target needs a panel login or `PANEL_TOKEN`.** Ownership says which servers an actor reaches; where a server's relay is (`host`, `relayUrl`, the relay installer) is also limited by credential type. `isApiKeyRequest` (`backend/src/routes/servers.ts:80#"function isApiKeyRequest"`) is the one check: with any `dp_` key, admin keys included, `PATCH /api/servers/:id` refuses a change of either field or of `relayRole` and never writes them (`routes/servers.ts:256-261#"if (apiKey && (movesRelay || changesRole))"`), and the first install (`routes/servers.ts:751#"isApiKeyRequest(c)"`) and the re-install (`routes/servers.ts:1032#"isApiKeyRequest(c)"`) answer 403 `panel_auth_required`. An unset `authType` (the dev fallback) passes.
 
 ## What breaks it
 

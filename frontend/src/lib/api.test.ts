@@ -319,6 +319,17 @@ describe("destructive/mutating functions: exact fetch-call construction", () => 
     expect(fetchMock.mock.calls[0][1].body).toBe(JSON.stringify({ alertsEnabled }));
   });
 
+  it.each([
+    ["setServerUnreachableAlert off", () => api.setServerUnreachableAlert("srv-1", false), { alertUnreachable: false }],
+    ["setServerUnreachableAlert on", () => api.setServerUnreachableAlert("srv-1", true), { alertUnreachable: true }],
+    ["treatAsServer", () => api.treatAsServer("srv-1"), { relayRole: "full" }],
+  ])("%s PATCHes only its own field", async (_name, call, body) => {
+    await call();
+    expect(fetchMock.mock.calls[0][0]).toBe(`${BASE}/api/servers/srv-1`);
+    expect(fetchMock.mock.calls[0][1].method).toBe("PATCH");
+    expect(fetchMock.mock.calls[0][1].body).toBe(JSON.stringify(body));
+  });
+
   it("testServer POSTs /api/servers/:id/test with no body", async () => {
     await api.testServer("srv-1");
 

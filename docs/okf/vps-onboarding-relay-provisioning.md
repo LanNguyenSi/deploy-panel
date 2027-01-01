@@ -3,7 +3,7 @@ type: module
 title: VPS onboarding and relay provisioning — TOFU-then-pin, SSRF-guarded, concurrency-locked
 description: probeVps captures a SHA-256 host-key fingerprint on first contact and install/re-install pin against it (mismatch = host_key_rejected); non-admin SSH requests (probe, install, re-install, image update) share a 5-req/60s budget and both probe and install apply an SSRF guard, while admins may target arbitrary hosts; persisted install metadata on Server drives re-install/update-image so they don't clobber hand-customized setups, guarded by per-server/per-actor concurrency locks.
 tags: [ssh, onboarding, relay, security, module]
-timestamp: 2027-01-01T11:10:38Z
+timestamp: 2027-01-01T13:30:09Z
 sources:
   - backend/src/services/ssh-executor.ts
   - backend/src/services/install-relay.ts
@@ -43,7 +43,7 @@ The relay token follows its own rule. A failed re-install writes nothing to the 
 
 ## Per-server / per-actor concurrency locks
 
-`active-installs.ts`'s `activeInstalls` Set (a single in-memory registry, same single-instance caveat as the rate limiter) is keyed by operation-and-target strings: `reinstall:<serverId>`, `update-image:<serverId>`, `self-update:<serverId>`, plus per-actor keys. `isServerMutating` (active-installs.ts:24-30) checks only the per-server keys — re-install, update-image and relay self-update all mutate the same relay container, so an in-flight one blocks the others on the SAME server (routes/servers.ts:1058-1076, the "Two locks" comment), while re-installs of two DIFFERENT servers proceed in parallel. The per-actor keys additionally limit one actor to one in-flight first-install (bare actor key, routes/servers.ts:813-825) and, separately, one in-flight re-install (`reinstall-actor:<actor>` key, routes/servers.ts:1069#"reinstall-actor:", 1040-1050) regardless of target server — install and re-install do not share a lock.
+`active-installs.ts`'s `activeInstalls` Set (a single in-memory registry, same single-instance caveat as the rate limiter) is keyed by operation-and-target strings: `reinstall:<serverId>`, `update-image:<serverId>`, `self-update:<serverId>`, plus per-actor keys. `isServerMutating` (active-installs.ts:24-30) checks only the per-server keys — re-install, update-image and relay self-update all mutate the same relay container, so an in-flight one blocks the others on the SAME server (routes/servers.ts:1058-1076, the "Two locks" comment), while re-installs of two DIFFERENT servers proceed in parallel. The per-actor keys additionally limit one actor to one in-flight first-install (bare actor key, routes/servers.ts:813-825) and, separately, one in-flight re-install (`reinstall-actor:<actor>` key, routes/servers.ts:1069#"reinstall-actor:", routes/servers.ts:1076-1087#"activeInstalls.add(actorKey);") regardless of target server — install and re-install do not share a lock.
 
 ## What breaks it
 
