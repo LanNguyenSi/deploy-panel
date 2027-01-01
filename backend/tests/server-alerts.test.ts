@@ -314,6 +314,11 @@ describe("when a problem starts and ends", () => {
       sent: [],
     },
     {
+      name: "a RAM value that is not reported holds the start back like a low one",
+      readings: [...times(2, { mem: 90 }), { mem: null }, ...times(6, { mem: 90 })],
+      sent: [[9, RAM]],
+    },
+    {
       name: "disk starts at 85 %, stays open at 83 % and ends below it",
       readings: [{ disk: 84 }, { disk: 85 }, { disk: 84 }, { disk: 83 }, { disk: 82 }],
       sent: [[2, DISK], [5, DISK_OK]],
@@ -428,10 +433,20 @@ describe("delivery", () => {
     await sample({ disk: 50 });
     reply = 200;
     await sample({ disk: 90 });
-    await sample();
+    await sample({ disk: 84 });
     expect(titles()).toEqual([START, END]);
     await sample({ disk: 50 });
     expect(titles()).toEqual([START, END, END]);
+  });
+
+  it("tries the end again with a sample that neither starts nor ends", async () => {
+    await start({ disk: 90 });
+    reply = 500;
+    await sample({ disk: 50 });
+    reply = 200;
+    await sample({ disk: 84 });
+    expect(titles()).toEqual([START, END, END]);
+    expect(states.size).toBe(0);
   });
 
   it("does not send a message twice while ntfy is slow to answer", async () => {
@@ -574,6 +589,21 @@ describe("failed samples during an install or relay update", () => {
     }
     expect(samples).toHaveLength(4);
     expect(titles()).toEqual([]);
+  });
+
+  it("do not start a problem out of the failed samples before them", async () => {
+    servers[0].alertsEnabled = false;
+    await start("down");
+    await sample();
+    await sample();
+    // Three counted failures are stored when alerts are turned on.
+    servers[0].alertsEnabled = true;
+    activeInstalls.add("reinstall:srv-a");
+    await sample();
+    expect(titles()).toEqual([]);
+    activeInstalls.clear();
+    await sample();
+    expect(titles()).toEqual(LOST);
   });
 
   it("neither start a problem nor break the 5 minutes of a RAM shortage", async () => {
