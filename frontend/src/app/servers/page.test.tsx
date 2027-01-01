@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Providers } from "@/components/Providers";
@@ -330,9 +330,24 @@ function entry(id: string, over: Record<string, unknown> = {}) {
 }
 const device = (id: string, over: Record<string, unknown> = {}) => entry(id, { relayRole: "metrics", platform: "darwin", ...over });
 
+// The panel's answers to a live reading: none of these but the first says anything about the relay.
+const panelError = (status: number, text: string) => () => Promise.reject(Object.assign(new Error(text), { status }));
+const LIVE = {
+  answered: () => Promise.resolve({ cpu: { usage: 10 } }),
+  unreachable: panelError(502, "unreachable"),
+  "a relay error": panelError(502, "relay_error"),
+  "a proxy error": panelError(502, "Request failed"),
+  "a panel error": panelError(500, "unreachable"),
+  "a network error": () => Promise.reject(new TypeError("Failed to fetch")),
+};
+
 function renderList(...servers: Record<string, unknown>[]) {
+  return renderLive("answered", ...servers);
+}
+
+function renderLive(live: keyof typeof LIVE, ...servers: Record<string, unknown>[]) {
   mGetServers.mockResolvedValue({ servers });
-  mGetServerSystem.mockResolvedValue({ cpu: { usage: 10 } });
+  mGetServerSystem.mockImplementation(LIVE[live]);
   // Outdated, so a card that can update its relay shows the button.
   mGetServerRelayStatus.mockResolvedValue({ relayRevision: OLD_SHA, latestRevision: NEW_SHA, relayOutdated: true, state: "outdated" });
   render(
@@ -402,7 +417,7 @@ describe("ServersPage: servers and devices", () => {
       if (answer instanceof Error) mGetServerMetrics.mockRejectedValueOnce(answer);
       else mGetServerMetrics.mockResolvedValueOnce(answer);
     }
-    renderList(device("d", { status, lastSeenAt: at(5, 5) }));
+    renderLive("a network error", device("d", { status, lastSeenAt: at(5, 5) }));
 
     await waitFor(() => expect(card("d")).toHaveTextContent(text));
     expect(card("d").querySelector(".status-dot")).toHaveClass("status-dot-unknown");
@@ -411,16 +426,41 @@ describe("ServersPage: servers and devices", () => {
 
   it.each([
     ["server offline", entry("a", { status: "offline" }), "badge-danger", "status-dot-offline"],
-    ["device with a refused token", device("a", { status: "auth" }), "badge-warning", "status-dot-auth"],
+    ["server offline, relay answering", entry("a", { status: "offline" }), "badge-danger", "status-dot-offline", "answered"],
+    ["server online, relay gone", entry("a"), "badge-success", "status-dot-online", "unreachable"],
+    ["device with a refused token", device("a", { status: "auth" }), "badge-warning", "status-dot-auth", "unreachable"],
     ["device online", device("a"), "badge-success", "status-dot-online"],
-  ])("%s looks as its status says", async (_name, server, badge, dot) => {
-    renderList(server);
+  ])("%s looks as its status says", async (_name, server, badge, dot, live = "answered") => {
+    renderLive(live as keyof typeof LIVE, server);
     await screen.findByRole("link", { name: "a" });
 
     expect(card("a").querySelector(".status-dot")).toHaveClass(dot);
     expect(card("a").querySelector(`.badge.${badge}`)).toBeInTheDocument();
     expect(card("a")).not.toHaveTextContent("Last seen");
     expect(mGetServerMetrics).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["online", "unreachable", "offline", "Last seen 2 Jan, 12:05"],
+    ["online", "a relay error", "online", null],
+    ["online", "a proxy error", "online", null],
+    ["online", "a panel error", "online", null],
+    ["online", "a network error", "online", null],
+    ["offline", "answered", "online", null],
+    ["offline", "a relay error", "offline", "Last seen 2 Jan, 12:05"],
+    ["unknown", "answered", "online", null],
+    ["auth", "answered", "online", null],
+    ["auth", "unreachable", "auth failed", null],
+    ["no-relay", "unreachable", "no-relay", null],
+    ["no-relay", "answered", "online", null],
+  ] as const)("a device stored %s, live reading %s, shows %s", async (stored, live, label, contact) => {
+    mGetServerMetrics.mockResolvedValue(buckets(at(2, 12)));
+    renderLive(live, device("d", { status: stored }));
+    await screen.findByTestId("relay-outdated-d");
+
+    expect(within(card("d")).getByText(label)).toHaveClass("badge");
+    if (contact) expect(card("d")).toHaveTextContent(contact);
+    else expect(card("d")).not.toHaveTextContent("Last seen");
   });
 
   const FULL_NOW = "The relay now reports that it can deploy. This entry is still stored as a device.";
@@ -466,6 +506,8 @@ describe("ServersPage: servers and devices", () => {
 
     expect(mTreatAsServer.mock.calls).toEqual([["a"]]);
     await waitFor(() => expect(buttons("a")).toContain("Delete"));
+    // The card is mounted anew in its new group and takes the focus back.
+    expect(screen.getByRole("link", { name: "a" })).toHaveFocus();
     expect(screen.queryByRole("heading", { name: "Devices" })).not.toBeInTheDocument();
     expect(screen.queryByText(FULL_NOW)).not.toBeInTheDocument();
   });
@@ -523,6 +565,23 @@ describe("ServersPage: servers and devices", () => {
     await user.click(screen.getByRole("button", { name: "Test" }));
 
     expect(await screen.findByRole("heading", { name: "Devices" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "a" })).toHaveFocus();
+  });
+
+  it("leaves the focus where the user has moved it while the card changes its group", async () => {
+    let answer!: () => void;
+    mTestServer.mockImplementation(() => new Promise((resolve) => { answer = () => resolve({ status: "online" }); }));
+    const user = renderList(entry("a", { relayRole: null }));
+    await screen.findByRole("link", { name: "a" });
+    await user.click(screen.getByRole("button", { name: "Test" }));
+    const add = screen.getByRole("button", { name: "+ Add Server" });
+    add.focus();
+
+    mGetServers.mockResolvedValue({ servers: [device("a")] });
+    await act(async () => answer());
+
+    await screen.findByRole("heading", { name: "Devices" });
+    expect(add).toHaveFocus();
   });
 
   it("Remove on a device names the history it takes along", async () => {

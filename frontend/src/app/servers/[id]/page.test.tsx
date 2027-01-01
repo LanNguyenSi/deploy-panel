@@ -36,12 +36,15 @@ const mReinstallRelayStream = vi.fn();
 const mGetServerMetrics = vi.fn((..._args: unknown[]): Promise<unknown> => new Promise(() => {}));
 const mSetServerAlerts = vi.fn();
 const mSetServerUnreachableAlert = vi.fn();
+// Says nothing about the relay unless a test answers it.
+const mGetServerSystem = vi.fn((..._args: unknown[]): Promise<unknown> => Promise.reject(new Error("no live reading")));
 
 vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
   return {
     ...actual,
     getServer: (...args: unknown[]) => mGetServer(...args),
+    getServerSystem: (...args: unknown[]) => mGetServerSystem(...args),
     getServerMetrics: (...args: unknown[]) => mGetServerMetrics(...args),
     setServerAlerts: (...args: unknown[]) => mSetServerAlerts(...args),
     setServerUnreachableAlert: (...args: unknown[]) => mSetServerUnreachableAlert(...args),
@@ -2282,6 +2285,39 @@ describe("ServerDetailPage: device", () => {
     const header = subtitle.closest(".page-header")!;
     expect(header.querySelector(".status-dot")).toHaveClass(dot);
     expect(within(header as HTMLElement).getByText(status)).toHaveClass(status === "online" ? "badge-success" : "badge-neutral");
+  });
+
+  it("shows the stored status and last contact once the history answered, not waiting for a slow relay", async () => {
+    mGetServerMetrics.mockResolvedValue(reading(at(12)));
+    mGetServerSystem.mockReturnValue(new Promise(() => {}));
+    renderDevice({ status: "offline" });
+
+    expect(await screen.findByText("macOS · Metrics · 1.2.3.4 · Last seen 2 Jan, 12:05")).toBeInTheDocument();
+    expect(screen.getByText("offline")).toHaveClass("badge-neutral");
+  });
+
+  it("follows the live reading every minute, whatever the stored status says", async () => {
+    vi.useFakeTimers();
+    mGetServerMetrics.mockResolvedValue(reading(at(12)));
+    mGetServerSystem.mockResolvedValue({});
+    // The failed test that stored "offline" also set lastSeenAt: it is no contact.
+    renderDevice({ status: "offline", lastSeenAt: at(14) });
+    await flush();
+    expect(screen.getByText("macOS · Metrics · 1.2.3.4 · Last contact 2 Jan, 12:05")).toBeInTheDocument();
+    expect(screen.getByText("online")).toHaveClass("badge-success");
+
+    mGetServerSystem.mockRejectedValue(Object.assign(new Error("unreachable"), { status: 502 }));
+    await tick(60_000);
+    expect(screen.getByText("macOS · Metrics · 1.2.3.4 · Last seen 2 Jan, 12:05")).toBeInTheDocument();
+    expect(screen.getByText("offline")).toHaveClass("badge-neutral");
+
+    // The panel failing says nothing about the device: the stored status is back.
+    mGetServerSystem.mockRejectedValue(new TypeError("Failed to fetch"));
+    await tick(60_000);
+    expect(screen.getByText("offline")).toBeInTheDocument();
+    mGetServerSystem.mockResolvedValue({});
+    await tick(60_000);
+    expect(screen.getByText("online")).toBeInTheDocument();
   });
 
   it("looks up the last contact again every minute and keeps it when that fails", async () => {

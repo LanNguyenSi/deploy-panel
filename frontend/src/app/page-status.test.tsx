@@ -196,3 +196,25 @@ describe("DashboardPage status lead", () => {
     });
   });
 });
+
+describe("DashboardPage with devices", () => {
+  const device = (id: string, status: string) => ({ ...serverRow(id, status), relayRole: "metrics", _count: { apps: 0 } });
+  const totals = () => within(screen.getByRole("list", { name: "Totals" })).getAllByRole("listitem")[0].textContent;
+
+  it.each([
+    ["no device", [serverRow("s1", "online")], "1 server (1 online)"],
+    ["one device", [serverRow("s1", "online"), device("d1", "offline")], "1 server (1 online) and 1 device"],
+    ["devices only", [device("d1", "offline"), device("d2", "online")], "0 servers and 2 devices"],
+  ])("%s: counts, lists and reports servers only", async (_name, servers, line) => {
+    fixture.servers = servers;
+    fixture.deploys = [];
+    const { container } = renderDashboard();
+    await screen.findByRole("list", { name: "Totals" });
+
+    expect(totals()).toBe(line);
+    expect(container.querySelectorAll("a[href^='/servers/']")).toHaveLength(servers.filter((s) => !("relayRole" in s)).length);
+    expect(screen.queryByText(/srv-d/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/needs? attention/)).not.toBeInTheDocument();
+    expect(screen.queryByText("No servers yet") !== null).toBe(line.startsWith("0 servers"));
+  });
+});

@@ -19,7 +19,7 @@ import { BULK_POLL_MS, UNKNOWN_BADGE, UNKNOWN_HINT, bulkSummary, describeFailure
 import { ServerReinstallDialog } from "@/components/ServerReinstallDialog";
 import { ServerUpdateImageDialog } from "@/components/ServerUpdateImageDialog";
 import { AlertsSwitch, ServerMetricHistory } from "@/components/ServerMetricHistory";
-import { contactText, isDevice, isUnreachable, lastReadingAt, systemName } from "@/lib/devices";
+import { contactText, deviceStatus, isDevice, isUnreachable, lastReadingAt, readLive, systemName, type Live } from "@/lib/devices";
 import { countOutdated, describeUpstream, failedUpstream, formatCheckedAt, githubCompareUrl, shortSha } from "@/lib/upstream";
 import { EmptyStateIcon } from "@/components/EmptyStateIcon";
 
@@ -34,7 +34,7 @@ type Panel = { type: "logs" | "deploy" | "preflight" | "env" | "secrets"; app: s
 const DEPLOY_POLL_MS = 2000;
 const DEPLOY_POLL_MAX_MS = 15000;
 const DEPLOY_POLL_DEADLINE_MS = 15 * 60 * 1000;
-// How often a device page looks up the last contact; the backend samples once a minute.
+// How often a device page asks for a live reading and the last contact; the backend samples once a minute.
 const CONTACT_REFRESH_MS = 60_000;
 
 export default function ServerDetailPage() {
@@ -57,6 +57,7 @@ export default function ServerDetailPage() {
   const [contact, setContact] = useState<{ status: string; lastSeenAt: string | null } | null>(null);
   // The newest stored reading of a device: null until asked, `reading` undefined when it could not be read.
   const [lookup, setLookup] = useState<{ reading: string | null | undefined } | null>(null);
+  const [live, setLive] = useState<Live>(null);
   const [reinstallOpen, setReinstallOpen] = useState(false);
   const [updateImageOpen, setUpdateImageOpen] = useState(false);
   const [relayStatus, setRelayStatus] = useState<ServerRelayStatus | null>(null);
@@ -289,16 +290,19 @@ export default function ServerDetailPage() {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     async function look() {
-      let found: string | null | undefined;
-      try {
-        found = await lastReadingAt(id);
-      } catch {
-        found = undefined;
-      }
-      if (cancelled) return;
-      // A failed refresh keeps what an earlier look found.
-      setLookup((last) => (found === undefined && last ? last : { reading: found }));
-      timer = setTimeout(look, CONTACT_REFRESH_MS);
+      // Side by side, not one after the other: a sleeping relay answers only at its timeout.
+      await Promise.all([
+        readLive(id).then(({ live }) => {
+          if (!cancelled) setLive(live);
+        }),
+        lastReadingAt(id)
+          .catch(() => undefined)
+          .then((found) => {
+            // A failed refresh keeps what an earlier look found.
+            if (!cancelled) setLookup((last) => (found === undefined && last ? last : { reading: found }));
+          }),
+      ]);
+      if (!cancelled) timer = setTimeout(look, CONTACT_REFRESH_MS);
     }
     void look();
     return () => {
@@ -533,8 +537,10 @@ export default function ServerDetailPage() {
   const upstreamOf = (name: string): AppUpstream | undefined =>
     upstream === "failed" ? failedUpstream() : upstream?.[name];
   const outdatedCount = countOutdated(apps.map((a) => ({ upstream: upstreamOf(a.name) })));
-  const unreachable = contact !== null && isUnreachable(contact.status);
-  const statusBadge = contact && serverStatusBadge(contact.status);
+  // Used for a device only; a server's page shows no status.
+  const status = contact && deviceStatus(contact.status, live);
+  const unreachable = status !== null && isUnreachable(status);
+  const statusBadge = status === null ? null : serverStatusBadge(status);
 
   return (
     <main className="page-shell">
@@ -547,7 +553,7 @@ export default function ServerDetailPage() {
       <div className="page-header">
         <div>
           <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "var(--space-2)" }}>
-            {device && contact && <span className={`status-dot status-dot-${unreachable ? "unknown" : contact.status}`} />}
+            {device && status !== null && <span className={`status-dot status-dot-${unreachable ? "unknown" : status}`} />}
             <h1 className="page-title">{serverName || "Server"}</h1>
             {device && statusBadge && (
               <span className={`badge ${unreachable ? "badge-neutral" : statusBadge.className}`} title={statusBadge.title}>
@@ -576,7 +582,7 @@ export default function ServerDetailPage() {
           {device ? (
             <p className="page-subtitle">
               {systemName(platform)} · Metrics · {serverHost}
-              {contact && lookup && ` · ${contactText(contact, lookup.reading)}`}
+              {contact && status !== null && lookup && ` · ${contactText(status, contact, lookup.reading)}`}
             </p>
           ) : (
             <p className="page-subtitle">{apps.length} app{apps.length !== 1 ? "s" : ""} registered

@@ -1,13 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   getServers,
   createServer,
   deleteServer,
   testServer,
-  getServerSystem,
   getServerRelayStatus,
   selfUpdateServerRelay,
   treatAsServer,
@@ -19,7 +18,7 @@ import {
 import { useToast } from "@/components/Toast";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { serverStatusBadge } from "@/lib/status";
-import { contactText, isDevice, isUnreachable, lastReadingAt, systemName } from "@/lib/devices";
+import { contactText, deviceStatus, isDevice, isUnreachable, lastReadingAt, readLive, systemName, type Live } from "@/lib/devices";
 import { ServerInstallWizard } from "@/components/ServerInstallWizard";
 import { ServerUpdateImageDialog } from "@/components/ServerUpdateImageDialog";
 import { EmptyStateIcon } from "@/components/EmptyStateIcon";
@@ -41,8 +40,23 @@ export default function ServersPage() {
   const [readings, setReadings] = useState<Record<string, string | null | undefined>>({});
   // What the last test of a server found, until another test or a role change.
   const [mismatches, setMismatches] = useState<Record<string, RoleMismatch>>({});
+  const [live, setLive] = useState<Record<string, Live>>({});
+  // The card the user tested or changed last, with the group it was in then.
+  const acted = useRef<{ id: string; device: boolean } | null>(null);
   const { toast } = useToast();
   const { confirm } = useConfirm();
+
+  // A card that changes its group is mounted anew and drops the focus; put it
+  // on the card's name, unless the user has meanwhile moved it elsewhere.
+  useEffect(() => {
+    const last = acted.current;
+    const server = last && servers.find((s) => s.id === last.id);
+    if (!server || isDevice(server) === last.device) return;
+    acted.current = null;
+    if (document.activeElement === document.body) {
+      document.querySelector<HTMLElement>(`a[href="/servers/${server.id}"]`)?.focus();
+    }
+  }, [servers]);
 
   async function load() {
     try {
@@ -52,26 +66,26 @@ export default function ServersPage() {
       const metricsMap: Record<string, SystemMetrics> = {};
       const relayMap: Record<string, ServerRelayStatus> = {};
       const readingMap: Record<string, string | null | undefined> = {};
+      const liveMap: Record<string, Live> = {};
       await Promise.allSettled(
         data.servers.map(async (s) => {
           await Promise.allSettled([
             (async () => {
-              try {
-                metricsMap[s.id] = await getServerSystem(s.id);
-              } catch { /* ignore — server may not have relay */ }
-            })(),
-            (async () => {
-              try {
-                relayMap[s.id] = await getServerRelayStatus(s.id);
-              } catch { /* ignore — fail soft to unknown */ }
-            })(),
-            (async () => {
-              if (!isDevice(s) || !isUnreachable(s.status)) return;
+              // Fails for a server without a relay too; the card then shows dashes.
+              const { system, live } = await readLive(s.id);
+              if (system !== undefined) metricsMap[s.id] = system;
+              liveMap[s.id] = live;
+              if (!isDevice(s) || !isUnreachable(deviceStatus(s.status, live))) return;
               try {
                 readingMap[s.id] = await lastReadingAt(s.id);
               } catch {
                 readingMap[s.id] = undefined; // the card says it is not known
               }
+            })(),
+            (async () => {
+              try {
+                relayMap[s.id] = await getServerRelayStatus(s.id);
+              } catch { /* ignore — fail soft to unknown */ }
             })(),
           ]);
         }),
@@ -79,6 +93,7 @@ export default function ServersPage() {
       setMetrics(metricsMap);
       setRelayStatuses(relayMap);
       setReadings(readingMap);
+      setLive(liveMap);
     } catch (err) {
       console.error("Failed to load servers:", err);
     } finally {
@@ -104,6 +119,7 @@ export default function ServersPage() {
   async function handleTest(server: ServerWithCount) {
     const { id } = server;
     const device = isDevice(server);
+    acted.current = { id, device };
     setTesting(id);
     try {
       const result = await testServer(id);
@@ -142,6 +158,7 @@ export default function ServersPage() {
       confirmLabel: "Treat as server",
     });
     if (!ok) return;
+    acted.current = { id: server.id, device: true };
     try {
       await treatAsServer(server.id);
       setMismatch(server.id, undefined);
@@ -188,11 +205,13 @@ export default function ServersPage() {
     const device = isDevice(s);
     const rs = relayStatuses[s.id];
     const isOutdated = rs?.relayOutdated === true;
-    const unreachable = device && isUnreachable(s.status);
+    // A server keeps showing its stored status.
+    const status = device ? deviceStatus(s.status, live[s.id]) : s.status;
+    const unreachable = device && isUnreachable(status);
     // An unreachable device is often just asleep: grey, not red.
     const badge = unreachable
-      ? { ...serverStatusBadge(s.status), className: "badge-neutral" }
-      : serverStatusBadge(s.status);
+      ? { ...serverStatusBadge(status), className: "badge-neutral" }
+      : serverStatusBadge(status);
     const mismatch = mismatches[s.id];
     // A notice about the role the entry has meanwhile taken on would be stale.
     const reported = mismatch && (mismatch.reported === "metrics") !== device ? mismatch.reported : null;
@@ -200,7 +219,7 @@ export default function ServersPage() {
     <div key={s.id} className="card" style={{ padding: "var(--space-4) var(--space-5)" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "var(--space-3)" }}>
         <div style={{ display: "flex", alignItems: "center", gap: "var(--space-3)", minWidth: 0 }}>
-          <span className={`status-dot status-dot-${unreachable ? "unknown" : s.status}`} />
+          <span className={`status-dot status-dot-${unreachable ? "unknown" : status}`} />
           <div style={{ minWidth: 0 }}>
             <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "var(--space-2)" }}>
               <Link href={`/servers/${s.id}`} style={{ fontWeight: 600, color: "var(--text)", fontSize: "var(--text-md)" }}>
@@ -227,7 +246,7 @@ export default function ServersPage() {
             </div>
             <div style={{ fontSize: "var(--text-sm)", color: "var(--muted)", marginTop: 2 }}>
               {s.host} · {device ? `${systemName(s.platform)} · Metrics` : count(s._count.apps, "app")}
-              {unreachable && s.id in readings && ` · ${contactText(s, readings[s.id])}`}
+              {unreachable && s.id in readings && ` · ${contactText(status, s, readings[s.id])}`}
             </div>
           </div>
         </div>

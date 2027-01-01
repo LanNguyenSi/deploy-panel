@@ -10,9 +10,10 @@ import { EmptyStateIcon } from "@/components/EmptyStateIcon";
 import { StatusPanel } from "@/components/DashboardStatusPanel";
 import { summarizeDashboardStatus } from "@/lib/dashboard-status";
 import { deployStatusBadge, serverStatusBadge } from "@/lib/status";
+import { isDevice } from "@/lib/devices";
 
 export default function DashboardPage() {
-  const [servers, setServers] = useState<ServerWithCount[]>([]);
+  const [entries, setEntries] = useState<ServerWithCount[]>([]);
   const [deploys, setDeploys] = useState<DeployWithRelations[]>([]);
   const [loading, setLoading] = useState(true);
   const [pinned, setPinned] = useState<PinnedApp[]>([]);
@@ -24,7 +25,7 @@ export default function DashboardPage() {
     function loadAll() {
       Promise.all([getServers(), getDeploys({ limit: 10 })])
         .then(([s, d]) => {
-          setServers(s.servers);
+          setEntries(s.servers);
           setDeploys(d.deploys);
         })
         .catch(console.error)
@@ -51,6 +52,9 @@ export default function DashboardPage() {
     );
   }
 
+  // A device is only measured: everything below that says "server" leaves it out.
+  const servers = entries.filter((s) => !isDevice(s));
+  const devices = entries.length - servers.length;
   const online = servers.filter((s) => s.status === "online").length;
   const totalApps = servers.reduce((sum, s) => sum + s._count.apps, 0);
   const recentSuccess = deploys.filter((d) => d.status === "success").length;
@@ -69,7 +73,7 @@ export default function DashboardPage() {
 
       {/* Counters: secondary context, the status panel above is the lead */}
       <ul className="dashboard-counts" aria-label="Totals">
-        <li><strong>{servers.length}</strong> {servers.length === 1 ? "server" : "servers"}{online > 0 && <> ({online} online)</>}</li>
+        <li><strong>{servers.length}</strong> {servers.length === 1 ? "server" : "servers"}{online > 0 && <> ({online} online)</>}{devices > 0 && <> and <strong>{devices}</strong> {devices === 1 ? "device" : "devices"}</>}</li>
         <li><strong>{totalApps}</strong> {totalApps === 1 ? "app" : "apps"}</li>
         <li>
           <strong>{deploys.length}</strong> recent {deploys.length === 1 ? "deploy" : "deploys"}
