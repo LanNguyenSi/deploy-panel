@@ -175,6 +175,11 @@ describe("metrics sampler", () => {
     { name: "a used value far below 1 MB", body: withMemory(1e-323, 4096), expected: { memoryUsedMb: 0 } },
     { name: "a fractional used value", body: withMemory(1023.5, 4096), expected: { memoryUsedMb: 1024 } },
     { name: "a fractional total", body: withMemory(1024, 4095.6), expected: { memoryTotalMb: 4096 } },
+    {
+      name: "an equal fractional pair",
+      body: withMemory(4095.4, 4095.4),
+      expected: { memoryUsedMb: 4095, memoryTotalMb: 4095 },
+    },
     { name: "a negative total", body: withMemory(1024, -4096), expected: { memoryTotalMb: null } },
     { name: "a total that is text", body: withMemory(1024, "4096"), expected: { memoryTotalMb: null } },
     { name: "a total at the bound", body: withMemory(1024, MAX_MB), expected: { memoryTotalMb: MAX_MB } },

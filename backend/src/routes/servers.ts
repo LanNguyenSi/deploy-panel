@@ -289,6 +289,8 @@ serversRouter.patch("/:id", validatedJson(updateServerSchema), async (c) => {
         // resends cannot overwrite one changed since `owned` was read.
         ...(apiKey ? { host: undefined, relayUrl: undefined } : {}),
         ...(sealedToken !== undefined ? { relayToken: sealedToken } : {}),
+        // Turning alerts off forgets the open problems without a message.
+        ...(data.alertsEnabled === false ? { alertStates: { deleteMany: {} } } : {}),
       },
     });
     if (changes) {
