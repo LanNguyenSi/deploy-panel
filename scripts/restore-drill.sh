@@ -43,7 +43,7 @@ set -euo pipefail
 
 # Every table of backend/prisma/schema.prisma (the @@map names). A new model belongs here;
 # scripts/restore-drill.test.sh compares this list with the schema file.
-TABLES=(servers apps app_secrets env_var_changes users sessions api_keys deploys audit_logs scheduled_deploys)
+TABLES=(servers server_metric_samples apps app_secrets env_var_changes users sessions api_keys deploys audit_logs scheduled_deploys)
 
 IMAGE="${DRILL_IMAGE:-postgres:16-alpine}"
 PREFIX="${DRILL_CONTAINER_PREFIX:-deploy-panel-drill}"
