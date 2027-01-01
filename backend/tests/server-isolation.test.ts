@@ -23,6 +23,7 @@ vi.mock("../src/lib/prisma.js", () => ({
       findMany: vi.fn().mockResolvedValue([]),
       count: vi.fn().mockResolvedValue(0),
     },
+    $queryRaw: vi.fn().mockResolvedValue([]),
   },
 }));
 
@@ -201,6 +202,19 @@ describe("deploy-panel per-user isolation", () => {
 
     expect(res.status).toBe(404);
     expect(mServer.update).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: "their own server", server: { id: "srv-a", userId: "user-a" }, status: 200 },
+    { name: "another user's server", server: { id: "srv-a", userId: "user-b" }, status: 404 },
+    { name: "an admin-shared server", server: { id: "srv-a", userId: null }, status: 404 },
+    { name: "an unknown server", server: null, status: 404 },
+  ])("non-admin GET /servers/:id/metrics of $name answers $status", async ({ server, status }) => {
+    mServer.findUnique.mockResolvedValue(server);
+    const res = await appFor({ userId: "user-a", isAdmin: false }).request("/servers/srv-a/metrics?range=24h");
+    expect(res.status).toBe(status);
+    // Samples of a server the actor may not see are never read.
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
   });
 
   it("non-admin deploy list inherits ownership filter via server relation", async () => {

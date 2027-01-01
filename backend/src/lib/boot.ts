@@ -1,5 +1,6 @@
 import { backfillRelayTokenCiphertext, recoverStuckDeploys } from "./startup.js";
 import { startScheduler } from "./scheduler.js";
+import { startMetricsSampler } from "./metrics-sampler.js";
 
 /**
  * The boot sequence that runs once the backend is listening, behind one
@@ -9,15 +10,16 @@ import { startScheduler } from "./scheduler.js";
  * for that reason). server.ts keeps the `listening on port` and
  * `app-secrets:` log lines (they describe the server itself, and
  * env-loading-guard.test.ts reads the latter from a real boot) and calls
- * `runStartupTasks()` from the `serve()` callback. Behaviour is exactly
- * what server.ts did inline before this seam existed: the same three tasks,
- * the same order, each awaited, each failure logged with the same message
- * while startup continues.
+ * `runStartupTasks()` from the `serve()` callback. The first three tasks are
+ * the ones server.ts ran inline before this seam existed: the same order,
+ * each awaited, each failure logged with the same message while startup
+ * continues. The metrics sampler starts after them.
  */
 export interface StartupDeps {
   backfillRelayTokenCiphertext: () => Promise<unknown>;
   recoverStuckDeploys: () => Promise<unknown>;
   startScheduler: () => unknown;
+  startMetricsSampler: () => unknown;
   /** Sink for the two `[startup] Failed to ...:` log lines. */
   error: (message: string, err: unknown) => void;
 }
@@ -26,12 +28,13 @@ export const defaultStartupDeps: StartupDeps = {
   backfillRelayTokenCiphertext,
   recoverStuckDeploys,
   startScheduler,
+  startMetricsSampler,
   error: (message, err) => console.error(message, err),
 };
 
 /**
- * Runs the three boot tasks in order, each awaited: the relay-token
- * backfill, the stuck-deploy recovery sweep, then startScheduler.
+ * Runs the boot tasks in order, each awaited: the relay-token backfill, the
+ * stuck-deploy recovery sweep, then startScheduler and startMetricsSampler.
  *
  * The backfill first: it runs once the port is listening, as server.ts
  * always ran it, so a request arriving mid-pass reads a still-plaintext
@@ -66,4 +69,5 @@ export async function runStartupTasks(deps: StartupDeps = defaultStartupDeps): P
   }
 
   deps.startScheduler();
+  deps.startMetricsSampler();
 }

@@ -85,6 +85,7 @@ const row = (relayToken: string | null) => ({
   status: "online",
   sshKeyPath: null,
   lastSeenAt: null,
+  alertsEnabled: true,
 });
 
 beforeEach(() => {
@@ -307,6 +308,13 @@ describe("PATCH /api/servers/:id audit entry", () => {
       body: { name: "b", host: "a.example", relayToken: "new-secret" },
       detail: "name, relayToken: set",
     },
+    { name: "alerts turned off", body: { alertsEnabled: false }, detail: "alertsEnabled: off" },
+    {
+      name: "alerts turned on again, with a new name",
+      body: { name: "b", alertsEnabled: true },
+      detail: "name, alertsEnabled: on",
+      before: () => ({ ...row(null), alertsEnabled: false }),
+    },
   ])("names what changed: $name", async ({ body, detail, before }) => {
     const entries = await patch(before ? before() : stored(), body);
     expect(entries).toEqual([
@@ -325,6 +333,7 @@ describe("PATCH /api/servers/:id audit entry", () => {
         relayUrl: "https://user:pw-old@relay.example.com/base",
         sshKeyPath: "/keys/a",
         relayToken: "stored-secret",
+        alertsEnabled: true,
       },
     },
     { name: "clearing a token that is not set", body: { relayToken: "" }, before: () => row(null) },
@@ -349,6 +358,22 @@ describe("PATCH /api/servers/:id audit entry", () => {
         actorUserId: "user-a",
       },
     ]);
+  });
+
+  it("stores alertsEnabled and answers with it", async () => {
+    mServer.findUnique.mockResolvedValue(row(null));
+    mServer.update.mockResolvedValue({ ...row(null), alertsEnabled: false });
+    const res = await appFor().request("/servers/srv-a", asJson("PATCH", { alertsEnabled: false }));
+    expect(res.status).toBe(200);
+    expect(mServer.update.mock.calls[0]?.[0].data.alertsEnabled).toBe(false);
+    expect(((await res.json()) as { server: { alertsEnabled: boolean } }).server.alertsEnabled).toBe(false);
+  });
+
+  it.each(["false", 0, null])("refuses alertsEnabled %j with 400 and writes nothing", async (alertsEnabled) => {
+    mServer.findUnique.mockResolvedValue(row(null));
+    const res = await appFor().request("/servers/srv-a", asJson("PATCH", { alertsEnabled }));
+    expect(res.status).toBe(400);
+    expect(mServer.update).not.toHaveBeenCalled();
   });
 
   it("writes none when the update fails", async () => {

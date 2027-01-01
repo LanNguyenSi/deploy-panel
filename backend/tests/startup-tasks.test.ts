@@ -3,10 +3,10 @@
 // and `app-secrets:` log lines). These tests pin the wiring the process
 // depends on at startup, against fakes:
 //
-// 1. The three tasks run in order (relay-token backfill, stuck-deploy
-//    recovery, scheduler start), each awaited: the recovery starts only
-//    after the backfill promise settles, and the scheduler only after the
-//    recovery settles.
+// 1. The tasks run in order (relay-token backfill, stuck-deploy recovery,
+//    scheduler start, metrics sampler start), each awaited: the recovery
+//    starts only after the backfill promise settles, and the scheduler only
+//    after the recovery settles.
 // 2. A backfill rejection is logged once with the message server.ts has
 //    always logged, and recovery and the scheduler still run.
 // 3. A recovery rejection is logged with its existing message and the
@@ -24,18 +24,22 @@ const mocks = vi.hoisted(() => ({
   backfill: vi.fn(),
   recover: vi.fn(),
   startScheduler: vi.fn(),
+  startMetricsSampler: vi.fn(),
 }));
 
 // boot.ts's default deps import startup.js (which constructs a PrismaClient)
 // and scheduler.js (which pulls in the deploy stack). In the default-deps
-// test below those imports must not reach a database, so both modules are
-// mocked; every other test passes fakes explicitly and never touches them.
+// test below those imports must not reach a database, so these modules and
+// the metrics sampler are mocked; every other test passes fakes explicitly and never touches them.
 vi.mock("../src/lib/startup.js", () => ({
   backfillRelayTokenCiphertext: mocks.backfill,
   recoverStuckDeploys: mocks.recover,
 }));
 vi.mock("../src/lib/scheduler.js", () => ({
   startScheduler: mocks.startScheduler,
+}));
+vi.mock("../src/lib/metrics-sampler.js", () => ({
+  startMetricsSampler: mocks.startMetricsSampler,
 }));
 
 import { runStartupTasks, type StartupDeps } from "../src/lib/boot.js";
@@ -69,6 +73,11 @@ function makeDeps(overrides: Partial<StartupDeps> = {}) {
       (() => {
         calls.push("scheduler");
       }),
+    startMetricsSampler:
+      overrides.startMetricsSampler ??
+      (() => {
+        calls.push("sampler");
+      }),
     error: (message, err) => {
       logged.push([message, err]);
     },
@@ -86,6 +95,7 @@ beforeEach(() => {
   mocks.backfill.mockReset();
   mocks.recover.mockReset();
   mocks.startScheduler.mockReset();
+  mocks.startMetricsSampler.mockReset();
 });
 
 afterEach(() => {
@@ -93,10 +103,10 @@ afterEach(() => {
 });
 
 describe("runStartupTasks", () => {
-  it("runs backfill, then recovery, then the scheduler start, in that order", async () => {
+  it("runs backfill, then recovery, then the scheduler and sampler starts, in that order", async () => {
     const { deps, calls } = makeDeps();
     await runStartupTasks(deps);
-    expect(calls).toEqual(["backfill", "recover", "scheduler"]);
+    expect(calls).toEqual(["backfill", "recover", "scheduler", "sampler"]);
   });
 
   it("starts the recovery only after the backfill promise settles", async () => {
@@ -115,7 +125,7 @@ describe("runStartupTasks", () => {
     expect(calls).toEqual(["backfill:start"]);
     gate.resolve(undefined);
     await run;
-    expect(calls).toEqual(["backfill:start", "backfill:end", "recover", "scheduler"]);
+    expect(calls).toEqual(["backfill:start", "backfill:end", "recover", "scheduler", "sampler"]);
   });
 
   it("starts the scheduler only after the recovery settles", async () => {
@@ -132,7 +142,7 @@ describe("runStartupTasks", () => {
     expect(calls).toEqual(["backfill", "recover:start"]);
     gate.resolve(undefined);
     await run;
-    expect(calls).toEqual(["backfill", "recover:start", "recover:end", "scheduler"]);
+    expect(calls).toEqual(["backfill", "recover:start", "recover:end", "scheduler", "sampler"]);
   });
 
   it("logs a backfill rejection once with the existing message and still recovers and starts the scheduler", async () => {
@@ -144,7 +154,7 @@ describe("runStartupTasks", () => {
       },
     });
     await expect(runStartupTasks(deps)).resolves.toBeUndefined();
-    expect(calls).toEqual(["backfill", "recover", "scheduler"]);
+    expect(calls).toEqual(["backfill", "recover", "scheduler", "sampler"]);
     expect(logged).toHaveLength(1);
     expect(logged[0][0]).toBe("[startup] Failed to backfill relay-token ciphertext:");
     expect(logged[0][1]).toBe(boom);
@@ -159,7 +169,7 @@ describe("runStartupTasks", () => {
       },
     });
     await expect(runStartupTasks(deps)).resolves.toBeUndefined();
-    expect(calls).toEqual(["backfill", "recover", "scheduler"]);
+    expect(calls).toEqual(["backfill", "recover", "scheduler", "sampler"]);
     expect(logged).toHaveLength(1);
     expect(logged[0][0]).toBe("[startup] Failed to recover stuck deploys:");
     expect(logged[0][1]).toBe(boom);
@@ -185,6 +195,7 @@ describe("runStartupTasks", () => {
     expect(mocks.backfill).toHaveBeenCalledTimes(1);
     expect(mocks.recover).toHaveBeenCalledTimes(1);
     expect(mocks.startScheduler).toHaveBeenCalledTimes(1);
+    expect(mocks.startMetricsSampler).toHaveBeenCalledTimes(1);
     expect(errSpy).toHaveBeenCalledTimes(1);
     expect(errSpy.mock.calls[0]).toEqual(["[startup] Failed to backfill relay-token ciphertext:", boom]);
   });

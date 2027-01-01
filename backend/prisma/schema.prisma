@@ -49,6 +49,8 @@ model Server {
   lastSeenAt  DateTime?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+  // Whether the panel raises alerts for this server; on unless turned off.
+  alertsEnabled Boolean @default(true)
 
   // Ownership. Non-null for a server a user owns (users only see their own).
   // Null = admin-shared (visible to panel-token / session admins; legacy rows
@@ -61,9 +63,30 @@ model Server {
   apps             App[]
   deploys          Deploy[]
   scheduledDeploys ScheduledDeploy[]
+  metricSamples    ServerMetricSample[]
 
   @@index([userId])
   @@map("servers")
+}
+
+// ── Server metrics ──────────────────────────────────────────────────────────
+// One row per server per sampling round (lib/metrics-sampler.ts), kept for 30
+// days. A failed round has `reachable` false and every value null; a value the
+// relay did not report usably is null on its own.
+model ServerMetricSample {
+  id            String   @id @default(uuid())
+  serverId      String
+  takenAt       DateTime @default(now())
+  reachable     Boolean
+  cpuPercent    Float?
+  memoryUsedMb  Float?
+  memoryTotalMb Float?
+  diskPercent   Float?
+
+  server Server @relation(fields: [serverId], references: [id], onDelete: Cascade)
+
+  @@index([serverId, takenAt])
+  @@map("server_metric_samples")
 }
 
 // ── Apps ─────────────────────────────────────────────────────────────────────

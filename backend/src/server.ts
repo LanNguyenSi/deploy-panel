@@ -31,10 +31,10 @@ serve({ fetch: app.fetch, port: config.PORT }, async (info) => {
   // schema treats it as optional).
   console.log(`app-secrets: ${config.APP_SECRETS_KEY ? "configured" : "absent"}`);
 
-  // Backfill, stuck-deploy recovery and the scheduler now run behind one
-  // seam (runStartupTasks in lib/boot.ts): the same tasks, the same order,
-  // each awaited, each failure logged with the same message while startup
-  // continues. The wiring is tested in tests/startup-tasks.test.ts, which
+  // Backfill, stuck-deploy recovery, the scheduler and the metrics sampler
+  // run behind one seam (runStartupTasks in lib/boot.ts), in that order; a
+  // failure of one of the first two is logged and startup continues. The
+  // wiring is tested in tests/startup-tasks.test.ts, which
   // this file is out of reach for (importing it runs serve()).
   await runStartupTasks();
 });
