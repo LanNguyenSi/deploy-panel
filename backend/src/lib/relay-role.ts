@@ -18,6 +18,9 @@ export const METRICS_ONLY = {
     "this server's relay only reports metrics: the panel does not deploy to it, change it or open SSH to it",
 } as const;
 
+/** The note a background job or a deploy row carries for a refused device. */
+export const METRICS_ONLY_NOTE = "metrics_only: the server's relay only reports metrics";
+
 export function isMetricsOnly(server: { relayRole?: string | null } | null | undefined): boolean {
   return server?.relayRole === "metrics";
 }
@@ -46,29 +49,34 @@ export interface RoleMismatch {
 }
 
 /**
- * Takes over what the authenticated `GET /api/health` of a server's relay says
- * about itself. The stored role changes only from null to the reported one, and
+ * Takes over what the authenticated `GET /api/health` of the relay at
+ * `relayUrl` says about itself. Nothing is written once the server points at
+ * another relay. The stored role changes only from null to the reported one, and
  * to `metrics` only for a server without apps; it never leaves `metrics` here.
  * A server that becomes a device stops raising the unreachable alert. The
  * platform is stored only when the reported role is the stored one. Returns the
  * two roles when they still differ, and null for an answer without a known role,
  * which changes nothing.
  */
-export async function applyReportedRole(serverId: string, health: unknown): Promise<RoleMismatch | null> {
+export async function applyReportedRole(
+  serverId: string,
+  relayUrl: string | null,
+  health: unknown,
+): Promise<RoleMismatch | null> {
   const { role, platform } = (health ?? {}) as { role?: unknown; platform?: unknown };
   if (role !== "full" && role !== "metrics") return null;
 
   // The conditions are part of the writes, so a role or an app that changed meanwhile decides.
   if (role === "metrics") {
     await prisma.server.updateMany({
-      where: { id: serverId, OR: [{ relayRole: null }, { relayRole: "full" }], apps: { none: {} } },
+      where: { id: serverId, relayUrl, OR: [{ relayRole: null }, { relayRole: "full" }], apps: { none: {} } },
       data: { relayRole: role, alertUnreachable: false },
     });
   } else {
-    await prisma.server.updateMany({ where: { id: serverId, relayRole: null }, data: { relayRole: role } });
+    await prisma.server.updateMany({ where: { id: serverId, relayUrl, relayRole: null }, data: { relayRole: role } });
   }
   await prisma.server.updateMany({
-    where: { id: serverId, relayRole: role },
+    where: { id: serverId, relayUrl, relayRole: role },
     data: { platform: NODE_PLATFORMS.has(platform) ? (platform as string) : null },
   });
 

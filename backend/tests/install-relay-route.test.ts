@@ -4,6 +4,7 @@ vi.mock("../src/lib/prisma.js", () => ({
   prisma: {
     server: {
       findUnique: vi.fn(),
+      findMany: vi.fn().mockResolvedValue([]),
       create: vi.fn(),
       update: vi.fn(),
     },
@@ -57,6 +58,7 @@ import { sseWrites } from "./helpers/sse-writes.js";
 import { Hono } from "hono";
 
 const mServer = prisma.server as unknown as {
+  findMany: ReturnType<typeof vi.fn>;
   findUnique: ReturnType<typeof vi.fn>;
   create: ReturnType<typeof vi.fn>;
 };
@@ -108,15 +110,11 @@ describe("POST /servers/install-relay (pre-SSE gates)", () => {
       asJson(validBody),
     );
     expect(res.status).toBe(403);
-    expect(mServer.findUnique).not.toHaveBeenCalled();
+    expect(mServer.findMany).not.toHaveBeenCalled();
   });
 
   it("non-admin reaches the uniqueness check (gate removed)", async () => {
-    mServer.findUnique.mockResolvedValue({
-      id: "srv-existing",
-      name: "private-tenant-name",
-      host: "1.2.3.4",
-    });
+    mServer.findMany.mockResolvedValueOnce([{ name: "private-tenant-name", host: "1.2.3.4" }]);
     const res = await appFor({ userId: "user-a", isAdmin: false }).request(
       "/servers/install-relay",
       asJson(validBody),
@@ -126,23 +124,25 @@ describe("POST /servers/install-relay (pre-SSE gates)", () => {
     // The non-admin must NOT see another tenant's server name.
     expect(body.message).not.toContain("private-tenant-name");
     expect(body.message).not.toContain("1.2.3.4");
-    expect(mServer.findUnique).toHaveBeenCalledWith({ where: { host: "1.2.3.4" } });
   });
 
-  it("admin sees the rich conflict message (server name + host)", async () => {
-    mServer.findUnique.mockResolvedValue({
-      id: "srv-existing",
-      name: "fleet-server-3",
-      host: "1.2.3.4",
-    });
+  it.each([
+    ["the host as stored", "1.2.3.4", "1.2.3.4"],
+    ["a host stored with other case and a trailing dot", "Box.Example.COM.", "box.example.com"],
+    ["a host typed with other case and a trailing dot", "box.example.com", "BOX.example.com."],
+  ])("admin sees the rich conflict message (server name + host): %s", async (_name, stored, typed) => {
+    mServer.findMany.mockResolvedValueOnce([
+      { name: "other", host: "box.example.org" },
+      { name: "fleet-server-3", host: stored },
+    ]);
     const res = await appFor({ userId: null, isAdmin: true }).request(
       "/servers/install-relay",
-      asJson(validBody),
+      asJson({ ...validBody, host: typed }),
     );
     expect(res.status).toBe(409);
     const body = (await res.json()) as { message: string };
     expect(body.message).toContain("fleet-server-3");
-    expect(body.message).toContain("1.2.3.4");
+    expect(body.message).toContain(typed);
   });
 
   it("non-admin cannot install against a literal private IP", async () => {
@@ -153,21 +153,20 @@ describe("POST /servers/install-relay (pre-SSE gates)", () => {
     expect(res.status).toBe(400);
     const body = (await res.json()) as { error: string };
     expect(body.error).toBe("private_host");
-    expect(mServer.findUnique).not.toHaveBeenCalled();
+    expect(mServer.findMany).not.toHaveBeenCalled();
   });
 
   it("admin can install against a private IP (no host filter for admins)", async () => {
-    mServer.findUnique.mockResolvedValue(null);
     // The admin path proceeds past the uniqueness check into streamSSE,
     // which we don't drive here — assert we got past the host filter
-    // by checking that findUnique was consulted.
+    // by checking that the registered servers were consulted.
     const res = await appFor({ userId: null, isAdmin: true }).request(
       "/servers/install-relay",
       asJson({ ...validBody, host: "192.168.1.10" }),
     );
     // streamSSE returns 200 with text/event-stream once entered.
     expect([200, 500]).toContain(res.status); // tolerant — the SSH layer will fail in test env
-    expect(mServer.findUnique).toHaveBeenCalledWith({ where: { host: "192.168.1.10" } });
+    expect(mServer.findMany).toHaveBeenCalled();
   });
 
   it("rejects non-JSON body with 400 for non-admin", async () => {

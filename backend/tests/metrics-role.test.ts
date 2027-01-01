@@ -5,6 +5,7 @@
 // one fake database, so that a route nobody classified here fails.
 //
 // No test reaches a network: `fetch` is a fake relay and SSH is a stub.
+import dns from "node:dns";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const TOKEN = "panel-token-must-be-16chars";
@@ -23,6 +24,15 @@ vi.mock("../src/config/index.js", () => ({
     NTFY_TOKEN: "",
   },
   allowedGitHubLogins: [],
+}));
+
+/** What went over the connect-guarded transport, which a server with an owner needs. */
+const guarded = vi.hoisted(() => [] as string[]);
+vi.mock("../src/lib/guarded-fetch.js", () => ({
+  guardedFetch: (url: string, init?: RequestInit) => {
+    guarded.push(`${new URL(url).pathname} ${new Headers(init?.headers).get("authorization")}`);
+    return globalThis.fetch(url, init);
+  },
 }));
 
 vi.mock("../src/services/ssh-executor.js", async () => {
@@ -175,6 +185,9 @@ function fakeDatabase() {
 /** Every request to the relay, as `METHOD /path?query`. */
 let asked: string[];
 let health: Row | "down";
+let healthStatus: number;
+/** Runs while `/api/health` is being asked, before the answer. */
+let whileAsked: (() => void) | undefined;
 
 function fakeFetch(input: unknown, init?: RequestInit): Promise<Response> {
   const url = new URL(String(input));
@@ -183,7 +196,10 @@ function fakeFetch(input: unknown, init?: RequestInit): Promise<Response> {
   const method = init?.method ?? "GET";
   asked.push(`${method} ${url.pathname}${url.search}`);
   const json = (body: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(body), { status }));
-  if (url.pathname === "/api/health") return health === "down" ? json({}, 502) : json(health);
+  if (url.pathname === "/api/health") {
+    whileAsked?.();
+    return health === "down" ? json({}, 502) : json(health, healthStatus);
+  }
   if (url.pathname === "/health" || url.pathname === "/api/system") return json({ status: "ok" });
   if (url.pathname === "/api/apps") return json({ apps: [] });
   if (url.pathname.endsWith("/env")) return json({ entries: [] });
@@ -206,6 +222,9 @@ beforeEach(() => {
   server = serverRow();
   appCount = 1;
   asked = [];
+  guarded.length = 0;
+  healthStatus = 200;
+  whileAsked = undefined;
   health = { status: "ok", version: "1.0.0", revision: "a".repeat(40), role: "full", platform: "linux" };
   activeInstalls.clear();
   vi.mocked(executeSshCommand).mockClear();
@@ -437,6 +456,8 @@ describe("the stored role after a connection test", () => {
     stored: Row;
     apps: number;
     reported: Row;
+    /** The server points at another relay by the time this one answers. */
+    moves?: boolean;
     after: { relayRole: string | null; platform: string | null; alertUnreachable: boolean };
     mismatch?: { stored: string | null; reported: string };
   }
@@ -459,10 +480,14 @@ describe("the stored role after a connection test", () => {
     { name: "no platform", stored: full, apps: 1, reported: { status: "ok", role: "full" }, after: { ...full, platform: null } },
     { name: "an older relay without a role", stored: full, apps: 0, reported: { status: "ok", platform: "darwin" }, after: full },
     { name: "an unknown role", stored: unknown, apps: 0, reported: says("builder"), after: unknown },
-  ])("$name", async ({ stored, apps, reported, after, mismatch }) => {
+    { name: "moved: not known, reports full", stored: unknown, apps: 1, reported: says("full"), moves: true, after: unknown, mismatch: { stored: null, reported: "full" } },
+    { name: "moved: not known without apps, reports metrics", stored: unknown, apps: 0, reported: says("metrics"), moves: true, after: unknown, mismatch: { stored: null, reported: "metrics" } },
+    { name: "moved: full, reports full with another platform", stored: full, apps: 1, reported: says("full"), moves: true, after: full },
+  ])("$name", async ({ stored, apps, reported, moves, after, mismatch }) => {
     server = serverRow(stored);
     appCount = apps;
     health = reported;
+    if (moves) whileAsked = () => void (server.relayUrl = "https://other.example.test");
     const res = await call("POST", "/api/servers/srv-1/test");
     expect(res.body.status).toBe("online");
     expect(res.body.roleMismatch).toEqual(mismatch);
@@ -513,6 +538,24 @@ describe("the role the sampler asks for", () => {
     expect(asked.filter((request) => request === "GET /api/system")).toHaveLength(61);
   });
 
+  it("is asked over the connect-guarded transport, with the token, for a server with an owner", async () => {
+    server = serverRow({ relayRole: null, userId: "user-a" });
+    vi.spyOn(dns.promises, "lookup").mockResolvedValue([{ address: "203.0.113.7", family: 4 }] as never);
+    await start();
+    expect(guarded).toEqual(["/api/system Bearer relay-token", "/api/health Bearer relay-token"]);
+    expect(server.relayRole).toBe("full");
+  });
+
+  it("is not stored from an answer that is not 2xx", async () => {
+    server = serverRow({ relayRole: null });
+    appCount = 0;
+    health = { status: "ok", role: "metrics", platform: "win32" };
+    healthStatus = 503;
+    await start();
+    expect(healthRequests()).toBe(1);
+    expect([server.relayRole, server.platform]).toEqual([null, null]);
+  });
+
   it("is stored and not asked for again", async () => {
     server = serverRow({ relayRole: null });
     appCount = 0;
@@ -546,14 +589,20 @@ describe("the role the sampler asks for", () => {
 // ── PATCH ───────────────────────────────────────────────────────────────────
 
 describe("PATCH of a device", () => {
-  it("makes it a full server again and records that", async () => {
-    server = serverRow({ relayRole: "metrics", alertUnreachable: false });
-    const res = await call("PATCH", "/api/servers/srv-1", { relayRole: "full", alertUnreachable: true });
+  const back = "relayRole: metrics -> full";
+  it.each<{ name: string; role: string | null; body: Row; after: boolean; detail: string[] }>([
+    { name: "a device made full raises the alert again", role: "metrics", body: { relayRole: "full" }, after: true, detail: [`alertUnreachable: on, ${back}`] },
+    { name: "a device made full with the alert off keeps it off", role: "metrics", body: { relayRole: "full", alertUnreachable: false }, after: false, detail: [back] },
+    { name: "a device that stays one keeps it off", role: "metrics", body: { name: "renamed" }, after: false, detail: [] },
+    { name: "a full server keeps it off", role: "full", body: { relayRole: "full" }, after: false, detail: [] },
+    { name: "a server with no stored role keeps it off", role: null, body: { relayRole: "full" }, after: false, detail: ["relayRole: unknown -> full"] },
+  ])("$name", async ({ role, body, after, detail }) => {
+    server = serverRow({ relayRole: role, alertUnreachable: false });
+    const res = await call("PATCH", "/api/servers/srv-1", body);
     expect(res.status).toBe(200);
-    expect(res.body.server).toMatchObject({ relayRole: "full", alertUnreachable: true });
-    expect(db.auditLog!.create!.mock.calls.map((c) => c[0].data.detail)).toEqual([
-      "alertUnreachable: on, relayRole: metrics -> full",
-    ]);
+    expect((res.body.server as Row).alertUnreachable).toBe(after);
+    const recorded = db.auditLog!.create!.mock.calls.map((c) => c[0].data.detail).filter((d) => d.includes("relayRole"));
+    expect(recorded).toEqual(detail);
   });
 
   it.each([{ relayRole: "metrics" }, { relayRole: null }])("does not take %o", async (body) => {

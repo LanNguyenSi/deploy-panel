@@ -66,7 +66,7 @@ Relay calls use per-operation timeouts: 5 seconds for connectivity and system-in
 
 ### Relays that only report metrics
 
-A relay in the metrics role answers `/health`, `/api/health` and `/api/system` and nothing else, and its server is stored with `relayRole` `metrics`. The guard is on that stored value, not on what the relay answers now. `relayFetch` (`backend/src/lib/relay-fetch.ts`), the shared relay HTTP call, refuses every other path for such a server, so a new relay call is covered without a check of its own. The routes that open SSH, stream a deploy or update a relay refuse at their start, before a row is written or a lock is taken. `backend/src/lib/relay-role.ts` holds the rules by which a reported role is stored, see [the API](api.md#servers-whose-relay-only-reports-metrics).
+A relay in the metrics role answers `/health`, `/api/health` and `/api/system` and nothing else, and its server is stored with `relayRole` `metrics`. The guard is on that stored value, not on what the relay answers now. `relayFetch` (`backend/src/lib/relay-fetch.ts`), the shared relay HTTP call, refuses every other path for such a server, so a new relay call is covered without a check of its own. The routes that open SSH, stream a deploy or update a relay refuse at their start, before a row is written or a lock is taken. `streamDeploy` (`backend/src/lib/stream-deploy.ts`) builds its own relay request, so it checks the role its caller passes and records a blocked deploy instead. `backend/src/lib/relay-role.ts` holds the rules by which a reported role is stored, see [the API](api.md#servers-whose-relay-only-reports-metrics).
 
 ## Metric sampling
 

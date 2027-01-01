@@ -176,6 +176,7 @@ export async function checkScheduled() {
       appName: entry.appName,
       relayUrl: entry.server.relayUrl ?? "",
       relayToken: entry.server.relayToken ?? null,
+      relayRole: entry.server.relayRole,
       connectGuard: connectGuardRequired(entry.server),
       body: { force: entry.force },
       // upsert returned the row before the `deploying` update above, so this

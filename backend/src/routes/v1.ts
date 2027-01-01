@@ -191,6 +191,7 @@ v1Router.post("/deploy", async (c) => {
     appName,
     relayUrl: srv.relayUrl,
     relayToken: srv.relayToken,
+    relayRole: srv.relayRole,
     connectGuard: connectGuardRequired(srv, actor),
     body: { branch: ref, force: force ?? false },
     previousStatus: appRecord.status,

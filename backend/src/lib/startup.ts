@@ -1,6 +1,6 @@
 import { prisma } from "./prisma.js";
 import { relayRequest } from "./relay.js";
-import { METRICS_ONLY } from "./relay-role.js";
+import { METRICS_ONLY, METRICS_ONLY_NOTE } from "./relay-role.js";
 import { InvalidAppNameError, RELAY_APP_NAME_PATTERN, relayAppPath } from "./relay-path.js";
 import { listActiveDeployIds, readExistingSteps } from "./deploy-recovery.js";
 import { checkDeployTargetDetailed, type RelayEntryEvidence } from "./deploy-target.js";
@@ -481,7 +481,7 @@ async function recoverStuckRecords(stuckDeploys: StuckDeploy[]): Promise<void> {
             failedCheck = `the app name is not a safe relay path segment: ${err.message}`;
           } else if (err instanceof Error && err.message === METRICS_ONLY.error) {
             // The shared relay call refused the device before any request.
-            failedCheck = "metrics_only: the server's relay only reports metrics";
+            failedCheck = METRICS_ONLY_NOTE;
           }
           // Relay unreachable or app not found: mark as interrupted
         }

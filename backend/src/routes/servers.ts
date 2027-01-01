@@ -155,6 +155,14 @@ function installerRelayUrlMessage(unparsable: boolean): string {
 
 export const serversRouter = new Hono();
 
+/** The servers registered under a host, whatever its case or a trailing dot. */
+async function serversOnHost(host: string) {
+  const key = (value: string) => value.toLowerCase().replace(/\.$/, "");
+  // Compared here: a case-insensitive match in the query reads `_` and `%` as patterns.
+  const servers = await prisma.server.findMany({ select: { name: true, host: true, relayRole: true } });
+  return servers.filter((server) => key(server.host) === key(host));
+}
+
 /** A request text that the database stores, so one it cannot store is refused. */
 const storable = <S extends z.ZodType<string>>(schema: S, field: string) =>
   schema.refine(isStorableText, { error: unstorableMessage(field) });
@@ -291,13 +299,19 @@ serversRouter.patch("/:id", validatedJson(updateServerSchema), async (c) => {
   // empty bearer and report hasRelayToken true). Sealed OUTSIDE the try: a
   // throw there (no APP_SECRETS_KEY) must not masquerade as the row's 404.
   const sealedToken = data.relayToken !== undefined ? (data.relayToken === "" ? null : sealRelayToken(data.relayToken)) : undefined;
+  // A server that stops being a device raises the unreachable alert again,
+  // unless this PATCH says otherwise.
+  const patch =
+    isMetricsOnly(owned) && data.relayRole === "full" && data.alertUnreachable === undefined
+      ? { ...data, alertUnreachable: true }
+      : data;
   // Against the row as it was before the write.
-  const changes = serverChangeDetail(owned, data);
+  const changes = serverChangeDetail(owned, patch);
   try {
     const server = await prisma.server.update({
       where: { id },
       data: {
-        ...data,
+        ...patch,
         // An API key's write carries none of these, so a stored value it
         // resends cannot overwrite one changed since `owned` was read.
         ...(apiKey ? { host: undefined, relayUrl: undefined, relayRole: undefined } : {}),
@@ -373,7 +387,9 @@ serversRouter.post("/:id/test", async (c) => {
       // filled only by an answer from the authenticated endpoint.
       const answer = relayHealthAnswer(data, endpoint.reportsBuild);
       // The role and platform come from the authenticated answer only.
-      const roleMismatch = endpoint.reportsBuild ? await applyReportedRole(server.id, data) : null;
+      const roleMismatch = endpoint.reportsBuild
+        ? await applyReportedRole(server.id, server.relayUrl, data)
+        : null;
       const latestRevision = await getLatestRelayRevision();
       const relayOutdated = computeRelayOutdated(answer.revision, latestRevision);
       // Probe source — an in-flight install / re-install / update-image
@@ -642,14 +658,6 @@ serversRouter.post("/probe-vps", async (c) => {
   }
   const input = parsed.data;
 
-  // The probe opens SSH: refused for the host of a server stored as a device,
-  // whoever owns it. Matched on the host as stored.
-  const registered = await prisma.server.findUnique({
-    where: { host: input.host },
-    select: { relayRole: true },
-  });
-  if (isMetricsOnly(registered)) return c.json(METRICS_ONLY, 409);
-
   if (!actor.isAdmin) {
     const hostCheck = await assertHostAllowedForNonAdmin(input.host);
     if (!hostCheck.ok) {
@@ -668,6 +676,11 @@ serversRouter.post("/probe-vps", async (c) => {
       return c.json(SSH_QUOTA_EXCEEDED, 429);
     }
   }
+
+  // The probe opens SSH: refused for the host of a server stored as a device,
+  // whoever owns it. Looked up after the checks above, so it costs a non-admin
+  // a request of the SSH budget to learn that a host is one.
+  if ((await serversOnHost(input.host)).some(isMetricsOnly)) return c.json(METRICS_ONLY, 409);
 
   try {
     const outcome = await probeVps({
@@ -784,7 +797,7 @@ serversRouter.post("/install-relay", async (c) => {
   // The 409 message leaks another tenant's server name to a non-admin
   // caller, so condition the rich detail on `actor.isAdmin` and give
   // non-admins a generic conflict instead.
-  const existing = await prisma.server.findUnique({ where: { host: input.host } });
+  const [existing] = await serversOnHost(input.host);
   if (existing) {
     return c.json(
       {

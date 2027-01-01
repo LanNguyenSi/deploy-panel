@@ -144,7 +144,7 @@ async function askRole(server: SampledServer): Promise<void> {
     return; // The next try is an hour away.
   }
   try {
-    await applyReportedRole(server.id, health);
+    await applyReportedRole(server.id, server.relayUrl, health);
   } catch (err) {
     console.error(`[metrics] storing the relay role of server ${server.id} failed:`, err);
   }
