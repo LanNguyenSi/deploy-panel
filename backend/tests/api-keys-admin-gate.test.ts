@@ -337,11 +337,18 @@ describe("env values per credential", () => {
 // every address is a public literal and SSH is a stub.
 describe("a server's relay target per credential", () => {
   const STORED = { host: "93.184.215.14", relayUrl: "https://93.184.215.14" };
-  const row = { id: "srv-1", userId: "user-9", name: "srv-1", ...STORED, relayToken: null };
+  const row = { id: "srv-1", userId: "user-9", name: "srv-1", ...STORED, relayToken: null, relayRole: "full" };
   const moved = [
     ["host", { host: "93.184.215.15" }],
     ["relayUrl", { relayUrl: "https://93.184.215.15" }],
+    // Stored as `metrics` for this field (see `store`): back to `full`.
+    ["relayRole", { relayRole: "full" }],
   ] as const;
+  const store = (field: string) => {
+    if (field !== "relayRole") return;
+    db.findUnique.mockImplementation(async ({ where }: { where: { id?: string } }) =>
+      where.id ? { ...row, relayRole: "metrics" } : null);
+  };
   const keys = [
     ["an admin API key", adminApiKey],
     ["a user's API key", userApiKey],
@@ -377,7 +384,8 @@ describe("a server's relay target per credential", () => {
     });
 
   describe.each(keys)("%s", (_label, creds) => {
-    it.each(moved)("PATCH that changes %s answers 403 and writes nothing", async (_field, change) => {
+    it.each(moved)("PATCH that changes %s answers 403 and writes nothing", async (field, change) => {
+      store(field);
       const res = await send("PATCH", "/api/servers/srv-1", creds, { name: "renamed", ...change });
 
       expect(res.status).toBe(403);
@@ -386,9 +394,10 @@ describe("a server's relay target per credential", () => {
       expect(audit).not.toHaveBeenCalled();
     });
 
-    it("PATCH with the stored host and relayUrl writes the other fields only", async () => {
+    it("PATCH with the stored host, relayUrl and relayRole writes the other fields only", async () => {
       const res = await send("PATCH", "/api/servers/srv-1", creds, {
         ...STORED,
+        relayRole: "full",
         name: "renamed",
         sshKeyPath: "/keys/a",
       });
@@ -400,6 +409,7 @@ describe("a server's relay target per credential", () => {
         sshKeyPath: "/keys/a",
         host: undefined,
         relayUrl: undefined,
+        relayRole: undefined,
       });
     });
 
@@ -432,6 +442,7 @@ describe("a server's relay target per credential", () => {
 
   describe.each(logins)("%s", (_label, creds) => {
     it.each(moved)("PATCH changes %s", async (field, change) => {
+      store(field);
       const res = await send("PATCH", "/api/servers/srv-1", creds, change);
 
       expect(res.status).toBe(200);

@@ -9,9 +9,9 @@ import type { PrismaClient } from "@prisma/client";
 /**
  * The parts of the metric history that a fake Prisma cannot show: the SQL of
  * `GET /api/servers/:id/metrics` that averages the buckets, whether it can
- * average what the sampler stores, what the committed migration does to a
- * server (its `alertsEnabled` default and the cascade to its samples), and the
- * alerts' queries and stored state. A separate file because, like
+ * average what the sampler stores, what the committed migrations do to a
+ * server (its defaults and the cascade to its samples), the alerts' queries and
+ * stored state, and the writes that store a relay's role. A separate file because, like
  * deploy-recovery-pg.test.ts, it needs a REAL Postgres.
  *
  * Gated on DEPLOY_PANEL_PG_TEST_URL, a Postgres connection URL for a database
@@ -179,7 +179,7 @@ describe.skipIf(!enabled)("metric history on a real Postgres", () => {
     expect(buckets.at(-1)).toMatchObject({ memoryPercent: 0, memoryUsedMb: 0, memoryTotalMb: 4096 });
   });
 
-  it("gives a server inserted without alertsEnabled the value true and drops its samples with it", async () => {
+  it("gives a server inserted without the later columns their defaults and drops its samples with it", async () => {
     await insertServer("srv-old");
     await insertServer("srv-kept");
     await db.serverMetricSample.createMany({
@@ -188,7 +188,8 @@ describe.skipIf(!enabled)("metric history on a real Postgres", () => {
         sample("srv-kept", "2026-03-10T11:00:00.000Z", {}),
       ],
     });
-    expect((await db.server.findUnique({ where: { id: "srv-old" } }))?.alertsEnabled).toBe(true);
+    const { server } = (await (await app.request("/servers/srv-old")).json()) as { server: Record<string, unknown> };
+    expect(server).toMatchObject({ alertsEnabled: true, alertUnreachable: true, relayRole: null, platform: null });
 
     await db.server.delete({ where: { id: "srv-old" } });
     expect(await db.serverMetricSample.count({ where: { serverId: "srv-old" } })).toBe(0);
@@ -274,6 +275,27 @@ describe.skipIf(!enabled)("metric history on a real Postgres", () => {
     await db.server.delete({ where: { id: "srv-down" } });
     expect(await states()).toEqual([]);
   }, 30_000);
+
+  it.each([
+    { name: "without apps", id: "srv-role-empty", apps: 0, stored: "metrics", mismatch: undefined },
+    { name: "with an app", id: "srv-role-apps", apps: 1, stored: null, mismatch: { stored: null, reported: "metrics" } },
+  ])("stores the metrics role of a server $name as $stored", async ({ id, apps, stored, mismatch }) => {
+    await insertServer(id);
+    await db.server.update({ where: { id }, data: { relayUrl: `https://${id}.example.test`, relayToken: "relay-token" } });
+    if (apps > 0) await db.app.create({ data: { serverId: id, name: "web", path: "/opt/web" } });
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ status: "ok", role: "metrics", platform: "win32" })));
+    try {
+      const res = await app.request(`/servers/${id}/test`, { method: "POST" });
+      expect(((await res.json()) as { roleMismatch?: unknown }).roleMismatch).toEqual(mismatch);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(await db.server.findUnique({ where: { id } })).toMatchObject({
+      relayRole: stored,
+      platform: stored ? "win32" : null,
+      alertUnreachable: stored === null,
+    });
+  });
 
   it("refuses a sample of a server that is gone with P2003, which the sampler treats as no error", async () => {
     await expect(

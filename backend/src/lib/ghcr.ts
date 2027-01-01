@@ -280,7 +280,7 @@ export function relayHealthAnswer(
  * Never throws.
  */
 export async function fetchRelayHealth(
-  server: { id: string; userId: string | null; relayUrl?: string | null; relayToken?: string | null },
+  server: { id: string; userId: string | null; relayUrl: string | null; relayRole: string | null; relayToken?: string | null },
   timeoutMs = 5000,
   /** Connect-time guard; defaults to the row's own rule (callers with an actor pass `connectGuardRequired(server, actor)`). */
   guarded: boolean = connectGuardRequired(server),
@@ -298,7 +298,7 @@ export async function fetchRelayHealth(
     // value is never sent.
     const endpoint = relayHealthEndpoint(server);
 
-    const response = await relayFetch(`${server.relayUrl}${endpoint.path}`, {
+    const response = await relayFetch(server, endpoint.path, {
       headers: endpoint.headers,
       signal: AbortSignal.timeout(timeoutMs),
     }, { guarded });
@@ -360,7 +360,8 @@ export interface ServerRelayStatus {
 export async function getServerRelayStatus(server: {
   id: string;
   userId: string | null;
-  relayUrl?: string | null;
+  relayUrl: string | null;
+  relayRole: string | null;
   relayToken?: string | null;
 }, guarded: boolean = connectGuardRequired(server)): Promise<ServerRelayStatus> {
   if (!server.relayUrl) {

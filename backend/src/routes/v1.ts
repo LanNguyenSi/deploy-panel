@@ -21,6 +21,7 @@ import { APP_NAME_PATTERN } from "../lib/app-name.js";
 import { relayAppPath, InvalidAppNameError } from "../lib/relay-path.js";
 import { denyPrivateServerTargets } from "../lib/target-guard.js";
 import { connectGuardRequired } from "../lib/connect-guard.js";
+import { isMetricsOnly, METRICS_ONLY } from "../lib/relay-role.js";
 import { COMMIT_SHA_PATTERN } from "../lib/deploy-target.js";
 import { parsePagination } from "../lib/pagination.js";
 
@@ -155,6 +156,7 @@ v1Router.post("/deploy", async (c) => {
   const resolved = await findOwnedServerByIdOrName(actor, server);
   if (resolved.kind !== "found") return serverRefusal(c, resolved.kind, server);
   const srv = resolved.server;
+  if (isMetricsOnly(srv)) return c.json(METRICS_ONLY, 409);
   // A non-admin must not make the panel call a private relayUrl (rows stored before
   // registration was checked, or a DNS change since).
   const denied = await denyPrivateServerTargets(c, actor, { relayUrl: srv.relayUrl }, srv.id);
@@ -395,6 +397,7 @@ v1Router.post("/rollback", async (c) => {
   const resolved = await findOwnedServerByIdOrName(actor, server);
   if (resolved.kind !== "found") return serverRefusal(c, resolved.kind, server);
   const srv = resolved.server;
+  if (isMetricsOnly(srv)) return c.json(METRICS_ONLY, 409);
   // A non-admin must not make the panel call a private relayUrl (rows stored before
   // registration was checked, or a DNS change since).
   const denied = await denyPrivateServerTargets(c, actor, { relayUrl: srv.relayUrl }, srv.id);
@@ -556,6 +559,7 @@ v1Router.get("/logs", async (c) => {
   const resolved = await findOwnedServerByIdOrName(actor, server);
   if (resolved.kind !== "found") return serverRefusal(c, resolved.kind, server);
   const srv = resolved.server;
+  if (isMetricsOnly(srv)) return c.json(METRICS_ONLY, 409);
   // A non-admin must not make the panel call a private relayUrl (rows stored before
   // registration was checked, or a DNS change since).
   const denied = await denyPrivateServerTargets(c, actor, { relayUrl: srv.relayUrl }, srv.id);
@@ -600,6 +604,7 @@ v1Router.post("/preflight", async (c) => {
   const resolved = await findOwnedServerByIdOrName(actor, server);
   if (resolved.kind !== "found") return serverRefusal(c, resolved.kind, server);
   const srv = resolved.server;
+  if (isMetricsOnly(srv)) return c.json(METRICS_ONLY, 409);
   // A non-admin must not make the panel call a private relayUrl (rows stored before
   // registration was checked, or a DNS change since).
   const denied = await denyPrivateServerTargets(c, actor, { relayUrl: srv.relayUrl }, srv.id);

@@ -134,6 +134,11 @@ if (
   );
   process.exit(1);
 }
+// ntfy's own topic pattern: anything else is refused by the server on every message.
+if (config.NTFY_TOPIC !== "" && !/^[-_A-Za-z0-9]{1,64}$/.test(config.NTFY_TOPIC)) {
+  console.error("Invalid config: NTFY_TOPIC must be 1 to 64 letters, digits, hyphens or underscores");
+  process.exit(1);
+}
 // fetch quotes a header value it refuses in its error message, so such a token stops here.
 if (config.NTFY_TOKEN !== "" && !/^[\x21-\x7e]+$/.test(config.NTFY_TOKEN)) {
   console.error("Invalid config: NTFY_TOKEN must hold only visible ASCII characters, without spaces");

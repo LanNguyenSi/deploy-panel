@@ -11,6 +11,7 @@ import { recoverBrokenDeploy, registerActiveDeploy, releaseActiveDeploy } from "
 import { findOwnedServer, getActorContext } from "../lib/ownership.js";
 import { denyPrivateServerTargets } from "../lib/target-guard.js";
 import { connectGuardRequired } from "../lib/connect-guard.js";
+import { isMetricsOnly, METRICS_ONLY } from "../lib/relay-role.js";
 import { isPrivateOrLoopbackHost } from "../services/probe-guard.js";
 import { listMaskedAppSecrets, listAppSecretKeys, setAppSecret, deleteAppSecret } from "../lib/app-secrets.js";
 import { presentEnvEntries, valuesHiddenFrom } from "../lib/env-presentation.js";
@@ -23,7 +24,7 @@ import { fetchUpstreamByApp, upstreamForApp, type Upstream } from "../lib/upstre
 import { COMMIT_SHA_PATTERN } from "../lib/deploy-target.js";
 import { relayAppPath, InvalidAppNameError } from "../lib/relay-path.js";
 
-export const appsRouter = new Hono();
+export const appsRouter = new Hono<{ Variables: { deviceServer: boolean } }>();
 
 // Helper to extract serverId from parent route
 function getServerId(c: any): string {
@@ -47,6 +48,7 @@ appsRouter.use("*", async (c, next) => {
   // whose server stores a private relayUrl gets 400 private_host before any of them.
   const denied = await denyPrivateServerTargets(c, actor, { relayUrl: server.relayUrl }, server.id);
   if (denied) return denied;
+  c.set("deviceServer", isMetricsOnly(server));
   return next();
 });
 
@@ -129,6 +131,14 @@ appsRouter.get("/upstream", async (c) => {
   const upstream: Record<string, Upstream> = {};
   for (const a of apps) upstream[a.name] = upstreamForApp(listing, a.name);
   return c.json({ upstream });
+});
+
+// A server stored as a device has no apps: every app route registered below
+// this line refuses it before a row or a relay call. The two reads above stay,
+// so the server page can still load.
+appsRouter.use("*", async (c, next) => {
+  if (c.get("deviceServer")) return c.json(METRICS_ONLY, 409);
+  return next();
 });
 
 // PATCH /api/servers/:serverId/apps/:name/tag — update app tag

@@ -51,6 +51,14 @@ model Server {
   updatedAt   DateTime @updatedAt
   // Whether the panel raises alerts for this server; on unless turned off.
   alertsEnabled Boolean @default(true)
+  // Whether the unreachable alert is raised too; set to false when the relay
+  // turns out to be a metrics relay (a machine that may well be switched off).
+  alertUnreachable Boolean @default(true)
+  // What the relay reported about itself (lib/relay-role.ts): "full" or
+  // "metrics", null while not known, which is treated as "full"; and Node's
+  // platform name, null when not known.
+  relayRole   String?
+  platform    String?
 
   // Ownership. Non-null for a server a user owns (users only see their own).
   // Null = admin-shared (visible to panel-token / session admins; legacy rows
