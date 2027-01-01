@@ -322,6 +322,7 @@ describe("a device through every route", () => {
     server = serverRow({ relayRole: "metrics" });
     const res = await call(method(c), c.url, c.body?.());
     expect([res.status, res.body.error]).toEqual([409, "metrics_only"]);
+    expect(res.body.message).toContain("only reports metrics");
     expect(asked).toEqual([]);
     expect(executeSshCommand).not.toHaveBeenCalled();
     for (const write of [db.deploy!.create, db.app!.create, db.app!.upsert, db.app!.update, db.scheduledDeploy!.create]) {

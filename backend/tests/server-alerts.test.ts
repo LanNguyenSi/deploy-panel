@@ -230,8 +230,11 @@ beforeEach(() => {
   vi.spyOn(dns.promises, "lookup").mockResolvedValue([{ address: "10.0.0.5", family: 4 }] as never);
 
   vi.mocked(prisma.server.findMany).mockImplementation((async () => servers) as never);
-  vi.mocked(prisma.server.findUnique).mockImplementation((async ({ where }: { where: { id: string } }) =>
-    servers.find((s) => s.id === where.id) ?? null) as never);
+  // A row as read now: a later change of the server does not show in it.
+  vi.mocked(prisma.server.findUnique).mockImplementation((async ({ where }: { where: { id: string } }) => {
+    const row = servers.find((s) => s.id === where.id);
+    return row ? { ...row } : null;
+  }) as never);
   vi.mocked(prisma.serverMetricSample.create).mockImplementation((async ({ data }: { data: Sample }) => {
     samples.push(data);
     return data;
@@ -486,10 +489,12 @@ describe("delivery", () => {
     fakeTimeouts();
     reply = "unfinished";
     await start({ disk: 90 });
+    // Before the 5 s timeout could end the request.
+    await until(() => states.get("srv-a/disk")?.phase === "open");
+    expect(states.get("srv-a/disk")?.phase).toBe("open");
     await advance(5_000);
     await sample();
     expect(titles()).toEqual([START]);
-    expect(states.get("srv-a/disk")?.phase).toBe("open");
     expect(errors).not.toHaveBeenCalled();
   });
 
@@ -540,9 +545,12 @@ describe("delivery", () => {
         reply = 500;
         await start({ mem: 95, disk: 90 });
         for (let i = 0; i < 4; i++) await sample();
+        await sample("down");
+        await sample("down");
         received = [];
         reply = "hold";
-        await sample();
+        // The third failed sample: the unreachable problem is due as well.
+        await sample("down");
       },
       meanwhile: () => states.clear(),
       status: 500,
@@ -556,6 +564,23 @@ describe("delivery", () => {
       status: 500,
       sent: ["srv-a: RAM high"],
       left: ["srv-a/memory"],
+    },
+    {
+      name: "alerts are turned off before a new problem, with an end message still due",
+      arrange: async () => {
+        await start("down");
+        await sample();
+        await sample();
+        reply = 500;
+        for (let i = 0; i < 6; i++) await sample({ mem: 95 });
+        received = [];
+        reply = "hold";
+        await sample({ mem: 95, disk: 90 });
+      },
+      meanwhile: () => (servers[0].alertsEnabled = false),
+      status: 500,
+      sent: ["srv-a: RAM high"],
+      left: ["srv-a/unreachable", "srv-a/memory"],
     },
     {
       name: "alerts were turned off and on, seen when a start is accepted",
