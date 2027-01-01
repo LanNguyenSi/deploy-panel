@@ -2237,6 +2237,20 @@ describe("ServerDetailPage: device", () => {
     for (const request of [mGetApps, mSyncServer, mGetAppsUpstream]) expect(request).not.toHaveBeenCalled();
   });
 
+  it("sends no app request when the page is left before the server answered", async () => {
+    let answer!: (value: unknown) => void;
+    mGetServer.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    const view = render(
+      <Providers>
+        <ServerDetailPage />
+      </Providers>,
+    );
+    view.unmount();
+    await act(async () => answer(SERVER));
+
+    expect(mGetApps).not.toHaveBeenCalled();
+  });
+
   it("a server has no unreachable switch and keeps its actions", async () => {
     mGetServer.mockResolvedValue({ server: { ...SERVER.server, relayRole: "full", alertsEnabled: true, alertUnreachable: true } });
     mGetApps.mockResolvedValue(APPS);

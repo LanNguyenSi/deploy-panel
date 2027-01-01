@@ -51,7 +51,6 @@ export default function ServerDetailPage() {
   // tell whether its alert value may predate a save.
   const alertSave = useRef({ saving: false });
   const [storedUnreachableAlert, setStoredUnreachableAlert] = useState<boolean | null>(null);
-  const unreachableAlertSave = useRef({ saving: false });
   // null until the role is known: nothing only a server can do shows before.
   const [device, setDevice] = useState<boolean | null>(null);
   const [platform, setPlatform] = useState<string | null>(null);
@@ -221,7 +220,6 @@ export default function ServerDetailPage() {
     // not find a device, so the first-load effect starts the sync only then.
     if (deployPollCancelled.current) return false;
     const alertSaveAtStart = alertSave.current;
-    const unreachableSaveAtStart = unreachableAlertSave.current;
     // A load that fails before the server answered says nothing about the role.
     let syncable = true;
     try {
@@ -239,9 +237,8 @@ export default function ServerDetailPage() {
       if (!alertSaveAtStart.saving && alertSaveAtStart === alertSave.current) {
         setStoredAlerts(serverData.server.alertsEnabled ?? null);
       }
-      if (!unreachableSaveAtStart.saving && unreachableSaveAtStart === unreachableAlertSave.current) {
-        setStoredUnreachableAlert(serverData.server.alertUnreachable ?? null);
-      }
+      // A device page has no action that reloads, so no reload races this switch's save.
+      setStoredUnreachableAlert(serverData.server.alertUnreachable ?? null);
       setServerRelayMode((serverData.server.relayMode as RelayMode | null | undefined) ?? null);
       setServerHasHostKey(Boolean(serverData.server.hasHostKeyPinned));
       setServerRelayDir(serverData.server.relayDir ?? null);
@@ -673,7 +670,7 @@ export default function ServerDetailPage() {
             serverId={id}
             stored={storedUnreachableAlert}
             onStored={setStoredUnreachableAlert}
-            onSaving={(saving) => { unreachableAlertSave.current = { saving }; }}
+            onSaving={() => {}}
             label="Unreachable alert"
             subject="Unreachable alerts"
             save={setServerUnreachableAlert}

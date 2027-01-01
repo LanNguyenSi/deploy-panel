@@ -483,6 +483,36 @@ describe("ServersPage: servers and devices", () => {
     expect(screen.getByRole("button", { name: "Treat as server" })).toBeInTheDocument();
   });
 
+  // A sleeping device is not a failure of the panel; a sleeping server is one.
+  it.each([
+    ["device offline", device("a"), "offline", false],
+    ["device with a refused token", device("a"), "auth", true],
+    ["server offline", entry("a"), "offline", true],
+  ])("%s: says whether the test result is an error", async (_name, server, status, isError) => {
+    mTestServer.mockResolvedValue({ status });
+    const user = renderList(server);
+    await screen.findByRole("link", { name: "a" });
+
+    await user.click(screen.getByRole("button", { name: "Test" }));
+
+    const toast = await screen.findByText(new RegExp(`(Device|Server) ${status}`));
+    // The toast marks an error with a cross.
+    expect(toast.textContent!.startsWith("✗")).toBe(isError);
+  });
+
+  it("drops the notice when the entry has meanwhile taken the reported role", async () => {
+    mTestServer.mockResolvedValue({ status: "online", roleMismatch: { stored: "metrics", reported: "full" } });
+    const user = renderList(device("a"));
+    await screen.findByRole("link", { name: "a" });
+
+    // Changed elsewhere between the test and the reload that follows it.
+    mGetServers.mockResolvedValue({ servers: [entry("a")] });
+    await user.click(screen.getByRole("button", { name: "Test" }));
+
+    await waitFor(() => expect(buttons("a")).toContain("Delete"));
+    expect(screen.queryByText(FULL_NOW)).not.toBeInTheDocument();
+  });
+
   it("a new relay entry moves to Devices with the first test", async () => {
     mTestServer.mockResolvedValue({ status: "online" });
     const user = renderList(entry("a", { relayRole: null, status: "unknown" }));
