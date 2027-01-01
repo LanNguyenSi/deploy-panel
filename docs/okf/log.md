@@ -1,6 +1,8 @@
 # Log
 
 <!-- Add new entries at the top, newest first. -->
+- 2027-01-01T10:08:29Z, the panel alerts on RAM, disk and reachability through ntfy (`backend/prisma/schema.prisma`, `backend/src/config/index.ts`, `backend/src/routes/servers.ts`, `docs/configuration.md`, `docs/api.md`): the secrets rules, the ownership rules, the update channels, the install steps and the migration steps were read against the change and hold; moved line citations are corrected and the migrations doc names the metric and alert tests. Re-stamped: app-secrets-config-footgun.md, auth-and-ownership-model.md, realtime-update-strategy.md, schema-migrations-mechanism.md, vps-onboarding-relay-provisioning.md.
+
 - 2027-01-01T09:22:28Z, the restore drill section of `docs/configuration.md` names the metric samples table: no secrets or ownership claim rests on it. Re-stamped: app-secrets-config-footgun.md, auth-and-ownership-model.md.
 
 - 2027-01-01T09:13:10Z, the backend samples every relay and stores a metric history (`backend/prisma/schema.prisma`, `backend/src/lib/metrics-sampler.ts`, `backend/src/routes/servers.ts`, `docs/api.md`): the ownership rules, the update channels, the install facts, the secrets rules and the migration steps were read against the change and hold; moved line citations are corrected. Re-stamped: app-secrets-config-footgun.md, auth-and-ownership-model.md, realtime-update-strategy.md, schema-migrations-mechanism.md, vps-onboarding-relay-provisioning.md.
