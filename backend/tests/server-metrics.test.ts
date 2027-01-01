@@ -169,7 +169,12 @@ describe("metrics sampler", () => {
     { name: "a null used memory", body: withMemory(null, 4096), expected: { memoryUsedMb: null } },
     { name: "more memory used than there is", body: withMemory(4097, 4096), expected: { memoryUsedMb: null } },
     { name: "all memory used", body: withMemory(4096, 4096), expected: { memoryUsedMb: 4096 } },
-    { name: "a total of 0", body: withMemory(1024, 0), expected: { memoryTotalMb: null } },
+    { name: "a total of 0", body: withMemory(1024, 0), expected: { memoryUsedMb: null, memoryTotalMb: null } },
+    { name: "the relay's 0 of 0", body: withMemory(0, 0), expected: { memoryUsedMb: null, memoryTotalMb: null } },
+    { name: "a total that rounds to 0", body: withMemory(0, 1e-323), expected: { memoryUsedMb: null, memoryTotalMb: null } },
+    { name: "a used value far below 1 MB", body: withMemory(1e-323, 4096), expected: { memoryUsedMb: 0 } },
+    { name: "a fractional used value", body: withMemory(1023.5, 4096), expected: { memoryUsedMb: 1024 } },
+    { name: "a fractional total", body: withMemory(1024, 4095.6), expected: { memoryTotalMb: 4096 } },
     { name: "a negative total", body: withMemory(1024, -4096), expected: { memoryTotalMb: null } },
     { name: "a total that is text", body: withMemory(1024, "4096"), expected: { memoryTotalMb: null } },
     { name: "a total at the bound", body: withMemory(1024, MAX_MB), expected: { memoryTotalMb: MAX_MB } },
@@ -421,7 +426,8 @@ describe("GET /api/servers/:id/metrics", () => {
     { range: "7d", bucketSeconds: 1800, count: 337, first: "2026-03-03T12:00:00.000Z", last: "2026-03-10T12:00:00.000Z" },
     { range: "30d", bucketSeconds: 7200, count: 361, first: "2026-02-08T12:00:00.000Z", last: "2026-03-10T12:00:00.000Z" },
   ])("$range has $count buckets of $bucketSeconds s, null where nothing was stored", async ({ range, bucketSeconds, count, first, last }) => {
-    const value = { cpuPercent: 10, memoryPercent: 25, memoryUsedMb: 1024, memoryTotalMb: 4096, diskPercent: 0 };
+    // A measured 0 stays 0, it is not "nothing stored".
+    const value = { cpuPercent: 0, memoryPercent: 0, memoryUsedMb: 0, memoryTotalMb: 4096, diskPercent: 0 };
     query.mockResolvedValue([{ bucket: BigInt(Date.parse(last) / 1000 / bucketSeconds), ...value }] as never);
 
     const res = await app.request(`/servers/srv-a/metrics?range=${range}`);

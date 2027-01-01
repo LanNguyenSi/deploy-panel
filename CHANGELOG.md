@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- The panel now stores a CPU, memory and disk history of every server that has a relay. The backend asks each relay for `GET /api/system` once a minute, without an open browser, keeps the samples for 30 days, and answers them in buckets on the new `GET /api/servers/:id/metrics?range=24h|7d|30d`. Servers also carry `alertsEnabled` (default `true`), which `PATCH /api/servers/:id` changes and records in the audit entry. Details: `docs/api.md`, "Metric history". Tests: `backend/tests/server-metrics.test.ts`, `backend/tests/server-metrics-pg.test.ts` (needs a Postgres), `backend/tests/relay-token-routes.test.ts`, `backend/tests/server-isolation.test.ts`.
+- The panel now stores a CPU, memory and disk history of every server that has a relay. The backend asks each relay for `GET /api/system` once a minute, without an open browser, keeps the samples for 30 days, and answers them in buckets on the new `GET /api/servers/:id/metrics?range=24h|7d|30d`. Servers also have `alertsEnabled` (default `true`), which the `/api/servers` answers carry (`GET /api/v1/servers` does not) and `PATCH /api/servers/:id` changes and records in the audit entry. Details: `docs/api.md`, "Metric history". Tests: `backend/tests/server-metrics.test.ts`, `backend/tests/server-metrics-pg.test.ts` (needs a Postgres), `backend/tests/relay-token-routes.test.ts`, `backend/tests/server-isolation.test.ts`.
 
 ### Removed
 

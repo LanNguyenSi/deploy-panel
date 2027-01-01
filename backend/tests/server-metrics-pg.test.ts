@@ -8,9 +8,10 @@ import type { PrismaClient } from "@prisma/client";
 
 /**
  * The parts of the metric history that a fake Prisma cannot show: the SQL of
- * `GET /api/servers/:id/metrics` that averages the buckets, and what the
- * committed migration does to a server (its `alertsEnabled` default and the
- * cascade to its samples). A separate file because, like
+ * `GET /api/servers/:id/metrics` that averages the buckets, whether it can
+ * average what the sampler stores, and what the committed migration does to a
+ * server (its `alertsEnabled` default and the cascade to its samples). A
+ * separate file because, like
  * deploy-recovery-pg.test.ts, it needs a REAL Postgres.
  *
  * Gated on DEPLOY_PANEL_PG_TEST_URL, a Postgres connection URL for a database
@@ -141,6 +142,37 @@ describe.skipIf(!enabled)("metric history on a real Postgres", () => {
       start: "2026-03-10T11:00:00.000Z",
       ...empty,
     });
+  });
+
+  it("answers the history of a relay that reports values far below 1", async () => {
+    await insertServer("srv-tiny");
+    await db.server.update({ where: { id: "srv-tiny" }, data: { relayUrl: "https://tiny.example.test" } });
+    vi.stubGlobal("fetch", async () =>
+      new Response(JSON.stringify({ cpu: { usage: 5e-324 }, memory: { usedMb: 1e-323, totalMb: 4096 } })),
+    );
+    // Only the interval and the date are faked: the database needs real timeouts.
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    vi.setSystemTime(NOW);
+    let res: Response;
+    try {
+      const { startMetricsSampler } = await import("../src/lib/metrics-sampler.js");
+      startMetricsSampler();
+      await vi.waitFor(async () => {
+        expect(await db.serverMetricSample.count({ where: { serverId: "srv-tiny" } })).toBe(1);
+      });
+      res = await app.request("/servers/srv-tiny/metrics?range=24h");
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+
+    // The CPU value reached the column as the relay sent it, not as 0.
+    const stored = await db.serverMetricSample.findFirstOrThrow({ where: { serverId: "srv-tiny" } });
+    expect(stored.cpuPercent).toBeGreaterThan(0);
+    expect(res.status).toBe(200);
+    const { buckets } = (await res.json()) as { buckets: Array<Record<string, unknown>> };
+    expect(buckets.at(-1)).toMatchObject({ memoryPercent: 0, memoryUsedMb: 0, memoryTotalMb: 4096 });
   });
 
   it("gives a server inserted without alertsEnabled the value true and drops its samples with it", async () => {

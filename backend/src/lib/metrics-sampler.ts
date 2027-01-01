@@ -53,6 +53,15 @@ function inRange(value: unknown, max: number): number | null {
   return typeof value === "number" && value >= 0 && value <= max ? value : null;
 }
 
+/**
+ * A memory size in whole MB. A tiny fraction of a MB would make the database's
+ * used-over-total division underflow, which fails the whole history query.
+ */
+function wholeMb(value: unknown, max: number): number | null {
+  const mb = inRange(value, max);
+  return mb === null ? null : Math.round(mb);
+}
+
 /** The relay sends the disk usage as `df` prints it, for example `42%`. */
 function diskPercentOf(value: unknown): number | null {
   const match = typeof value === "string" ? /^(\d+)%$/.exec(value) : null;
@@ -64,12 +73,12 @@ function diskPercentOf(value: unknown): number | null {
  * value is checked on its own, so one bad value does not drop the others.
  */
 function valuesOf(body: Record<string, any>): SampleValues {
-  // A total of 0 is the relay's answer for a value it could not read.
-  const total = inRange(body.memory?.totalMb, MAX_MEMORY_MB) || null;
+  const total = wholeMb(body.memory?.totalMb, MAX_MEMORY_MB);
   return {
     cpuPercent: inRange(body.cpu?.usage, 100),
-    memoryUsedMb: inRange(body.memory?.usedMb, total ?? MAX_MEMORY_MB),
-    memoryTotalMb: total,
+    // A total of 0 is the relay's answer for memory it could not read, so its used value says nothing.
+    memoryUsedMb: total === 0 ? null : wholeMb(body.memory?.usedMb, total ?? MAX_MEMORY_MB),
+    memoryTotalMb: total || null,
     diskPercent: diskPercentOf(body.disk?.percent),
   };
 }
