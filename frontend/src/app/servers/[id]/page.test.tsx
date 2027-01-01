@@ -2120,6 +2120,34 @@ describe("ServerDetailPage: alert switch", () => {
     expect(control).toHaveProperty("checked", shown);
   });
 
+  it.each([
+    [true, "before"],
+    [false, "before"],
+    [true, "during"],
+    [false, "during"],
+  ])("stored %s, reload started %s the save and answered while it runs: a failed save returns to the stored value", async (stored, when) => {
+    let answerReload!: () => void;
+    let fail!: () => void;
+    mSetServerAlerts.mockImplementation(() => new Promise((_resolve, reject) => { fail = () => reject(new Error("write failed")); }));
+    const control = await renderWithAlerts(stored);
+    const user = userEvent.setup();
+    const reload = async () => {
+      mGetServer.mockImplementationOnce(
+        () => new Promise((resolve) => { answerReload = () => resolve({ server: { ...SERVER.server, alertsEnabled: !stored } }); }),
+      );
+      await user.click(screen.getByRole("button", { name: "Sync from Relay" }));
+    };
+
+    if (when === "before") await reload();
+    await user.click(control);
+    if (when === "during") await reload();
+    await act(async () => answerReload());
+    await screen.findByText("✓ Synced successfully");
+    await act(async () => fail());
+
+    expect(control).toHaveProperty("checked", stored);
+  });
+
   async function renderWithAlerts(alertsEnabled: boolean) {
     mGetServer.mockResolvedValue({ server: { ...SERVER.server, alertsEnabled } });
     mGetApps.mockResolvedValue(APPS);
