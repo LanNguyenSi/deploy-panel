@@ -223,12 +223,16 @@ function MetricChart({ label, rangeText, longRange, starts, values }: {
   );
 }
 
-/** Turns alerts for one server on and off; shows the stored value again when saving fails. */
-export function AlertsSwitch({ serverId, stored, onStored, onSaving }: {
+/** Turns one alert setting on and off; shows the stored value again when saving fails. */
+export function AlertsSwitch({ serverId, stored, onStored, onSaving, label = "Alerts for this server", subject = "Alerts", save = setServerAlerts }: {
   serverId: string;
   stored: boolean;
-  onStored: (alertsEnabled: boolean) => void;
+  onStored: (enabled: boolean) => void;
   onSaving: (saving: boolean) => void;
+  label?: string;
+  /** Names the setting in the messages: "<subject> turned on". */
+  subject?: string;
+  save?: (serverId: string, enabled: boolean) => Promise<unknown>;
 }) {
   // The value being saved; null when nothing is on its way.
   const [pending, setPending] = useState<boolean | null>(null);
@@ -239,11 +243,11 @@ export function AlertsSwitch({ serverId, stored, onStored, onSaving }: {
     setPending(next);
     onSaving(true);
     try {
-      await setServerAlerts(serverId, next);
+      await save(serverId, next);
       onStored(next);
-      toast(`Alerts turned ${next ? "on" : "off"}`, "success");
+      toast(`${subject} turned ${next ? "on" : "off"}`, "success");
     } catch (err) {
-      toast(`Alerts could not be changed, they are still ${stored ? "on" : "off"}: ${(err as Error).message}`, "error");
+      toast(`${subject} could not be changed, they are still ${stored ? "on" : "off"}: ${(err as Error).message}`, "error");
     } finally {
       onSaving(false);
       setPending(null);
@@ -260,7 +264,7 @@ export function AlertsSwitch({ serverId, stored, onStored, onSaving }: {
         aria-busy={pending !== null}
         onChange={(e) => void change(e.target.checked)}
       />
-      Alerts for this server
+      {label}
     </label>
   );
 }

@@ -10,6 +10,8 @@ import {
   getServerSystem,
   getServerRelayStatus,
   selfUpdateServerRelay,
+  treatAsServer,
+  type RoleMismatch,
   type ServerWithCount,
   type SystemMetrics,
   type ServerRelayStatus,
@@ -17,6 +19,7 @@ import {
 import { useToast } from "@/components/Toast";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { serverStatusBadge } from "@/lib/status";
+import { contactText, isDevice, isUnreachable, lastReadingAt, systemName } from "@/lib/devices";
 import { ServerInstallWizard } from "@/components/ServerInstallWizard";
 import { ServerUpdateImageDialog } from "@/components/ServerUpdateImageDialog";
 import { EmptyStateIcon } from "@/components/EmptyStateIcon";
@@ -34,6 +37,10 @@ export default function ServersPage() {
   const [sshFallbackServer, setSshFallbackServer] = useState<ServerWithCount | null>(null);
   const [metrics, setMetrics] = useState<Record<string, SystemMetrics>>({});
   const [relayStatuses, setRelayStatuses] = useState<Record<string, ServerRelayStatus>>({});
+  // Newest stored reading of each unreachable device; undefined when it could not be read.
+  const [readings, setReadings] = useState<Record<string, string | null | undefined>>({});
+  // What the last test of a server found, until another test or a role change.
+  const [mismatches, setMismatches] = useState<Record<string, RoleMismatch>>({});
   const { toast } = useToast();
   const { confirm } = useConfirm();
 
@@ -44,6 +51,7 @@ export default function ServersPage() {
       // Fetch metrics and relay revision status for each server in parallel
       const metricsMap: Record<string, SystemMetrics> = {};
       const relayMap: Record<string, ServerRelayStatus> = {};
+      const readingMap: Record<string, string | null | undefined> = {};
       await Promise.allSettled(
         data.servers.map(async (s) => {
           await Promise.allSettled([
@@ -57,11 +65,20 @@ export default function ServersPage() {
                 relayMap[s.id] = await getServerRelayStatus(s.id);
               } catch { /* ignore — fail soft to unknown */ }
             })(),
+            (async () => {
+              if (!isDevice(s) || !isUnreachable(s.status)) return;
+              try {
+                readingMap[s.id] = await lastReadingAt(s.id);
+              } catch {
+                readingMap[s.id] = undefined; // the card says it is not known
+              }
+            })(),
           ]);
         }),
       );
       setMetrics(metricsMap);
       setRelayStatuses(relayMap);
+      setReadings(readingMap);
     } catch (err) {
       console.error("Failed to load servers:", err);
     } finally {
@@ -75,11 +92,25 @@ export default function ServersPage() {
     return () => clearInterval(interval);
   }, []);
 
-  async function handleTest(id: string) {
+  function setMismatch(id: string, mismatch: RoleMismatch | undefined) {
+    setMismatches((prev) => {
+      const next = { ...prev };
+      if (mismatch) next[id] = mismatch;
+      else delete next[id];
+      return next;
+    });
+  }
+
+  async function handleTest(server: ServerWithCount) {
+    const { id } = server;
+    const device = isDevice(server);
     setTesting(id);
     try {
       const result = await testServer(id);
-      toast(`Server ${result.status}${result.message ? ` — ${result.message}` : ""}`, result.status === "online" ? "success" : "error");
+      const failed = device && isUnreachable(result.status) ? "info" : "error";
+      toast(`${device ? "Device" : "Server"} ${result.status}${result.message ? ` — ${result.message}` : ""}`, result.status === "online" ? "success" : failed);
+      // An answer without a role says nothing, so only a reachable relay clears a notice.
+      if (result.roleMismatch || result.status === "online") setMismatch(id, result.roleMismatch);
       await load();
     } catch (err: any) {
       toast(`Test failed: ${err.message}`, "error");
@@ -104,21 +135,159 @@ export default function ServersPage() {
     }
   }
 
-  async function handleDelete(id: string, name: string) {
+  async function handleTreatAsServer(server: ServerWithCount) {
     const ok = await confirm({
-      title: "Delete Server",
-      message: `Delete "${name}"? This also removes all associated apps and deploy history.`,
-      confirmLabel: "Delete",
-      danger: true,
+      title: "Treat as server",
+      message: `Treat "${server.name}" as a server? Deploys become possible: the panel can then deploy to it, change it and open SSH to it.`,
+      confirmLabel: "Treat as server",
     });
     if (!ok) return;
     try {
+      await treatAsServer(server.id);
+      setMismatch(server.id, undefined);
+      toast(`"${server.name}" is now treated as a server`, "success");
+      await load();
+    } catch (err: any) {
+      toast(`Change failed: ${err.message}`, "error");
+    }
+  }
+
+  async function handleDelete(server: ServerWithCount) {
+    const { id, name } = server;
+    const device = isDevice(server);
+    const ok = await confirm(
+      device
+        ? {
+            title: "Remove Device",
+            message: `Remove "${name}"? This also removes its metric history.`,
+            confirmLabel: "Remove",
+            danger: true,
+          }
+        : {
+            title: "Delete Server",
+            message: `Delete "${name}"? This also removes all associated apps and deploy history.`,
+            confirmLabel: "Delete",
+            danger: true,
+          },
+    );
+    if (!ok) return;
+    try {
       await deleteServer(id);
-      toast(`Server "${name}" deleted`, "success");
+      toast(device ? `Device "${name}" removed` : `Server "${name}" deleted`, "success");
       await load();
     } catch (err: any) {
       toast(`Delete failed: ${err.message}`, "error");
     }
+  }
+
+  const devices = servers.filter(isDevice);
+  const deployable = servers.filter((s) => !isDevice(s));
+  const count = (n: number, noun: string) => `${n} ${noun}${n !== 1 ? "s" : ""}`;
+
+  function renderCard(s: ServerWithCount) {
+    const device = isDevice(s);
+    const rs = relayStatuses[s.id];
+    const isOutdated = rs?.relayOutdated === true;
+    const unreachable = device && isUnreachable(s.status);
+    // An unreachable device is often just asleep: grey, not red.
+    const badge = unreachable
+      ? { ...serverStatusBadge(s.status), className: "badge-neutral" }
+      : serverStatusBadge(s.status);
+    const mismatch = mismatches[s.id];
+    // A notice about the role the entry has meanwhile taken on would be stale.
+    const reported = mismatch && (mismatch.reported === "metrics") !== device ? mismatch.reported : null;
+    return (
+    <div key={s.id} className="card" style={{ padding: "var(--space-4) var(--space-5)" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "var(--space-3)" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "var(--space-3)", minWidth: 0 }}>
+          <span className={`status-dot status-dot-${unreachable ? "unknown" : s.status}`} />
+          <div style={{ minWidth: 0 }}>
+            <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "var(--space-2)" }}>
+              <Link href={`/servers/${s.id}`} style={{ fontWeight: 600, color: "var(--text)", fontSize: "var(--text-md)" }}>
+                {s.name}
+              </Link>
+              {isOutdated && (
+                <span
+                  data-testid={`relay-outdated-${s.id}`}
+                  className="badge badge-warning"
+                  title={`Running relay commit ${rs?.relayRevision ?? "unknown"} is behind published latest ${rs?.latestRevision ?? "unknown"}`}
+                >
+                  <span aria-hidden="true">▲</span> Relay outdated ({shortRev(rs?.relayRevision)} → {shortRev(rs?.latestRevision)})
+                </span>
+              )}
+              {rs?.relayOutdated === false && rs.relayRevision && (
+                <span
+                  data-testid={`relay-current-${s.id}`}
+                  className="badge badge-neutral"
+                  title={`Relay image revision ${rs.relayRevision} matches latest published image`}
+                >
+                  Relay {shortRev(rs.relayRevision)}
+                </span>
+              )}
+            </div>
+            <div style={{ fontSize: "var(--text-sm)", color: "var(--muted)", marginTop: 2 }}>
+              {s.host} · {device ? `${systemName(s.platform)} · Metrics` : count(s._count.apps, "app")}
+              {unreachable && s.id in readings && ` · ${contactText(s, readings[s.id])}`}
+            </div>
+          </div>
+        </div>
+        <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "var(--space-2)" }}>
+          <span className={`badge ${badge.className}`} title={badge.title}>
+            {badge.label}
+          </span>
+          {badge.hint && (
+            <span
+              data-testid={`status-hint-${s.id}`}
+              style={{ fontSize: "var(--text-xs)", color: "var(--muted)" }}
+            >
+              {badge.hint}
+            </span>
+          )}
+          {!device && isOutdated && (
+            <button
+              type="button"
+              onClick={() => void handleRelaySelfUpdate(s)}
+              disabled={updatingRelay === s.id}
+              className="btn btn-primary btn-sm"
+            >
+              {updatingRelay === s.id ? "Updating relay..." : "Update relay"}
+            </button>
+          )}
+          {!device && (
+            <button
+              type="button"
+              onClick={() => setSshFallbackServer(s)}
+              className="btn btn-secondary btn-sm"
+            >
+              Update via SSH (fallback)
+            </button>
+          )}
+          <button onClick={() => handleTest(s)} disabled={testing === s.id} className="btn btn-secondary btn-sm">
+            {testing === s.id ? "Testing..." : "Test"}
+          </button>
+          <button onClick={() => handleDelete(s)} className="btn btn-danger btn-sm">
+            {device ? "Remove" : "Delete"}
+          </button>
+        </div>
+      </div>
+      {reported && (
+        <div role="status" style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "var(--space-3)", marginTop: "var(--space-3)", fontSize: "var(--text-sm)", color: "var(--warning-fg)" }}>
+          <span>
+            {reported === "full"
+              ? "The relay now reports that it can deploy. This entry is still stored as a device."
+              : "The relay reports that it only gives metrics. This entry is still stored as a server."}
+          </span>
+          {reported === "full" && (
+            <button type="button" onClick={() => void handleTreatAsServer(s)} className="btn btn-secondary btn-sm">
+              Treat as server
+            </button>
+          )}
+        </div>
+      )}
+      {/* Health metrics */}
+      <HealthMetrics system={metrics[s.id]} />
+    </div>
+    );
   }
 
   return (
@@ -126,7 +295,10 @@ export default function ServersPage() {
       <div className="page-header">
         <div>
           <h1 className="page-title">Servers</h1>
-          <p className="page-subtitle">{servers.length} server{servers.length !== 1 ? "s" : ""} configured</p>
+          <p className="page-subtitle">
+            {count(deployable.length, "server")}
+            {devices.length > 0 && ` and ${count(devices.length, "device")}`} configured
+          </p>
         </div>
         <button onClick={() => setShowForm(!showForm)} className="btn btn-primary">
           {showForm ? "Cancel" : "+ Add Server"}
@@ -159,88 +331,14 @@ export default function ServersPage() {
           <div className="empty-state-text">Add a server to start managing your deployments.</div>
         </div>
       ) : (
-        <div style={{ display: "grid", gap: "var(--space-3)" }}>
-          {servers.map((s) => {
-            const rs = relayStatuses[s.id];
-            const isOutdated = rs?.relayOutdated === true;
-            const badge = serverStatusBadge(s.status);
-            return (
-            <div key={s.id} className="card" style={{ padding: "var(--space-4) var(--space-5)" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "var(--space-3)" }}>
-                <div style={{ display: "flex", alignItems: "center", gap: "var(--space-3)", minWidth: 0 }}>
-                  <span className={`status-dot status-dot-${s.status}`} />
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "var(--space-2)" }}>
-                      <Link href={`/servers/${s.id}`} style={{ fontWeight: 600, color: "var(--text)", fontSize: "var(--text-md)" }}>
-                        {s.name}
-                      </Link>
-                      {isOutdated && (
-                        <span
-                          data-testid={`relay-outdated-${s.id}`}
-                          className="badge badge-warning"
-                          title={`Running relay commit ${rs?.relayRevision ?? "unknown"} is behind published latest ${rs?.latestRevision ?? "unknown"}`}
-                        >
-                          <span aria-hidden="true">▲</span> Relay outdated ({shortRev(rs?.relayRevision)} → {shortRev(rs?.latestRevision)})
-                        </span>
-                      )}
-                      {rs?.relayOutdated === false && rs.relayRevision && (
-                        <span
-                          data-testid={`relay-current-${s.id}`}
-                          className="badge badge-neutral"
-                          title={`Relay image revision ${rs.relayRevision} matches latest published image`}
-                        >
-                          Relay {shortRev(rs.relayRevision)}
-                        </span>
-                      )}
-                    </div>
-                    <div style={{ fontSize: "var(--text-sm)", color: "var(--muted)", marginTop: 2 }}>
-                      {s.host} · {s._count.apps} app{s._count.apps !== 1 ? "s" : ""}
-                    </div>
-                  </div>
-                </div>
-                <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "var(--space-2)" }}>
-                  <span className={`badge ${badge.className}`} title={badge.title}>
-                    {badge.label}
-                  </span>
-                  {badge.hint && (
-                    <span
-                      data-testid={`status-hint-${s.id}`}
-                      style={{ fontSize: "var(--text-xs)", color: "var(--muted)" }}
-                    >
-                      {badge.hint}
-                    </span>
-                  )}
-                  {isOutdated && (
-                    <button
-                      type="button"
-                      onClick={() => void handleRelaySelfUpdate(s)}
-                      disabled={updatingRelay === s.id}
-                      className="btn btn-primary btn-sm"
-                    >
-                      {updatingRelay === s.id ? "Updating relay..." : "Update relay"}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setSshFallbackServer(s)}
-                    className="btn btn-secondary btn-sm"
-                  >
-                    Update via SSH (fallback)
-                  </button>
-                  <button onClick={() => handleTest(s.id)} disabled={testing === s.id} className="btn btn-secondary btn-sm">
-                    {testing === s.id ? "Testing..." : "Test"}
-                  </button>
-                  <button onClick={() => handleDelete(s.id, s.name)} className="btn btn-danger btn-sm">
-                    Delete
-                  </button>
-                </div>
-              </div>
-              {/* Health metrics */}
-              <HealthMetrics system={metrics[s.id]} />
-            </div>
-            );
-          })}
-        </div>
+        devices.length === 0 ? (
+          <div style={{ display: "grid", gap: "var(--space-3)" }}>{deployable.map(renderCard)}</div>
+        ) : (
+          <div style={{ display: "grid", gap: "var(--space-6)" }}>
+            {deployable.length > 0 && <ServerGroup title="Servers">{deployable.map(renderCard)}</ServerGroup>}
+            <ServerGroup title="Devices">{devices.map(renderCard)}</ServerGroup>
+          </div>
+        )
       )}
 
       {sshFallbackServer && (
@@ -258,6 +356,16 @@ export default function ServersPage() {
         />
       )}
     </main>
+  );
+}
+
+function ServerGroup({ title, children }: { title: string; children: React.ReactNode }) {
+  const id = `group-${title.toLowerCase()}`;
+  return (
+    <section aria-labelledby={id} style={{ display: "grid", gap: "var(--space-3)" }}>
+      <h2 id={id} style={{ fontSize: "var(--text-md)", fontWeight: 600 }}>{title}</h2>
+      {children}
+    </section>
   );
 }
 

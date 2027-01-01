@@ -3,8 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
-import { getServer, getApps, getAppsUpstream, getServerRelayStatus, selfUpdateServerRelay, deployApp, getDeployStatus, rollbackApp, getAppLogs, getAppPreflight, syncServer, tagApp, hideApp, setAppLiveUrl, bulkDeploy, type AppUpstream, type AppWithCount, type RelayMode, type ServerRelayStatus } from "@/lib/api";
-import { classifyDeployOutcome, deployStatusBadge } from "@/lib/status";
+import { getServer, getApps, getAppsUpstream, getServerRelayStatus, selfUpdateServerRelay, deployApp, getDeployStatus, rollbackApp, getAppLogs, getAppPreflight, syncServer, tagApp, hideApp, setAppLiveUrl, bulkDeploy, setServerUnreachableAlert, type AppUpstream, type AppWithCount, type RelayMode, type ServerRelayStatus } from "@/lib/api";
+import { classifyDeployOutcome, deployStatusBadge, serverStatusBadge } from "@/lib/status";
 import { describeRollbackResult } from "@/lib/rollback";
 import { useToast } from "@/components/Toast";
 import { useConfirm } from "@/components/ConfirmDialog";
@@ -19,6 +19,7 @@ import { BULK_POLL_MS, UNKNOWN_BADGE, UNKNOWN_HINT, bulkSummary, describeFailure
 import { ServerReinstallDialog } from "@/components/ServerReinstallDialog";
 import { ServerUpdateImageDialog } from "@/components/ServerUpdateImageDialog";
 import { AlertsSwitch, ServerMetricHistory } from "@/components/ServerMetricHistory";
+import { contactText, isDevice, isUnreachable, lastReadingAt, systemName } from "@/lib/devices";
 import { countOutdated, describeUpstream, failedUpstream, formatCheckedAt, githubCompareUrl, shortSha } from "@/lib/upstream";
 import { EmptyStateIcon } from "@/components/EmptyStateIcon";
 
@@ -33,6 +34,8 @@ type Panel = { type: "logs" | "deploy" | "preflight" | "env" | "secrets"; app: s
 const DEPLOY_POLL_MS = 2000;
 const DEPLOY_POLL_MAX_MS = 15000;
 const DEPLOY_POLL_DEADLINE_MS = 15 * 60 * 1000;
+// How often a device page looks up the last contact; the backend samples once a minute.
+const CONTACT_REFRESH_MS = 60_000;
 
 export default function ServerDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -47,6 +50,14 @@ export default function ServerDetailPage() {
   // A new object whenever a save of the switch starts or ends, so a load can
   // tell whether its alert value may predate a save.
   const alertSave = useRef({ saving: false });
+  const [storedUnreachableAlert, setStoredUnreachableAlert] = useState<boolean | null>(null);
+  const unreachableAlertSave = useRef({ saving: false });
+  // null until the role is known: nothing only a server can do shows before.
+  const [device, setDevice] = useState<boolean | null>(null);
+  const [platform, setPlatform] = useState<string | null>(null);
+  const [contact, setContact] = useState<{ status: string; lastSeenAt: string | null } | null>(null);
+  // The newest stored reading of a device: null until asked, `reading` undefined when it could not be read.
+  const [lookup, setLookup] = useState<{ reading: string | null | undefined } | null>(null);
   const [reinstallOpen, setReinstallOpen] = useState(false);
   const [updateImageOpen, setUpdateImageOpen] = useState(false);
   const [relayStatus, setRelayStatus] = useState<ServerRelayStatus | null>(null);
@@ -206,29 +217,39 @@ export default function ServerDetailPage() {
     // One check for every reload: an action whose request ends after the
     // page was left starts no reload at all. The flag starts as "not left"
     // and the arm effect below re-arms it on every mount, so the first
-    // load under StrictMode still runs. Returns whether the load ran, so
-    // the first-load effect starts the sync only after a load that did.
+    // load under StrictMode still runs. Returns whether the load ran and did
+    // not find a device, so the first-load effect starts the sync only then.
     if (deployPollCancelled.current) return false;
     const alertSaveAtStart = alertSave.current;
+    const unreachableSaveAtStart = unreachableAlertSave.current;
+    // A load that fails before the server answered says nothing about the role.
+    let syncable = true;
     try {
-      const [serverData, appsData] = await Promise.all([
-        getServer(id),
-        getApps(id),
-      ]);
+      // The server answers first: a device has no apps to ask for.
+      const serverData = await getServer(id);
+      const metricsOnly = isDevice(serverData.server);
+      syncable = !metricsOnly;
+      const appsData = metricsOnly || deployPollCancelled.current ? null : await getApps(id);
+      setDevice(metricsOnly);
+      setPlatform(serverData.server.platform ?? null);
+      setContact({ status: serverData.server.status, lastSeenAt: serverData.server.lastSeenAt });
       setServerName(serverData.server.name);
       setServerHost(serverData.server.host);
       // A load that started before or during a save may answer with the old value.
       if (!alertSaveAtStart.saving && alertSaveAtStart === alertSave.current) {
         setStoredAlerts(serverData.server.alertsEnabled ?? null);
       }
+      if (!unreachableSaveAtStart.saving && unreachableSaveAtStart === unreachableAlertSave.current) {
+        setStoredUnreachableAlert(serverData.server.alertUnreachable ?? null);
+      }
       setServerRelayMode((serverData.server.relayMode as RelayMode | null | undefined) ?? null);
       setServerHasHostKey(Boolean(serverData.server.hasHostKeyPinned));
       setServerRelayDir(serverData.server.relayDir ?? null);
       setServerRelayComposeFile(serverData.server.relayComposeFile ?? null);
-      setApps(appsData.apps);
+      if (appsData) setApps(appsData.apps);
       // A page left while this load was running sends no follow-up request.
       if (!deployPollCancelled.current) {
-        void loadUpstream();
+        if (!metricsOnly) void loadUpstream();
         void loadRelayStatus();
       }
     } catch (err) {
@@ -236,7 +257,7 @@ export default function ServerDetailPage() {
     } finally {
       setLoading(false);
     }
-    return true;
+    return syncable;
   }
 
   async function autoSync() {
@@ -257,14 +278,37 @@ export default function ServerDetailPage() {
   }
 
   useEffect(() => {
-    void load().then((ran) => {
+    void load().then((syncable) => {
       // Only a load that actually ran starts the sync, and only while the
       // page is still open: under StrictMode the second load returns at
       // once, and its promise must not start the sync before the first
       // load has finished.
-      if (ran && !deployPollCancelled.current) void autoSync();
+      if (syncable && !deployPollCancelled.current) void autoSync();
     });
   }, [id]);
+
+  useEffect(() => {
+    if (!device) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function look() {
+      let found: string | null | undefined;
+      try {
+        found = await lastReadingAt(id);
+      } catch {
+        found = undefined;
+      }
+      if (cancelled) return;
+      // A failed refresh keeps what an earlier look found.
+      setLookup((last) => (found === undefined && last ? last : { reading: found }));
+      timer = setTimeout(look, CONTACT_REFRESH_MS);
+    }
+    void look();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [device, id]);
 
   // Unmount: cancel every deploy poll chain and pending reload. The flag also
   // stops a poll already in flight from touching state after the page is gone.
@@ -492,6 +536,8 @@ export default function ServerDetailPage() {
   const upstreamOf = (name: string): AppUpstream | undefined =>
     upstream === "failed" ? failedUpstream() : upstream?.[name];
   const outdatedCount = countOutdated(apps.map((a) => ({ upstream: upstreamOf(a.name) })));
+  const unreachable = contact !== null && isUnreachable(contact.status);
+  const statusBadge = contact && serverStatusBadge(contact.status);
 
   return (
     <main className="page-shell">
@@ -504,7 +550,13 @@ export default function ServerDetailPage() {
       <div className="page-header">
         <div>
           <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "var(--space-2)" }}>
+            {device && contact && <span className={`status-dot status-dot-${unreachable ? "unknown" : contact.status}`} />}
             <h1 className="page-title">{serverName || "Server"}</h1>
+            {device && statusBadge && (
+              <span className={`badge ${unreachable ? "badge-neutral" : statusBadge.className}`} title={statusBadge.title}>
+                {statusBadge.label}
+              </span>
+            )}
             {relayStatus?.relayOutdated === true && (
               <span
                 data-testid="relay-outdated-badge"
@@ -524,54 +576,63 @@ export default function ServerDetailPage() {
               </span>
             )}
           </div>
-          <p className="page-subtitle">{apps.length} app{apps.length !== 1 ? "s" : ""} registered
-            {outdatedCount > 0 && (
-              <>
-                {" · "}
-                <strong data-testid="outdated-count" style={{ color: "var(--warning-fg)" }}>
-                  <span aria-hidden="true">▲</span> {outdatedCount} outdated
-                </strong>
-              </>
-            )}
-          </p>
+          {device ? (
+            <p className="page-subtitle">
+              {systemName(platform)} · Metrics · {serverHost}
+              {contact && lookup && ` · ${contactText(contact, lookup.reading)}`}
+            </p>
+          ) : (
+            <p className="page-subtitle">{apps.length} app{apps.length !== 1 ? "s" : ""} registered
+              {outdatedCount > 0 && (
+                <>
+                  {" · "}
+                  <strong data-testid="outdated-count" style={{ color: "var(--warning-fg)" }}>
+                    <span aria-hidden="true">▲</span> {outdatedCount} outdated
+                  </strong>
+                </>
+              )}
+            </p>
+          )}
         </div>
-        <div style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap" }}>
-          <button
-            type="button"
-            onClick={() => void handleRelaySelfUpdate()}
-            disabled={selfUpdatingRelay}
-            className={relayStatus?.relayOutdated === true ? "btn btn-primary" : "btn btn-secondary"}
-            title="Pull latest agent-relay image and recreate the relay container via the relay's self-update endpoint (no SSH required)."
-          >
-            {selfUpdatingRelay ? "Updating relay..." : "Update relay"}
-          </button>
-          <button
-            onClick={() => setUpdateImageOpen(true)}
-            className="btn btn-ghost"
-            title="Fallback: pull latest agent-relay image + restart container via SSH (~30s). Does not re-run install.sh."
-          >
-            Update via SSH (fallback)
-          </button>
-          <button
-            onClick={() => setReinstallOpen(true)}
-            className="btn btn-ghost"
-            title="Re-run install.sh on this server (mode switches, recovery). Takes 2–5 minutes."
-          >
-            Re-install Relay
-          </button>
-          <button
-            onClick={async () => {
-              setSyncing(true);
-              try { await syncServer(id); await load(); toast("Synced successfully", "success"); }
-              catch (err: any) { toast(`Sync failed: ${err.message}`, "error"); }
-              finally { setSyncing(false); }
-            }}
-            disabled={syncing}
-            className="btn btn-secondary"
-          >
-            {syncing ? "Syncing..." : "Sync from Relay"}
-          </button>
-        </div>
+        {device === false && (
+          <div style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap" }}>
+            <button
+              type="button"
+              onClick={() => void handleRelaySelfUpdate()}
+              disabled={selfUpdatingRelay}
+              className={relayStatus?.relayOutdated === true ? "btn btn-primary" : "btn btn-secondary"}
+              title="Pull latest agent-relay image and recreate the relay container via the relay's self-update endpoint (no SSH required)."
+            >
+              {selfUpdatingRelay ? "Updating relay..." : "Update relay"}
+            </button>
+            <button
+              onClick={() => setUpdateImageOpen(true)}
+              className="btn btn-ghost"
+              title="Fallback: pull latest agent-relay image + restart container via SSH (~30s). Does not re-run install.sh."
+            >
+              Update via SSH (fallback)
+            </button>
+            <button
+              onClick={() => setReinstallOpen(true)}
+              className="btn btn-ghost"
+              title="Re-run install.sh on this server (mode switches, recovery). Takes 2–5 minutes."
+            >
+              Re-install Relay
+            </button>
+            <button
+              onClick={async () => {
+                setSyncing(true);
+                try { await syncServer(id); await load(); toast("Synced successfully", "success"); }
+                catch (err: any) { toast(`Sync failed: ${err.message}`, "error"); }
+                finally { setSyncing(false); }
+              }}
+              disabled={syncing}
+              className="btn btn-secondary"
+            >
+              {syncing ? "Syncing..." : "Sync from Relay"}
+            </button>
+          </div>
+        )}
       </div>
 
       {updateImageOpen && (
@@ -606,7 +667,18 @@ export default function ServerDetailPage() {
       )}
 
       <ServerMetricHistory serverId={id}>
-        {storedAlerts !== null && <AlertsSwitch serverId={id} stored={storedAlerts} onStored={setStoredAlerts} onSaving={(saving) => { alertSave.current = { saving }; }} />}
+        {storedAlerts !== null && <AlertsSwitch serverId={id} stored={storedAlerts} onStored={setStoredAlerts} onSaving={(saving) => { alertSave.current = { saving }; }} label={device ? "Alerts for this device" : undefined} />}
+        {device && storedUnreachableAlert !== null && (
+          <AlertsSwitch
+            serverId={id}
+            stored={storedUnreachableAlert}
+            onStored={setStoredUnreachableAlert}
+            onSaving={(saving) => { unreachableAlertSave.current = { saving }; }}
+            label="Unreachable alert"
+            subject="Unreachable alerts"
+            save={setServerUnreachableAlert}
+          />
+        )}
       </ServerMetricHistory>
 
       {/* Bulk deploy toolbar */}
@@ -683,7 +755,7 @@ export default function ServerDetailPage() {
             <div key={i} className="card skeleton" style={{ height: 100 }} />
           ))}
         </div>
-      ) : apps.length === 0 ? (
+      ) : device ? null : apps.length === 0 ? (
         <div className="card empty-state">
           <EmptyStateIcon name="package" />
           <div className="empty-state-title">No apps found</div>

@@ -35,6 +35,7 @@ const mReinstallRelayStream = vi.fn();
 // Pending unless a test answers it; resetAllMocks returns to this, so no test reaches the real API.
 const mGetServerMetrics = vi.fn((..._args: unknown[]): Promise<unknown> => new Promise(() => {}));
 const mSetServerAlerts = vi.fn();
+const mSetServerUnreachableAlert = vi.fn();
 
 vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
@@ -43,6 +44,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
     getServer: (...args: unknown[]) => mGetServer(...args),
     getServerMetrics: (...args: unknown[]) => mGetServerMetrics(...args),
     setServerAlerts: (...args: unknown[]) => mSetServerAlerts(...args),
+    setServerUnreachableAlert: (...args: unknown[]) => mSetServerUnreachableAlert(...args),
     getApps: (...args: unknown[]) => mGetApps(...args),
     syncServer: (...args: unknown[]) => mSyncServer(...args),
     rollbackApp: (...args: unknown[]) => mRollbackApp(...args),
@@ -2045,6 +2047,7 @@ describe("ServerDetailPage: resource history", () => {
     mSyncServer.mockResolvedValue({ synced: true, apps: 1, created: 0, updated: 0 });
     mGetServerMetrics
       .mockRejectedValueOnce(new Error("boom"))
+      .mockRejectedValueOnce(new Error("boom"))
       .mockResolvedValueOnce(historyOf([10, 20]))
       .mockRejectedValueOnce(new Error("boom"))
       .mockResolvedValue(historyOf([10, 40]));
@@ -2058,6 +2061,11 @@ describe("ServerDetailPage: resource history", () => {
     const outdated = /The last refresh failed/;
     const latest = (value: number) => screen.queryByRole("img", { name: new RegExp(`^CPU, last 24 hours: Latest ${value}%`) });
     expect(screen.getByText(failed)).toBeInTheDocument();
+
+    // A second failure without a success before it keeps no history to call outdated.
+    await tick(60_000);
+    expect(screen.getByText(failed)).toBeInTheDocument();
+    expect(screen.queryByText(outdated)).not.toBeInTheDocument();
 
     await tick(60_000);
     expect(latest(20)).toBeInTheDocument();
@@ -2195,5 +2203,101 @@ describe("ServerDetailPage: alert switch", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(`Alerts could not be changed, they are ${still}: write failed`);
     expect(control).toHaveProperty("checked", stored);
     expect(control).toHaveAttribute("aria-busy", "false");
+  });
+});
+
+describe("ServerDetailPage: device", () => {
+  const at = (hour: number) => new Date(2026, 0, 2, hour, 5).toISOString();
+  const DEVICE = { ...SERVER.server, relayRole: "metrics", platform: "darwin", alertsEnabled: true, alertUnreachable: false };
+  const reading = (start: string) => ({ bucketSeconds: 300, buckets: [{ start, cpuPercent: 1, memoryPercent: 1, diskPercent: 1 }] });
+
+  function renderDevice(over: Record<string, unknown> = {}) {
+    mGetServer.mockResolvedValue({ server: { ...DEVICE, ...over } });
+    mGetServerRelayStatus.mockResolvedValue({ relayRevision: null, latestRevision: null, relayOutdated: null, state: "unknown" });
+    render(
+      <StrictMode>
+        <Providers>
+          <ServerDetailPage />
+        </Providers>
+      </StrictMode>,
+    );
+  }
+
+  it("shows history, alerts and the last contact, no app action, and sends no app request", async () => {
+    mGetServerMetrics.mockResolvedValue(reading(at(12)));
+    renderDevice();
+
+    expect(await screen.findByText("macOS · Metrics · 1.2.3.4 · Last contact 2 Jan, 12:05")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "Resource history" })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Alerts for this device" })).toBeChecked();
+    expect(screen.getByRole("switch", { name: "Unreachable alert" })).not.toBeChecked();
+    // The three range buttons are all there is to press.
+    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["24 hours", "7 days", "30 days"]);
+    expect(screen.queryByText(/apps? registered|No apps found/)).not.toBeInTheDocument();
+    for (const request of [mGetApps, mSyncServer, mGetAppsUpstream]) expect(request).not.toHaveBeenCalled();
+  });
+
+  it("a server has no unreachable switch and keeps its actions", async () => {
+    mGetServer.mockResolvedValue({ server: { ...SERVER.server, relayRole: "full", alertsEnabled: true, alertUnreachable: true } });
+    mGetApps.mockResolvedValue(APPS);
+    mSyncServer.mockResolvedValue({ synced: true, apps: 1, created: 0, updated: 0 });
+    render(
+      <Providers>
+        <ServerDetailPage />
+      </Providers>,
+    );
+    await screen.findByText("my-app");
+
+    expect(screen.getAllByRole("switch")).toHaveLength(1);
+    expect(screen.getByRole("switch", { name: "Alerts for this server" })).toBeInTheDocument();
+    for (const name of ["Update relay", "Update via SSH (fallback)", "Re-install Relay", "Deploy"]) {
+      expect(screen.getByRole("button", { name })).toBeInTheDocument();
+    }
+  });
+
+  it.each([
+    ["online, tested after the newest reading", "online", at(14), () => Promise.resolve(reading(at(12))), "Last contact 2 Jan, 14:05", "status-dot-online"],
+    ["offline, the failed test is no contact", "offline", at(14), () => Promise.resolve(reading(at(12))), "Last seen 2 Jan, 12:05", "status-dot-unknown"],
+    ["timed out, no reading", "unknown", at(14), () => Promise.resolve({ buckets: [] }), "Last seen: no reading in the last 30 days", "status-dot-unknown"],
+    ["offline, history fails", "offline", at(14), () => Promise.reject(new Error("boom")), "Last seen: not known", "status-dot-unknown"],
+  ])("%s", async (_name, status, lastSeenAt, history, text, dot) => {
+    mGetServerMetrics.mockImplementation(history);
+    renderDevice({ status, lastSeenAt });
+
+    const subtitle = await screen.findByText(`macOS · Metrics · 1.2.3.4 · ${text}`);
+    const header = subtitle.closest(".page-header")!;
+    expect(header.querySelector(".status-dot")).toHaveClass(dot);
+    expect(within(header as HTMLElement).getByText(status)).toHaveClass(status === "online" ? "badge-success" : "badge-neutral");
+  });
+
+  it("looks up the last contact again every minute and keeps it when that fails", async () => {
+    vi.useFakeTimers();
+    let answer = () => Promise.resolve(reading(at(12)));
+    mGetServerMetrics.mockImplementation(() => answer());
+    renderDevice({ status: "online" });
+    await flush();
+
+    answer = () => Promise.resolve(reading(at(13)));
+    await tick(60_000);
+    expect(screen.getByText(/Last contact 2 Jan, 13:05/)).toBeInTheDocument();
+    answer = () => Promise.reject(new Error("boom"));
+    await tick(60_000);
+    expect(screen.getByText(/Last contact 2 Jan, 13:05/)).toBeInTheDocument();
+  });
+
+  it.each([
+    [false, "Unreachable alerts turned on"],
+    [true, "Unreachable alerts turned off"],
+  ])("saves the unreachable alert from stored %s", async (stored, message) => {
+    mSetServerUnreachableAlert.mockResolvedValue({ server: {} });
+    renderDevice({ alertUnreachable: stored });
+    const control = await screen.findByRole("switch", { name: "Unreachable alert" });
+
+    await userEvent.setup().click(control);
+
+    expect(await screen.findByText(`✓ ${message}`)).toBeInTheDocument();
+    expect(mSetServerUnreachableAlert.mock.calls).toEqual([["srv-a", !stored]]);
+    expect(mSetServerAlerts).not.toHaveBeenCalled();
+    expect(control).toHaveProperty("checked", !stored);
   });
 });
