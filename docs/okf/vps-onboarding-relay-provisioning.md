@@ -3,7 +3,7 @@ type: module
 title: VPS onboarding and relay provisioning — TOFU-then-pin, SSRF-guarded, concurrency-locked
 description: probeVps captures a SHA-256 host-key fingerprint on first contact and install/re-install pin against it (mismatch = host_key_rejected); non-admin SSH requests (probe, install, re-install, image update) share a 5-req/60s budget and both probe and install apply an SSRF guard, while admins may target arbitrary hosts; persisted install metadata on Server drives re-install/update-image so they don't clobber hand-customized setups, guarded by per-server/per-actor concurrency locks.
 tags: [ssh, onboarding, relay, security, module]
-timestamp: 2027-01-01T11:10:38Z
+timestamp: 2027-01-01T13:30:09Z
 sources:
   - backend/src/services/ssh-executor.ts
   - backend/src/services/install-relay.ts
