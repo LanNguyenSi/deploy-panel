@@ -1972,6 +1972,12 @@ describe("ServerDetailPage: resource history", () => {
       expect(screen.getByRole("button", { name: label })).toHaveAttribute("aria-pressed", "true");
       expect(screen.getByRole("button", { name: "24 hours" })).toHaveAttribute("aria-pressed", "false");
     }
+
+    // The charts of the previous range go as soon as another one is chosen.
+    mGetServerMetrics.mockImplementation(() => new Promise(() => {}));
+    await user.click(screen.getByRole("button", { name: "24 hours" }));
+    expect(screen.queryByRole("img", { name: /^CPU/ })).not.toBeInTheDocument();
+    expect(screen.getByText("Loading resource history")).toBeInTheDocument();
   });
 
   it("keeps the selected range when the answer for an earlier one arrives late", async () => {
