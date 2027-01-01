@@ -47,6 +47,8 @@ export interface Server {
   relayDir?: string | null;
   /** Compose filename override. Null = default docker-compose.yml. Non-null for prod-override installs. */
   relayComposeFile?: string | null;
+  /** Whether alerts are on for this server. */
+  alertsEnabled?: boolean;
   /** Indicates we have a pinned host-key fingerprint stored — re-install will pin against it. */
   hasHostKeyPinned?: boolean;
 }
@@ -389,15 +391,39 @@ export async function deleteServer(id: string): Promise<void> {
   return request(`/api/servers/${id}`, { method: "DELETE" });
 }
 
+export async function setServerAlerts(id: string, alertsEnabled: boolean): Promise<{ server: Server }> {
+  return request(`/api/servers/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ alertsEnabled }) });
+}
+
+export type MetricRange = "24h" | "7d" | "30d";
+
+/** One time bucket of the stored history; a value without a reading is null, never 0. */
+export interface MetricBucket {
+  start: string;
+  cpuPercent: number | null;
+  memoryPercent: number | null;
+  memoryUsedMb: number | null;
+  memoryTotalMb: number | null;
+  diskPercent: number | null;
+}
+
+export async function getServerMetrics(
+  id: string,
+  range: MetricRange,
+): Promise<{ range: MetricRange; bucketSeconds: number; buckets: MetricBucket[] }> {
+  return request(`/api/servers/${encodeURIComponent(id)}/metrics?range=${range}`);
+}
+
 export async function testServer(id: string): Promise<{ status: string; message?: string }> {
   return request(`/api/servers/${id}/test`, { method: "POST" });
 }
 
+/** The relay's answer, passed through unchecked: any value can be missing or null. */
 export interface SystemMetrics {
-  cpu: { usage: number };
-  memory: { usedMb: number; totalMb: number };
-  disk: { used: string; total: string; percent: string };
-  uptime: number;
+  cpu?: { usage?: number | null } | null;
+  memory?: { usedMb?: number | null; totalMb?: number | null } | null;
+  disk?: { used?: string | null; total?: string | null; percent?: string | null } | null;
+  uptime?: number | null;
 }
 
 export async function getServerSystem(id: string): Promise<SystemMetrics> {

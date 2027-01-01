@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Providers } from "@/components/Providers";
@@ -270,5 +270,39 @@ describe("ServersPage: add-server form failure is announced", () => {
     for (const id of ["srv-name", "srv-host", "srv-relay-url", "srv-relay-token"]) {
       expect(document.getElementById(id)).toHaveAttribute("aria-describedby", alert.getAttribute("id") as string);
     }
+  });
+});
+
+describe("ServersPage: CPU, RAM and disk on a server card", () => {
+  const FULL = { cpu: { usage: 37.4 }, memory: { usedMb: 5400, totalMb: 8192 }, disk: { percent: "76%" } };
+  const DASH = "–no value";
+
+  it.each([
+    ["every value", FULL, ["37%", "5400/8192 MB", "76%"]],
+    ["real zeros", { cpu: { usage: 0 }, memory: { usedMb: 0, totalMb: 8192 }, disk: { percent: "0%" } }, ["0%", "0/8192 MB", "0%"]],
+    ["null values", { cpu: { usage: null }, memory: { usedMb: null, totalMb: 8192 }, disk: { percent: null } }, [DASH, DASH, DASH]],
+    ["missing values", { memory: { usedMb: 5400 } }, [DASH, DASH, DASH]],
+    ["unreadable values", { cpu: { usage: "NaN" }, memory: { usedMb: 0, totalMb: 0 }, disk: { percent: "?" } }, [DASH, DASH, DASH]],
+    ["a null answer", null, [DASH, DASH, DASH]],
+    ["a failed request", new Error("unreachable"), [DASH, DASH, DASH]],
+  ])("%s", async (_name, answer, texts) => {
+    mGetServers.mockResolvedValue({ servers: [SERVERS.servers[0]] });
+    mGetServerRelayStatus.mockRejectedValue(new Error("skip relay status"));
+    if (answer instanceof Error) mGetServerSystem.mockRejectedValue(answer);
+    else mGetServerSystem.mockResolvedValue(answer);
+
+    render(
+      <Providers>
+        <ServersPage />
+      </Providers>,
+    );
+
+    const bars = await Promise.all(["cpu", "ram", "disk"].map((m) => screen.findByTestId(`metric-${m}`)));
+    bars.forEach((bar, i) => {
+      expect(bar.textContent?.replace(/^(CPU|RAM|Disk)/, "")).toBe(texts[i]);
+      const fill = within(bar).getByTestId("metric-fill");
+      if (texts[i] === DASH || texts[i].startsWith("0")) expect(fill.style.width).toBe("0%");
+      else expect(fill.style.width).not.toBe("0%");
+    });
   });
 });

@@ -17,6 +17,8 @@ vi.mock("@/lib/api", async (importOriginal) => {
   return {
     ...actual,
     getServer: (...a: unknown[]) => mGetServer(...a),
+    // Never answers: the history is not under test here and must not reach the real API.
+    getServerMetrics: () => new Promise(() => {}),
     getApps: (...a: unknown[]) => mGetApps(...a),
     getAppsUpstream: (...a: unknown[]) => mGetUpstream(...a),
     syncServer: (...a: unknown[]) => mSyncServer(...a),

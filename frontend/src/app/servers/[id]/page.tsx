@@ -18,6 +18,7 @@ import { DeployOutcomeNote, DeployStepList, HistoryWarningNote, isBlockedSteps, 
 import { BULK_POLL_MS, UNKNOWN_BADGE, UNKNOWN_HINT, bulkSummary, describeFailures, failuresFromLog, initialBulkEntries, isBlockedEntry, isRolledBackEntry, isSettled, isUnknownEntry, pollingStopped, type BulkResult } from "@/lib/bulk-deploy";
 import { ServerReinstallDialog } from "@/components/ServerReinstallDialog";
 import { ServerUpdateImageDialog } from "@/components/ServerUpdateImageDialog";
+import { AlertsSwitch, ServerMetricHistory } from "@/components/ServerMetricHistory";
 import { countOutdated, describeUpstream, failedUpstream, formatCheckedAt, githubCompareUrl, shortSha } from "@/lib/upstream";
 import { EmptyStateIcon } from "@/components/EmptyStateIcon";
 
@@ -41,6 +42,11 @@ export default function ServerDetailPage() {
   const [serverHasHostKey, setServerHasHostKey] = useState(false);
   const [serverRelayDir, setServerRelayDir] = useState<string | null>(null);
   const [serverRelayComposeFile, setServerRelayComposeFile] = useState<string | null>(null);
+  // null until the server has loaded, so the switch never shows a guessed value.
+  const [storedAlerts, setStoredAlerts] = useState<boolean | null>(null);
+  // A new object whenever a save of the switch starts or ends, so a load can
+  // tell whether its alert value may predate a save.
+  const alertSave = useRef({ saving: false });
   const [reinstallOpen, setReinstallOpen] = useState(false);
   const [updateImageOpen, setUpdateImageOpen] = useState(false);
   const [relayStatus, setRelayStatus] = useState<ServerRelayStatus | null>(null);
@@ -203,6 +209,7 @@ export default function ServerDetailPage() {
     // load under StrictMode still runs. Returns whether the load ran, so
     // the first-load effect starts the sync only after a load that did.
     if (deployPollCancelled.current) return false;
+    const alertSaveAtStart = alertSave.current;
     try {
       const [serverData, appsData] = await Promise.all([
         getServer(id),
@@ -210,6 +217,10 @@ export default function ServerDetailPage() {
       ]);
       setServerName(serverData.server.name);
       setServerHost(serverData.server.host);
+      // A load that started before or during a save may answer with the old value.
+      if (!alertSaveAtStart.saving && alertSaveAtStart === alertSave.current) {
+        setStoredAlerts(serverData.server.alertsEnabled ?? null);
+      }
       setServerRelayMode((serverData.server.relayMode as RelayMode | null | undefined) ?? null);
       setServerHasHostKey(Boolean(serverData.server.hasHostKeyPinned));
       setServerRelayDir(serverData.server.relayDir ?? null);
@@ -593,6 +604,10 @@ export default function ServerDetailPage() {
           }}
         />
       )}
+
+      <ServerMetricHistory serverId={id}>
+        {storedAlerts !== null && <AlertsSwitch serverId={id} stored={storedAlerts} onStored={setStoredAlerts} onSaving={(saving) => { alertSave.current = { saving }; }} />}
+      </ServerMetricHistory>
 
       {/* Bulk deploy toolbar */}
       {!loading && apps.length > 1 && (
