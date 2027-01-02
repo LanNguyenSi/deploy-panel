@@ -23,7 +23,7 @@ export default function DashboardPage() {
   useEffect(() => {
     setPinned(getPinnedApps());
     function loadAll() {
-      Promise.all([getServers(), getDeploys({ limit: 10 })])
+      Promise.all([getServers(), getDeploys({ limit: 10, excludeBusy: true })])
         .then(([s, d]) => {
           setEntries(s.servers);
           setDeploys(d.deploys);

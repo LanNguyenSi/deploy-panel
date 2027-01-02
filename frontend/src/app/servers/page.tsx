@@ -356,7 +356,8 @@ export default function ServersPage() {
         </p>
       )}
       {/* Health metrics */}
-      <HealthMetrics system={metrics[s.id]} />
+      {/* `live` holds an entry once the first reading has settled, answered or not. */}
+      <HealthMetrics system={metrics[s.id]} pending={!(s.id in live)} />
     </div>
     );
   }
@@ -605,8 +606,11 @@ function reading(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-/** CPU, RAM and disk of one server card; a value that is not there shows a dash, never 0. */
-function HealthMetrics({ system }: { system: SystemMetrics | null | undefined }) {
+/**
+ * CPU, RAM and disk of one server card; a value that is still being read shows a
+ * placeholder, one that is not there a dash, never 0.
+ */
+function HealthMetrics({ system, pending }: { system: SystemMetrics | null | undefined; pending: boolean }) {
   const usedMb = reading(system?.memory?.usedMb);
   // A total of 0 is the relay's answer for memory it could not read.
   const totalMb = reading(system?.memory?.totalMb) || null;
@@ -614,14 +618,14 @@ function HealthMetrics({ system }: { system: SystemMetrics | null | undefined })
 
   return (
     <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--space-4)", marginTop: "var(--space-3)", paddingTop: "var(--space-3)", borderTop: "1px solid var(--border)" }}>
-      <MetricBar label="CPU" value={reading(system?.cpu?.usage)} max={100} unit="%" />
-      <MetricBar label="RAM" value={totalMb === null ? null : usedMb} max={totalMb ?? 0} unit="MB" />
-      <MetricBar label="Disk" value={reading(disk)} max={100} unit="%" />
+      <MetricBar label="CPU" pending={pending} value={reading(system?.cpu?.usage)} max={100} unit="%" />
+      <MetricBar label="RAM" pending={pending} value={totalMb === null ? null : usedMb} max={totalMb ?? 0} unit="MB" />
+      <MetricBar label="Disk" pending={pending} value={reading(disk)} max={100} unit="%" />
     </div>
   );
 }
 
-function MetricBar({ label, value, max, unit }: { label: string; value: number | null; max: number; unit: string }) {
+function MetricBar({ label, value, max, unit, pending }: { label: string; value: number | null; max: number; unit: string; pending: boolean }) {
   const pct = value !== null && max > 0 ? Math.min(100, (value / max) * 100) : 0;
   const color = pct > 90 ? "var(--danger)" : pct > 75 ? "var(--warning)" : "var(--primary)";
 
@@ -630,7 +634,12 @@ function MetricBar({ label, value, max, unit }: { label: string; value: number |
       <div style={{ display: "flex", justifyContent: "space-between", gap: "var(--space-2)", fontSize: "var(--text-xs)", color: "var(--muted)", marginBottom: 4 }}>
         <span>{label}</span>
         <span style={{ whiteSpace: "nowrap" }}>
-          {value === null ? (
+          {pending ? (
+            <>
+              <span aria-hidden="true" className="skeleton" style={{ display: "inline-block", width: 32, height: 10 }} />
+              <span className="sr-only">loading</span>
+            </>
+          ) : value === null ? (
             <>
               <span aria-hidden="true">–</span>
               <span className="sr-only">no value</span>

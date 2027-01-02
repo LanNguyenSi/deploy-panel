@@ -312,6 +312,14 @@ describe("destructive/mutating functions: exact fetch-call construction", () => 
     expect(fetchMock.mock.calls[0][1].method).toBeUndefined();
   });
 
+  it.each([
+    ["with excludeBusy", { limit: 10, excludeBusy: true }, "limit=10&excludeBusy=true"],
+    ["without excludeBusy", { limit: 10 }, "limit=10"],
+  ])("getDeploys %s", async (_name, params, query) => {
+    await api.getDeploys(params);
+    expect(fetchMock.mock.calls[0][0]).toBe(`${BASE}/api/deploys?${query}`);
+  });
+
   it.each([true, false])("setServerAlerts PATCHes only alertsEnabled=%s", async (alertsEnabled) => {
     await api.setServerAlerts("srv-1", alertsEnabled);
     expect(fetchMock.mock.calls[0][0]).toBe(`${BASE}/api/servers/srv-1`);
