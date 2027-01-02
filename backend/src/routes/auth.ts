@@ -11,6 +11,7 @@ import {
   clearUserSessionCookie,
   presentedPanelSession,
   presentedUserSession,
+  refuseMissingPanelToken,
   secureSessionCookies,
 } from "../middleware/auth.js";
 import { safeCompare } from "../lib/panel-token.js";
@@ -244,7 +245,8 @@ authRouter.get("/github/callback", async (c) => {
 // counted), so it is cleared only on the 429, like every carried cookie.
 authRouter.get("/check", async (c) => {
   const token = config.PANEL_TOKEN;
-  if (!token) return c.json({ authenticated: true }); // no auth configured
+  // No token configured: answered as requireAuth does.
+  if (!token) return refuseMissingPanelToken(c) ?? c.json({ authenticated: true });
 
   const clientKey = loginClientKey(c);
   const panelCookie = presentedPanelSession(c.req.header("Cookie"));

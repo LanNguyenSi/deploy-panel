@@ -15,7 +15,7 @@
  *   accepted it, the two gates disagreeing. The padded token is now a Bearer
  *   credential only; the cookie parser still reads the full value.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../src/lib/prisma.js", () => ({
   prisma: {
@@ -137,5 +137,34 @@ describe("requireAuth panel-token gate (GET /api/servers)", () => {
     const res = await check({ Cookie: `panel_session=${session}=x` });
     expect(res.status).toBe(401);
     expect(await res.json()).toEqual({ authenticated: false });
+  });
+});
+
+describe("without PANEL_TOKEN, /check answers as the gate does", () => {
+  beforeEach(() => {
+    config.PANEL_TOKEN = "";
+    _resetLoginRateLimit();
+  });
+
+  afterEach(() => {
+    config.NODE_ENV = "test";
+    config.PANEL_TOKEN = PADDED;
+    vi.restoreAllMocks();
+  });
+
+  const notConfigured = { error: "server_error", message: "Authentication not configured" };
+
+  it.each([
+    ["production", 500, notConfigured, notConfigured],
+    ["development", 200, { servers: [] }, { authenticated: true }],
+  ] as const)("NODE_ENV=%s: both answer %i", async (mode, status, gatedBody, checkedBody) => {
+    config.NODE_ENV = mode;
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const gated = await servers({});
+    const checked = await check({});
+
+    expect([gated.status, await gated.json()]).toEqual([status, gatedBody]);
+    expect([checked.status, await checked.json()]).toEqual([status, checkedBody]);
   });
 });
