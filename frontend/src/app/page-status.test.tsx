@@ -6,6 +6,7 @@ import DashboardPage from "./page";
 const fixture = vi.hoisted(() => ({
   servers: [] as unknown[],
   deploys: [] as unknown[],
+  deployParams: [] as unknown[],
 }));
 
 vi.mock("@/lib/api", async (importOriginal) => {
@@ -13,7 +14,10 @@ vi.mock("@/lib/api", async (importOriginal) => {
   return {
     ...actual,
     getServers: () => Promise.resolve({ servers: fixture.servers }),
-    getDeploys: () => Promise.resolve({ deploys: fixture.deploys, total: fixture.deploys.length }),
+    getDeploys: (params: unknown) => {
+      fixture.deployParams.push(params);
+      return Promise.resolve({ deploys: fixture.deploys, total: fixture.deploys.length });
+    },
   };
 });
 
@@ -44,6 +48,7 @@ function renderDashboard() {
 beforeEach(() => {
   fixture.servers = [];
   fixture.deploys = [failedDeploy];
+  fixture.deployParams = [];
 });
 
 describe("DashboardPage status lead", () => {
@@ -55,6 +60,12 @@ describe("DashboardPage status lead", () => {
     const offline = within(panel).getByRole("link", { name: /srv-s1\s+offline/ });
     expect(offline).toHaveAttribute("href", "/servers/s1");
     expect(within(panel).getByRole("link", { name: /my-app on srv-a\s+last deploy failed/ })).toHaveAttribute("href", "/deploys");
+  });
+
+  it("asks for its recent deploys without those refused as busy", async () => {
+    renderDashboard();
+    await screen.findByRole("list", { name: "Totals" });
+    expect(fixture.deployParams).toEqual([{ limit: 10, excludeBusy: true }]);
   });
 
   it("is the first content after the page header, ahead of the totals", async () => {

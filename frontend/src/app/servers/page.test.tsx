@@ -728,6 +728,7 @@ describe("ServersPage: cards appear with the list", () => {
   const cpu = (usage: number) => ({ cpu: { usage } });
   const shown = (name: string) => within(card(name)).getByTestId("metric-cpu").textContent;
   const DASH = "CPU–no value";
+  const LOADING = "CPUloading";
 
   function start() {
     vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -750,7 +751,7 @@ describe("ServersPage: cards appear with the list", () => {
 
     await waitFor(() => expect(shown("fast")).toBe("CPU20%"));
     expect(screen.getByTestId("relay-outdated-fast")).toBeInTheDocument();
-    expect(shown("slow")).toBe(DASH);
+    expect(shown("slow")).toBe(LOADING);
     expect(screen.queryByTestId("relay-outdated-slow")).not.toBeInTheDocument();
 
     await settle(() => slowSystem.resolve(cpu(70)));

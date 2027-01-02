@@ -310,6 +310,8 @@ describe("DeploysPage - status labels and filter", () => {
     await waitFor(() =>
       expect(mGetDeploys).toHaveBeenCalledWith(expect.objectContaining({ status: "interrupted" })),
     );
+    // The history page lists every row, the deploys refused as busy too.
+    expect(mGetDeploys.mock.calls.filter(([params]) => params.excludeBusy)).toEqual([]);
   });
 });
 
