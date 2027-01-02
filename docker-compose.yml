@@ -75,7 +75,8 @@ services:
       # owner may use, e.g. a relay on this host's Docker network. Empty = none.
       # Only list servers whose relayUrl you control (see docs/configuration.md).
       TRUSTED_RELAY_SERVER_IDS: ${TRUSTED_RELAY_SERVER_IDS:-}
-      # ntfy alerts for servers without an owner and those in ALERT_SERVER_IDS (see docs/configuration.md#alerts).
+      # ntfy alerts for servers without an owner and those in ALERT_SERVER_IDS
+      # (see docs/configuration.md#alerts).
       # Empty = no alerts. A token needs an https NTFY_URL in production.
       NTFY_URL: ${NTFY_URL:-}
       NTFY_TOPIC: ${NTFY_TOPIC:-}
@@ -86,7 +87,9 @@ services:
       # then be the public backend origin so the callback URL resolves.
       GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
       GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
-      # This file runs in production mode by default (NODE_ENV above): OAuth with this localhost default needs NODE_ENV=development or a non-localhost BACKEND_URL in the .env.
+      # This file runs in production mode by default (NODE_ENV above): OAuth with
+      # this localhost default needs NODE_ENV=development or a non-localhost
+      # BACKEND_URL in the .env.
       BACKEND_URL: ${BACKEND_URL:-http://localhost:3001}
     healthcheck:
       # Same timing as the HEALTHCHECK in backend/Dockerfile (guarded by

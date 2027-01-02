@@ -1,5 +1,6 @@
 import { Hono, type Context } from "hono";
 import { streamSSE } from "hono/streaming";
+import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { validatedJson } from "../lib/validator.js";
 import { urlV3 } from "../lib/zod-url.js";
@@ -155,13 +156,21 @@ function installerRelayUrlMessage(unparsable: boolean): string {
 
 export const serversRouter = new Hono();
 
-/** The servers registered under a host, whatever its case or a trailing dot. */
+/**
+ * The servers registered under a host, whatever its case or a trailing dot. The
+ * id is read too: a caller that changes the host of one row must not count that
+ * row against itself.
+ */
 async function serversOnHost(host: string) {
   const key = (value: string) => value.toLowerCase().replace(/\.$/, "");
   // Compared here: a case-insensitive match in the query reads `_` and `%` as patterns.
-  const servers = await prisma.server.findMany({ select: { name: true, host: true, relayRole: true } });
+  const servers = await prisma.server.findMany({ select: { id: true, name: true, host: true, relayRole: true } });
   return servers.filter((server) => key(server.host) === key(host));
 }
+
+/** The answer of both write routes when another row already holds that host. */
+const hostConflict = (c: Context) =>
+  c.json({ error: "conflict", message: "Server with this host already exists" }, 409);
 
 /** A request text that the database stores, so one it cannot store is refused. */
 const storable = <S extends z.ZodType<string>>(schema: S, field: string) =>
@@ -220,9 +229,14 @@ serversRouter.post("/", validatedJson(createServerSchema), async (c) => {
   });
   if (denied) return denied;
 
-  const existing = await prisma.server.findUnique({ where: { host: data.host } });
-  if (existing) {
-    return c.json({ error: "conflict", message: "Server with this host already exists" }, 409);
+  // The host is stored as written, so the unique index of the database catches
+  // only the exact string; this comparison answers the same way for a host that
+  // differs from a registered one only in letter case or a trailing dot, whoever
+  // owns that row. Nothing is locked, so two creates that differ in spelling and
+  // run at the same moment can still both land (docs/api.md).
+  const existing = await serversOnHost(data.host);
+  if (existing.length > 0) {
+    return hostConflict(c);
   }
 
   // Non-admin actors must own the server they create. Admin rows land with
@@ -252,10 +266,11 @@ serversRouter.patch("/:id", validatedJson(updateServerSchema), async (c) => {
   const owned = await findOwnedServer(actor, id);
   if (!owned) return c.json({ error: "not_found" }, 404);
   const data = c.req.valid("json");
-  // Resending a stored value does not move the relay.
-  const movesRelay =
-    (data.relayUrl !== undefined && data.relayUrl !== owned.relayUrl) ||
-    (data.host !== undefined && data.host !== owned.host);
+  // The host this PATCH moves to, undefined when it does not move. Resending a
+  // stored value does not move the relay, and it is also what decides whether
+  // the host of another row is compared below.
+  const newHost = data.host !== undefined && data.host !== owned.host ? data.host : undefined;
+  const movesRelay = (data.relayUrl !== undefined && data.relayUrl !== owned.relayUrl) || newHost !== undefined;
   const changesRole = data.relayRole !== undefined && data.relayRole !== owned.relayRole;
   const apiKey = isApiKeyRequest(c);
   if (apiKey && (movesRelay || changesRole)) return c.json(PANEL_AUTH_REQUIRED, 403);
@@ -281,6 +296,17 @@ serversRouter.patch("/:id", validatedJson(updateServerSchema), async (c) => {
     relayUrl: data.relayUrl,
   });
   if (denied) return denied;
+
+  // A new host is looked up the way POST looks it up: a host another row holds
+  // in another letter case or with a trailing dot is taken too. The row being
+  // edited is never that row, so re-spelling its own host passes, and an
+  // unchanged host is not compared at all: a row that holds the own host in
+  // another spelling (the exact index allows that) must not stop a PATCH of
+  // other fields. For another owner's row the answer stays the generic one.
+  if (newHost !== undefined) {
+    const others = await serversOnHost(newHost);
+    if (others.some((server) => server.id !== owned.id)) return hostConflict(c);
+  }
 
   // A relay token must not be written while a mutation is in flight: the
   // re-install route stores the token the installer printed, so a token
@@ -328,7 +354,16 @@ serversRouter.patch("/:id", validatedJson(updateServerSchema), async (c) => {
       await audit("server.update", c, server, changes);
     }
     return c.json({ server: sanitizeServer(server) });
-  } catch {
+  } catch (err) {
+    // The host is the only unique column of the row, so a unique violation here
+    // is the conflict the check above answers: it lands here when a create or
+    // another rename writes that host between that read and this write (two
+    // writes whose spellings differ both pass the check, as nothing is locked).
+    // Every other failure stays the answer for a write that did not happen, the
+    // P2025 of a row deleted meanwhile included.
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
+      return hostConflict(c);
+    }
     return c.json({ error: "not_found" }, 404);
   }
 });

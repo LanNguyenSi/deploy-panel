@@ -64,6 +64,7 @@ vi.mock("../src/lib/ghcr.js", async () => {
 });
 
 import { prisma } from "../src/lib/prisma.js";
+import { Prisma } from "@prisma/client";
 import { config } from "../src/config/index.js";
 import { serversRouter } from "../src/routes/servers.js";
 import { executeSshCommand } from "../src/services/ssh-executor.js";
@@ -73,6 +74,7 @@ import { _resetProbeQuota, assertServerTargetsAllowed } from "../src/services/pr
 
 const mServer = prisma.server as unknown as {
   findUnique: ReturnType<typeof vi.fn>;
+  findMany: ReturnType<typeof vi.fn>;
   create: ReturnType<typeof vi.fn>;
   update: ReturnType<typeof vi.fn>;
 };
@@ -392,6 +394,115 @@ describe("PATCH /servers/:id", () => {
       }
     },
   );
+});
+
+// The host is stored as written, so the exact unique index does not see a host
+// that is the same machine in another letter case or with a trailing dot. No
+// existing test covers that comparison on the two write routes:
+// install-relay-route.test.ts covers the third route that uses it, and every
+// other host test here is about private targets.
+describe("the same host in another spelling is the same server", () => {
+  const OWN = "vps-a.example.com";
+  const OWN_ROW = () => serverRow({ host: OWN });
+  const onHost = (id: string, host: string) => [{ id, name: "other-tenant-vps", host }];
+  const conflict = (body: { message: string }) => {
+    // The answer is the same generic one a foreign row got before: no part of
+    // the other row is in it.
+    expect(body.message).toBe("Server with this host already exists");
+    expect(body.message).not.toMatch(/other-tenant-vps|example\.com|\./);
+  };
+
+  afterEach(() => {
+    mServer.findMany.mockResolvedValue([]);
+  });
+
+  it.each<{ name: string; stored: string; typed: string }>([
+    { name: "as stored", stored: "vps-b.example.com", typed: "vps-b.example.com" },
+    { name: "in other case", stored: "VPS-B.Example.COM", typed: "vps-b.example.com" },
+    { name: "with a trailing dot", stored: "vps-b.example.com.", typed: "vps-b.example.com" },
+    { name: "typed with a trailing dot", stored: "vps-b.example.com", typed: "vps-b.example.com." },
+    { name: "in other case and with a trailing dot", stored: "VPS-B.example.com.", typed: "vps-B.EXAMPLE.com" },
+  ])("POST refuses a host another server has $name", async ({ stored, typed }) => {
+    mServer.findMany.mockResolvedValue(onHost("srv-b", stored));
+    mServer.create.mockResolvedValue(serverRow({ host: typed }));
+    const res = await appFor(NON_ADMIN).request("/servers", send("POST", { name: "vps-c", host: typed }));
+    expect(res.status).toBe(409);
+    conflict((await res.json()) as { message: string });
+    expect(mServer.create).not.toHaveBeenCalled();
+  });
+
+  it("POST accepts another host of the same machine (an IP or another name)", async () => {
+    mServer.findMany.mockResolvedValue(onHost("srv-b", "vps-b.example.com"));
+    mServer.create.mockResolvedValue(serverRow({ host: "203.0.113.60" }));
+    const res = await appFor(NON_ADMIN).request("/servers", send("POST", { name: "vps-c", host: "203.0.113.60" }));
+    expect(res.status).toBe(201);
+    expect(mServer.create).toHaveBeenCalledTimes(1);
+  });
+
+  it.each<{ name: string; other: string | null; to: string; status: number }>([
+    { name: "its own row in other case", other: null, to: "VPS-A.Example.COM", status: 200 },
+    { name: "its own row with a trailing dot", other: null, to: "vps-a.example.com.", status: 200 },
+    { name: "another row in other case", other: "VPS-B.Example.COM", to: "vps-b.example.com", status: 409 },
+    { name: "another row with a trailing dot", other: "vps-b.example.com.", to: "vps-b.example.com", status: 409 },
+    { name: "another row exactly", other: "vps-b.example.com", to: "vps-b.example.com", status: 409 },
+  ])("PATCH to a host another row has $name answers $status", async ({ other, to, status }) => {
+    mServer.findUnique.mockResolvedValue(OWN_ROW());
+    // The own row as the database still holds it: the lookup that answers the
+    // new host reads the row before the write moves it.
+    mServer.findMany.mockResolvedValue(other === null ? onHost("srv-a", OWN) : onHost("srv-b", other));
+    mServer.update.mockResolvedValue(serverRow({ host: to }));
+    const res = await appFor(NON_ADMIN).request("/servers/srv-a", send("PATCH", { host: to }));
+    expect(res.status).toBe(status);
+    if (status === 200) {
+      expect(mServer.update.mock.calls[0][0]).toMatchObject({ data: { host: to } });
+    } else {
+      conflict((await res.json()) as { message: string });
+      expect(mServer.update).not.toHaveBeenCalled();
+    }
+  });
+
+  // The exact index lets two rows hold one host in two spellings, so a row that
+  // collides with the own host by spelling must not stop a PATCH that leaves the
+  // host alone: only a real change of it is compared.
+  it.each(["unchanged host resent", "no host in the body"])("PATCH with the %s passes next to such a row", async (which) => {
+    mServer.findUnique.mockResolvedValue(OWN_ROW());
+    mServer.findMany.mockResolvedValue(onHost("srv-b", "VPS-A.Example.COM."));
+    mServer.update.mockResolvedValue(OWN_ROW());
+    const res = await appFor(NON_ADMIN).request(
+      "/servers/srv-a",
+      send("PATCH", which === "unchanged host resent" ? { host: OWN, name: "renamed" } : { name: "renamed" }),
+    );
+    expect(res.status).toBe(200);
+    expect(mServer.update).toHaveBeenCalledTimes(1);
+  });
+
+  // Beyond the comparison, the write itself can lose the race, and the row it
+  // collides with is not "not found".
+  it("a unique violation of the write answers the same conflict", async () => {
+    mServer.findUnique.mockResolvedValue(OWN_ROW());
+    mServer.update.mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError("Unique constraint failed on the fields: (`host`)", {
+        code: "P2002",
+        clientVersion: "5.22.0",
+      }),
+    );
+    const res = await appFor(NON_ADMIN).request("/servers/srv-a", send("PATCH", { host: "203.0.113.77" }));
+    expect(res.status).toBe(409);
+    conflict((await res.json()) as { message: string });
+  });
+
+  it.each([
+    ["P2025 for a row deleted meanwhile", "P2025"],
+    ["any other database failure", "P2003"],
+  ])("%s stays the 404 it was", async (_name, code) => {
+    mServer.findUnique.mockResolvedValue(OWN_ROW());
+    mServer.update.mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError("Request failed.", { code, clientVersion: "5.22.0" }),
+    );
+    const res = await appFor(NON_ADMIN).request("/servers/srv-a", send("PATCH", { host: "203.0.113.77" }));
+    expect(res.status).toBe(404);
+    expect((await res.json()) as { error: string }).toEqual({ error: "not_found" });
+  });
 });
 
 describe("per-id SSH routes on a pre-existing row with an internal host", () => {
