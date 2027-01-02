@@ -748,16 +748,18 @@ describe("which servers alert", () => {
 
   // An owned server is measured only through a relay the operator also listed:
   // its relay name resolves to a private address here, so with an id on the
-  // alert list alone every sample of it is refused and stored as a failed one
-  // (the unreachable rows above cover that). Only where both lists hold the id
-  // can such a server report RAM and disk.
-  it("alerts an owner with its id on both lists", async () => {
+  // alert list alone every sample of it is refused and stored as a failed one.
+  // Only where both lists hold the id can such a server report RAM and disk.
+  it.each([
+    { lists: "both lists", trusted: ["srv-a"], alerts: ["srv-a: disk full", "srv-a: RAM high"] },
+    { lists: "the alert list only", trusted: [] as string[], alerts: ["srv-a: unreachable"] },
+  ])("alerts an owner with its id on $lists", async ({ trusted, alerts }) => {
     cfg.ALERT_SERVER_IDS = ["srv-a"];
-    cfg.TRUSTED_RELAY_SERVER_IDS = ["srv-a"];
+    cfg.TRUSTED_RELAY_SERVER_IDS = trusted;
     servers = [server("srv-a", { userId: "user-a" })];
     await start({ mem: 95, disk: 90 });
     for (let i = 0; i < 4; i++) await sample();
-    expect(titles()).toEqual(["srv-a: disk full", "srv-a: RAM high"]);
+    expect(titles()).toEqual(alerts);
   });
 
   // An id taken off the list silences the server from the next sample: the open

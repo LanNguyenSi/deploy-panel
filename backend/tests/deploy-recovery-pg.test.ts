@@ -1,9 +1,10 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { PrismaClient } from "@prisma/client";
+import { Hono } from "hono";
 
 /**
  * The App-card guard of connection-lost recovery (settleRecoveredAppCard in
@@ -14,7 +15,9 @@ import type { PrismaClient } from "@prisma/client";
  * compared as an object there. This file runs it: it applies the committed
  * migrations to a scratch schema, seeds Deploy rows of each kind and state, and
  * checks which of them keep the App card, with the same filter production uses
- * (newerRowsKeepCard) and once end to end through recoverBrokenDeploy.
+ * (newerRowsKeepCard) and once end to end through recoverBrokenDeploy. A deploy
+ * the relay refuses as busy runs here too: the guard of its App-card write and
+ * the `excludeBusy` filter of GET /api/deploys are queries as well.
  *
  * Gated on DEPLOY_PANEL_PG_TEST_URL, a Postgres connection URL for a database
  * the test may create and drop a schema in (for example
@@ -36,7 +39,13 @@ if (!enabled) {
 }
 
 vi.mock("../src/lib/post-deploy-gate.js", () => ({ verifyDeployHealth: vi.fn() }));
-vi.mock("../src/lib/relay.js", () => ({ relayRequest: vi.fn() }));
+vi.mock("../src/lib/relay.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/lib/relay.js")>()),
+  relayRequest: vi.fn(),
+}));
+vi.mock("../src/lib/provision-secrets.js", () => ({
+  provisionAndCheckAppSecrets: vi.fn().mockResolvedValue({ provisionedKeys: [], wrote: false, missing: [] }),
+}));
 
 const repoRoot = path.resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const schemaPath = path.join(repoRoot, "backend/prisma/schema.prisma");
@@ -242,6 +251,152 @@ describe.skipIf(!enabled)("App-card guard of connection-lost recovery on a real 
       const { app, dropped } = await recover([{ id: "n", status: "rolled_back", createdAt: LATER, kind: "rollback" }]);
       expect(dropped?.status).toBe("failed");
       expect(app?.status).toBe("deploying");
+    });
+  });
+
+  describe("a deploy the relay refuses as busy, over real rows", () => {
+    async function refuse(seeded: Awaited<ReturnType<typeof seed>>, deployId: string, previousStatus: string) {
+      const { streamDeploy } = await import("../src/lib/stream-deploy.js");
+      await streamDeploy({
+        serverId: seeded.serverId,
+        deployId: seeded.ids.get(deployId) as string,
+        appId: seeded.appId,
+        appName: "my-app",
+        relayUrl: "http://relay.invalid",
+        relayToken: null,
+        relayRole: null,
+        body: {},
+        previousStatus,
+      });
+    }
+
+    const cardOf = async (appId: string) => (await db.app.findUnique({ where: { id: appId } }))?.status;
+
+    beforeEach(() => {
+      vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("busy", { status: 409 }));
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    // `dropped` is the other row of the app (running unless the case says
+    // otherwise), `n` the refused attempt; the card starts on `deploying`.
+    it.each([
+      { name: "another deploy is running, captured before it was dispatched", other: "running", kind: "deploy", captured: "healthy", card: "deploying" },
+      { name: "another deploy is running, captured as deploying", other: "running", kind: "deploy", captured: "deploying", card: "deploying" },
+      { name: "only a rollback is running", other: "running", kind: "rollback", captured: "unhealthy", card: "unhealthy" },
+      { name: "a running row of a kind this code does not know", other: "running", kind: "future-kind", captured: "healthy", card: "deploying" },
+      { name: "the other deploy has finished", other: "success", kind: "deploy", captured: "unhealthy", card: "unhealthy" },
+      { name: "only an interrupted deploy is left", other: "interrupted", kind: "deploy", captured: "deploying", card: "unknown" },
+    ])("$name: the card reads $card", async ({ other, kind, captured, card }) => {
+      const seeded = await seed([{ id: "n", status: "running", createdAt: LATER }]);
+      await db.deploy.update({ where: { id: seeded.ids.get("dropped") as string }, data: { status: other, kind } });
+
+      await refuse(seeded, "n", captured);
+
+      expect(await cardOf(seeded.appId)).toBe(card);
+    });
+
+    it("a deploy running for ANOTHER app does not keep the card on deploying", async () => {
+      const seeded = await seed([{ id: "n", status: "running", createdAt: LATER }]);
+      await db.deploy.update({ where: { id: seeded.ids.get("dropped") as string }, data: { status: "success" } });
+      const other = await db.app.create({
+        data: { serverId: seeded.serverId, name: "other-app", path: "/home/deploy/apps/other-app" },
+      });
+      await db.deploy.create({ data: { serverId: seeded.serverId, appId: other.id, status: "running" } });
+
+      await refuse(seeded, "n", "unhealthy");
+
+      expect(await cardOf(seeded.appId)).toBe("unhealthy");
+    });
+
+    it("a deploy refused while a rollback runs, then the rollback is rejected before_reset: the card keeps its earlier status", async () => {
+      const { appsRouter } = await import("../src/routes/apps.js");
+      const { RelayError, relayRequest } = await import("../src/lib/relay.js");
+      let rejectRollback: (err: Error) => void = () => {};
+      vi.mocked(relayRequest).mockImplementation(
+        () =>
+          new Promise<never>((_resolve, reject) => {
+            rejectRollback = reject;
+          }),
+      );
+      const seeded = await seed([]);
+      await db.deploy.update({ where: { id: seeded.ids.get("dropped") as string }, data: { status: "success" } });
+      await db.app.update({ where: { id: seeded.appId }, data: { status: "healthy" } });
+      const app = new Hono<{ Variables: { isAdmin: boolean } }>();
+      app.use("/*", async (c, next) => {
+        c.set("isAdmin", true);
+        await next();
+      });
+      app.route("/servers/:serverId/apps", appsRouter as never);
+
+      const rollback = app.request(`/servers/${seeded.serverId}/apps/my-app/rollback`, { method: "POST" });
+      await vi.waitFor(() => expect(relayRequest).toHaveBeenCalled());
+      // What the deploy dispatch writes before streamDeploy runs.
+      const attempt = await db.deploy.create({ data: { serverId: seeded.serverId, appId: seeded.appId, status: "running" } });
+      seeded.ids.set("n", attempt.id);
+      await db.app.update({ where: { id: seeded.appId }, data: { status: "deploying" } });
+      await refuse(seeded, "n", "healthy");
+      const body = JSON.stringify({ error: "nothing to roll back to", phase: "before_reset" });
+      rejectRollback(new RelayError(`Relay error (400): ${body}`, 400, body));
+
+      expect((await rollback).status).toBe(400);
+      expect(await cardOf(seeded.appId)).toBe("healthy");
+    });
+
+    it("two refused attempts at the same time do not leave the card on deploying", async () => {
+      const seeded = await seed([{ id: "n", status: "running", createdAt: LATER }]);
+      // Neither row write starts before both attempts have reached it, so what
+      // an attempt decides before its own row is final sees the other running.
+      const { prisma } = await import("../src/lib/prisma.js");
+      const update = prisma.deploy.update.bind(prisma.deploy);
+      let arrived = 0;
+      let open: () => void = () => {};
+      const both = new Promise<void>((resolve) => {
+        open = resolve;
+      });
+      const barrier = vi.spyOn(prisma.deploy, "update").mockImplementation((async (args: Parameters<typeof update>[0]) => {
+        if (++arrived === 2) open();
+        await both;
+        return update(args);
+      }) as never);
+
+      await Promise.all([refuse(seeded, "dropped", "deploying"), refuse(seeded, "n", "deploying")]);
+
+      expect(barrier).toHaveBeenCalledTimes(2);
+      expect(await cardOf(seeded.appId)).toBe("unknown");
+    });
+
+    it("GET /api/deploys with excludeBusy leaves out the busy refusals only, in the rows and the total", async () => {
+      const { deploysRouter } = await import("../src/routes/deploys.js");
+      const seeded = await seed([
+        { id: "busy", status: "running", createdAt: LATER },
+        { id: "scheduled", status: "failed", createdAt: LATER, kind: "refused" },
+        { id: "no-log", status: "failed", createdAt: LATER, kind: "refused" },
+        { id: "quotes", status: "failed", createdAt: LATER, kind: "refused" },
+      ]);
+      await refuse(seeded, "busy", "healthy");
+      const log = (output: string) => JSON.stringify([{ name: "deploy", status: "failure", durationMs: 0, output }]);
+      await db.deploy.update({ where: { id: seeded.ids.get("scheduled") as string }, data: { log: log("missing env") } });
+      // A scheduler reason that quotes the marker is text, not the marker.
+      await db.deploy.update({ where: { id: seeded.ids.get("quotes") as string }, data: { log: log('"kind":"deploy-conflict"') } });
+      const app = new Hono<{ Variables: { isAdmin: boolean } }>();
+      app.use("/*", async (c, next) => {
+        c.set("isAdmin", true);
+        await next();
+      });
+      app.route("/deploys", deploysRouter as never);
+
+      const list = async (query: string) => {
+        const res = await app.request(`/deploys?appId=${seeded.appId}${query}`);
+        const body = (await res.json()) as { deploys: Array<{ id: string }>; total: number };
+        const names = new Map([...seeded.ids].map(([name, id]) => [id, name]));
+        return { ids: body.deploys.map((d) => names.get(d.id)).sort(), total: body.total };
+      };
+
+      expect(await list("")).toEqual({ ids: ["busy", "dropped", "no-log", "quotes", "scheduled"], total: 5 });
+      expect(await list("&excludeBusy=true")).toEqual({ ids: ["dropped", "no-log", "quotes", "scheduled"], total: 4 });
     });
   });
 });

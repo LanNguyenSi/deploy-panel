@@ -24,6 +24,12 @@ export function isPreflightCheckStep(step: unknown): boolean {
  */
 export const CONFLICT_STEP_KIND = "deploy-conflict";
 
+/**
+ * How that step reads inside the stored `deploy.log` text, for a query. A quote
+ * inside a step's text is escaped there, so only a real `kind` key matches.
+ */
+export const BUSY_REFUSAL_LOG_MARK = `"kind":"${CONFLICT_STEP_KIND}"`;
+
 function isConflictStep(step: unknown): boolean {
   return !!step && typeof step === "object" && (step as { kind?: unknown }).kind === CONFLICT_STEP_KIND;
 }

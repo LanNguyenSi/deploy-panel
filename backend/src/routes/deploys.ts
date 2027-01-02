@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { prisma } from "../lib/prisma.js";
 import { getActorContext } from "../lib/ownership.js";
-import { classifyDeployLogOutcome, isPreflightBlockedDeployLog } from "../lib/deploy-log.js";
+import { BUSY_REFUSAL_LOG_MARK, classifyDeployLogOutcome, isPreflightBlockedDeployLog } from "../lib/deploy-log.js";
 import { parsePagination } from "../lib/pagination.js";
 import { isStorableText, unstorableMessage } from "../lib/storable.js";
 
@@ -21,6 +21,10 @@ deploysRouter.get("/", async (c) => {
     return c.json({ error: "bad_request", message: pagination.error }, 400);
   }
   const { limit, offset } = pagination;
+  const excludeBusy = c.req.query("excludeBusy") || "false";
+  if (excludeBusy !== "true" && excludeBusy !== "false") {
+    return c.json({ error: "bad_request", message: "excludeBusy must be true or false" }, 400);
+  }
   for (const [field, value] of Object.entries({ serverId, appId, status })) {
     if (value !== undefined && !isStorableText(value)) {
       return c.json({ error: "bad_request", message: unstorableMessage(field) }, 400);
@@ -31,6 +35,10 @@ deploysRouter.get("/", async (c) => {
   if (serverId) where.serverId = serverId;
   if (appId) where.appId = appId;
   if (status) where.status = status;
+  // The attempts the relay refused as busy never ran. A refused row of the
+  // scheduler has no such step and stays in. `not: null`: SQL would otherwise
+  // leave out a refused row without a log, as neither a match nor a miss.
+  if (excludeBusy === "true") where.NOT = { kind: "refused", log: { not: null, contains: BUSY_REFUSAL_LOG_MARK } };
   // Inherit ownership through the parent server. Non-admin actors only see
   // deploys on servers they own; admins see everything.
   if (!actor.isAdmin) {

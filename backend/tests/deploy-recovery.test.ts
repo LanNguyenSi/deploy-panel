@@ -403,7 +403,7 @@ describe("recoverBrokenDeploy: a healthy probe needs proof the target was reache
     expect(steps.at(-1).output).toContain("later-deploy");
     expect(mRelay).not.toHaveBeenCalled();
     expect(mDeployFindFirst).toHaveBeenCalledWith({
-      where: { appId: "a1", id: { not: "d1" }, createdAt: { gt: DEPLOY_START } },
+      where: { appId: "a1", id: { not: "d1" }, createdAt: { gt: DEPLOY_START }, kind: { not: "refused" } },
       select: { id: true },
     });
   });

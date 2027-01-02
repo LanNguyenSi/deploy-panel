@@ -554,7 +554,8 @@ export async function checkDeployTargetDetailed(
   let failedCheck = "deploy history lookup failed";
   try {
     const laterDeploy = await prisma.deploy.findFirst({
-      where: { appId: deploy.appId, id: { not: deploy.id }, createdAt: { gt: deploy.createdAt } },
+      // A refused row never ran, so it cannot have moved the repo.
+      where: { appId: deploy.appId, id: { not: deploy.id }, createdAt: { gt: deploy.createdAt }, kind: { not: "refused" } },
       select: { id: true },
     });
     if (laterDeploy) {

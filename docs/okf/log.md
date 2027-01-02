@@ -1,6 +1,8 @@
 # Log
 
 <!-- Add new entries at the top, newest first. -->
+- 2027-01-02T12:06:46Z, refused deploys no longer decide the app status or count as a newer deploy, and a lost race for a server host answers a conflict (`backend/src/lib/stream-deploy.ts`, `backend/src/lib/deploy-target.ts`, `backend/src/routes/servers.ts`, `backend/src/routes/deploys.ts`, `docs/api.md`): the claims were read against the change and hold. Re-stamped: app-secrets-config-footgun.md, auth-and-ownership-model.md, deploy-outcome-trust-chain.md, realtime-update-strategy.md, vps-onboarding-relay-provisioning.md.
+
 - 2027-01-02T07:34:16Z, read against the host comparison of the server routes; the statements still hold. Re-stamped: app-secrets-config-footgun.md, auth-and-ownership-model.md, vps-onboarding-relay-provisioning.md.
 
 - 2027-01-02T07:25:13Z, the Servers page shows its cards with the list and fills them one by one (`frontend/src/app/servers/page.tsx`, `frontend/src/app/servers/[id]/page.tsx`, `frontend/src/app/page.tsx`): every poll keeps its interval and its transport; `stream-deploy.ts` and `api.ts` are as of the last entry. Re-read against the change. Re-stamped: realtime-update-strategy.md.

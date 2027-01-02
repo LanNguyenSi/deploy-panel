@@ -485,17 +485,31 @@ describe("the same host in another spelling is the same server", () => {
 
   // Beyond the comparison, the write itself can lose the race, and the row it
   // collides with is not "not found".
-  it("a unique violation of the write answers the same conflict", async () => {
+  const uniqueViolation = () =>
+    new Prisma.PrismaClientKnownRequestError("Unique constraint failed on the fields: (`host`)", {
+      code: "P2002",
+      clientVersion: "5.22.0",
+    });
+
+  it.each(["POST", "PATCH"] as const)("%s: a unique violation of the write answers the same conflict", async (route) => {
     mServer.findUnique.mockResolvedValue(OWN_ROW());
-    mServer.update.mockRejectedValue(
-      new Prisma.PrismaClientKnownRequestError("Unique constraint failed on the fields: (`host`)", {
-        code: "P2002",
-        clientVersion: "5.22.0",
-      }),
-    );
-    const res = await appFor(NON_ADMIN).request("/servers/srv-a", send("PATCH", { host: "203.0.113.77" }));
+    mServer.create.mockRejectedValue(uniqueViolation());
+    mServer.update.mockRejectedValue(uniqueViolation());
+    const res =
+      route === "POST"
+        ? await appFor(NON_ADMIN).request("/servers", send("POST", { name: "vps-c", host: "203.0.113.77" }))
+        : await appFor(NON_ADMIN).request("/servers/srv-a", send("PATCH", { host: "203.0.113.77" }));
     expect(res.status).toBe(409);
     conflict((await res.json()) as { message: string });
+    expect(prisma.auditLog.create).not.toHaveBeenCalled();
+  });
+
+  it("POST: any other failure of the write stays a server error", async () => {
+    mServer.create.mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError("Request failed.", { code: "P2003", clientVersion: "5.22.0" }),
+    );
+    const res = await appFor(NON_ADMIN).request("/servers", send("POST", { name: "vps-c", host: "203.0.113.77" }));
+    expect(res.status).toBe(500);
   });
 
   // The refusal of a private target comes first on both routes: a non-admin is
@@ -953,6 +967,27 @@ describe("installer-reported relay URL is checked before it is stored", () => {
     const res = await appFor(ADMIN).request("/servers/install-relay", send("POST", firstInstallBody));
     const events = await readSseEvents(res);
     expect(events.find((e) => e.event === "done")).toBeDefined();
+  });
+
+  it.each([
+    { who: "a non-admin", actor: NON_ADMIN, code: "P2002", kind: "conflict", message: /already onboarded/ },
+    { who: "an admin", actor: ADMIN, code: "P2002", kind: "conflict", message: /already onboarded/ },
+    { who: "an admin, on another database failure", actor: ADMIN, code: "P2003", kind: "install_failed", message: /Request failed/ },
+  ])("first install: the create fails for $who with $code, answered as $kind", async ({ actor, code, kind, message }) => {
+    mServer.create.mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError("Request failed.", { code, clientVersion: "5.22.0" }),
+    );
+    vi.mocked(executeSshCommand).mockImplementation(async (opts) => {
+      installOutput("https://relay.example.com")(opts);
+      return { exitCode: 0, finished: true };
+    });
+    const events = await readSseEvents(await appFor(actor).request("/servers/install-relay", send("POST", firstInstallBody)));
+    const err = events.find((e) => e.event === "error")?.data;
+    expect(err?.kind).toBe(kind);
+    expect(err?.message).toMatch(message);
+    expect(events.find((e) => e.event === "done")).toBeUndefined();
+    const entries = vi.mocked(prisma.auditLog.create).mock.calls.map((c) => [c[0].data.action, c[0].data.detail]);
+    expect(entries).toEqual([["server.install-relay.failed", kind]]);
   });
 
   it("first install: admin keeps an internal relay URL", async () => {
