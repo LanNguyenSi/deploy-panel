@@ -125,7 +125,7 @@ export default function DashboardPage() {
               <EmptyStateIcon name="server" />
               <div className="empty-state-title">No servers to deploy to</div>
               <div className="empty-state-text">
-                Your {devices === 1 ? "device is" : "devices are"} on the <Link href="/servers">Servers page</Link>.
+                Your {devices === 1 ? "device is" : "devices are"} on the <Link href="/servers" style={{ textDecoration: "underline" }}>Servers page</Link>.
               </div>
             </div>
           ) : servers.length === 0 ? (

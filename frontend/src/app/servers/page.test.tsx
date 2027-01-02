@@ -676,7 +676,11 @@ describe("ServersPage: servers and devices", () => {
     expect(document.body).toHaveFocus();
   });
 
-  it("still moves the focus when a refresh shows the role change before the action's own load", async () => {
+  // The test stores the role before it answers, so a refresh meanwhile may or may not see it.
+  it.each([
+    ["the new role already", device("a")],
+    ["still the old role", entry("a", { relayRole: null })],
+  ])("moves the focus although a refresh during the test shows %s", async (_name, meanwhile) => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let answer!: () => void;
     mTestServer.mockImplementation(() => new Promise((resolve) => { answer = () => resolve({ status: "online" }); }));
@@ -686,13 +690,13 @@ describe("ServersPage: servers and devices", () => {
     await user.click(screen.getByRole("button", { name: "Test" }));
     (document.activeElement as HTMLElement).blur();
 
-    // The test has already stored the role when the refresh reads the list.
-    mGetServers.mockResolvedValue({ servers: [device("a")] });
+    mGetServers.mockResolvedValue({ servers: [meanwhile] });
     await act(async () => vi.advanceTimersByTimeAsync(30_000));
+    mGetServers.mockResolvedValue({ servers: [device("a")] });
+    await act(async () => answer());
     await screen.findByRole("heading", { name: "Devices" });
 
     expect(screen.getByRole("link", { name: "a" })).toHaveFocus();
-    await act(async () => answer());
   });
 
   it("Remove on a device names the history it takes along", async () => {
@@ -791,6 +795,15 @@ describe("ServersPage: cards appear with the list", () => {
     mGetServerSystem.mockRejectedValue(Object.assign(new Error("boom"), { status: 500 }));
     await refresh();
     expect(await screen.findByText("online")).toBeInTheDocument();
+    expect(card("d")).not.toHaveTextContent("Last seen");
+
+    // The contact from before it answered does not come back while the history is read anew.
+    mGetServerSystem.mockResolvedValue(cpu(20));
+    await refresh();
+    mGetServerSystem.mockRejectedValue(notReached());
+    mGetServerMetrics.mockReturnValue(never());
+    await refresh();
+    expect(await screen.findByText("offline")).toBeInTheDocument();
     expect(card("d")).not.toHaveTextContent("Last seen");
   });
 

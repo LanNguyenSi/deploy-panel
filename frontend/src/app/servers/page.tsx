@@ -130,7 +130,6 @@ export default function ServersPage() {
       const data = await getServers();
       if (!isNewest("list", seq)) return;
       setList({ servers: data.servers, seq });
-      setLoading(false);
       const cards = data.servers.map((s) => ({
         id: s.id,
         done: Promise.allSettled([loadReading(s, seq), loadRelayStatus(s.id, seq)]),
