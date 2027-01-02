@@ -113,6 +113,40 @@ describe("isPreflightBlockedDeployLog", () => {
   });
 });
 
+// Which rows the filter matches is run against a real database in
+// deploy-recovery-pg.test.ts.
+describe("GET /api/deploys excludeBusy", () => {
+  const busy = { kind: "refused", log: { not: null, contains: '"kind":"deploy-conflict"' } };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mDeploy.findMany.mockResolvedValue([]);
+    mDeploy.count.mockResolvedValue(0);
+  });
+
+  it.each([
+    ["/deploys", {}],
+    ["/deploys?excludeBusy=", {}],
+    ["/deploys?excludeBusy=false", {}],
+    ["/deploys?excludeBusy=true", { NOT: busy }],
+    ["/deploys?excludeBusy=true&status=failed", { status: "failed", NOT: busy }],
+  ])("GET %s reads and counts the rows with %j", async (path, where) => {
+    const res = await app().request(path);
+
+    expect(res.status).toBe(200);
+    expect(mDeploy.findMany.mock.calls[0][0].where).toEqual(where);
+    expect(mDeploy.count.mock.calls[0][0].where).toEqual(where);
+  });
+
+  it("refuses another value without a lookup", async () => {
+    const res = await app().request("/deploys?excludeBusy=1");
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "bad_request", message: "excludeBusy must be true or false" });
+    for (const call of Object.values(prisma.deploy)) expect(call).not.toHaveBeenCalled();
+  });
+});
+
 describe("GET /api/deploys filters and ids with a NUL character", () => {
   beforeEach(() => {
     vi.clearAllMocks();

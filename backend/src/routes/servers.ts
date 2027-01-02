@@ -172,6 +172,14 @@ async function serversOnHost(host: string) {
 const hostConflict = (c: Context) =>
   c.json({ error: "conflict", message: "Server with this host already exists" }, 409);
 
+/** A write refused by a unique index. The host is the only unique column of a server row besides its id. */
+const isUniqueViolation = (err: unknown) =>
+  err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002";
+
+/** What the first relay install tells a caller who may not learn which server holds the host. */
+const HOST_ALREADY_ONBOARDED =
+  "this host is already onboarded; contact your admin if you believe this is an error";
+
 /** A request text that the database stores, so one it cannot store is refused. */
 const storable = <S extends z.ZodType<string>>(schema: S, field: string) =>
   schema.refine(isStorableText, { error: unstorableMessage(field) });
@@ -248,13 +256,20 @@ serversRouter.post("/", validatedJson(createServerSchema), async (c) => {
   }
 
   // relayToken arrives as plaintext and is stored sealed; "" stores null.
-  const server = await prisma.server.create({
-    data: {
-      ...data,
-      ...(data.relayToken !== undefined ? { relayToken: data.relayToken === "" ? null : sealRelayToken(data.relayToken) } : {}),
-      userId: ownerUserId,
-    },
-  });
+  let server;
+  try {
+    server = await prisma.server.create({
+      data: {
+        ...data,
+        ...(data.relayToken !== undefined ? { relayToken: data.relayToken === "" ? null : sealRelayToken(data.relayToken) } : {}),
+        userId: ownerUserId,
+      },
+    });
+  } catch (err) {
+    // A create that wrote this host after the comparison above ran.
+    if (isUniqueViolation(err)) return hostConflict(c);
+    throw err;
+  }
   audit("server.create", c, server);
   return c.json({ server: sanitizeServer(server) }, 201);
 });
@@ -302,7 +317,8 @@ serversRouter.patch("/:id", validatedJson(updateServerSchema), async (c) => {
   // it (the answer stays the generic one). The row being edited is never that
   // row, so re-spelling its own host passes unless another row already holds
   // that host in another spelling; an unchanged host is not compared at all,
-  // so a row colliding with the own host by spelling never stops a PATCH here.
+  // so a row colliding with the own host by spelling never stops a PATCH that
+  // leaves the host as it is.
   if (newHost !== undefined) {
     const others = await serversOnHost(newHost);
     if (others.some((server) => server.id !== owned.id)) return hostConflict(c);
@@ -357,13 +373,11 @@ serversRouter.patch("/:id", validatedJson(updateServerSchema), async (c) => {
   } catch (err) {
     // The host is the only unique column of the row, so a unique violation here
     // is the conflict the check above answers: it lands here when a create or
-    // another rename writes that host between that read and this write (two
-    // writes whose spellings differ both pass the check, as nothing is locked).
+    // another rename writes that same string between that read and this write
+    // (nothing is locked, and two different spellings collide in neither).
     // Every other failure stays the answer for a write that did not happen, the
     // P2025 of a row deleted meanwhile included.
-    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
-      return hostConflict(c);
-    }
+    if (isUniqueViolation(err)) return hostConflict(c);
     return c.json({ error: "not_found" }, 404);
   }
 });
@@ -839,7 +853,7 @@ serversRouter.post("/install-relay", async (c) => {
         error: "conflict",
         message: actor.isAdmin
           ? `a server with host ${input.host} is already registered (${existing.name}). Delete it or use the manual form to update its credentials.`
-          : "this host is already onboarded; contact your admin if you believe this is an error",
+          : HOST_ALREADY_ONBOARDED,
       },
       409,
     );
@@ -1022,6 +1036,12 @@ serversRouter.post("/install-relay", async (c) => {
         kind = "timeout";
       } else if (err instanceof SshError) {
         kind = err.kind;
+      } else if (isUniqueViolation(err)) {
+        // Another write took the host while the installer ran. The stream has
+        // its status already, so the conflict is an error event; it names no
+        // server, whoever the caller is.
+        kind = "conflict";
+        message = HOST_ALREADY_ONBOARDED;
       }
       await audit("server.install-relay.failed", c, { host: input.host }, kind);
       await outputRelay.writeFinal({

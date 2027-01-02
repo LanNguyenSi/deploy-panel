@@ -104,37 +104,15 @@ async function statusAfterBlocked(appId: string, deployId: string, previousStatu
 }
 
 /**
- * Whether another Deploy row of the app is still `running`, i.e. the
- * `deploying` on the App row is owned by an in-flight deploy of this app
- * rather than left over from an interrupted one. The row being finalized is
- * excluded (it is `running` itself at this point), and the lookup is scoped
- * to the app: the only running row of a different deploy is no proof that
- * THIS app owns the card.
- */
-async function anotherDeployRunning(appId: string, deployId: string): Promise<boolean> {
-  try {
-    const running = await prisma.deploy.findFirst({
-      where: { appId, id: { not: deployId }, status: "running" },
-      select: { id: true },
-    });
-    return running !== null;
-  } catch {
-    // A failed existence check must not become a status write that could
-    // overwrite a card a live deploy owns: assume the deploy is running and
-    // leave the App row alone. The stuck-sweep (startup.ts) stays the backstop.
-    return true;
-  }
-}
-
-/**
  * Terminal write for a deploy the relay refused at preflight. The deploy row
  * ends `failed` with the failed checks as its log; the App row is restored to
  * its pre-dispatch status (and `lastDeployAt` is left alone) because nothing
  * was deployed, unlike a real failure which marks the app `unhealthy`.
  * With `keepAppStatus` (set by the blocked callers when the captured status
- * is `deploying`, and by the relay-409 caller only after `anotherDeployRunning`
- * confirmed a running row of this app) the App row is not written at all: the
- * running deploy owns the card.
+ * is `deploying`) the App row is not written at all: the running deploy owns
+ * the card. A `refused` row is decided in the write itself instead, whatever
+ * was captured: it lands only while no other deploy or rollback of the app is
+ * `running`.
  */
 async function finalizeBlockedDeploy(opts: {
   deployId: string;
@@ -145,7 +123,7 @@ async function finalizeBlockedDeploy(opts: {
   commitAfter?: string | null;
   duration: number;
   /**
-   * Leave the App row untouched. Set when another deploy of the app is known
+   * Leave the App row untouched. Set when another deploy of the app is taken
    * to be running: it already owns the card (`deploying`), so any settled
    * status written here would overwrite a deploy that is still in flight.
    */
@@ -170,7 +148,23 @@ async function finalizeBlockedDeploy(opts: {
   });
   if (opts.keepAppStatus) return;
   const restored = await statusAfterBlocked(opts.appId, opts.deployId, opts.previousStatus);
-  await prisma.app.update({ where: { id: opts.appId }, data: { status: restored } });
+  if (!opts.refused) {
+    await prisma.app.update({ where: { id: opts.appId }, data: { status: restored } });
+    return;
+  }
+  // The captured status can be older than a deploy dispatched at nearly the
+  // same moment, so the rows decide, in the same statement as the write. The
+  // row of this attempt is final by now: of two refused attempts the later one
+  // finds no running row and takes the card off `deploying`.
+  await prisma.app
+    .updateMany({
+      where: { id: opts.appId, deploys: { none: { id: { not: opts.deployId }, status: "running" } } },
+      data: { status: restored },
+    })
+    .catch((err) => {
+      // The card stays as it is; the stuck-sweep (startup.ts) is the backstop.
+      console.error(`[stream-deploy] could not restore the app status after refused deploy ${opts.deployId}:`, err);
+    });
 }
 
 export interface FinalizeDeployOpts {
@@ -478,24 +472,17 @@ export async function streamDeploy(opts: {
       const reason = `Relay rejected the deploy: ${res.status} ${bodyText || res.statusText}`;
       // 409: the relay is busy (another deploy is running, or a self-update)
       // and refused the request. Nothing was deployed by this request, so the
-      // row is stored as `refused` and the app keeps its previous status
-      // instead of turning unhealthy. A `deploying` capture is kept only
-      // while a Deploy row of THIS app is actually still running: a capture
-      // left over from an interrupted deploy owns nothing, and keeping it
-      // would leave the card stale forever. Without a running row the status
-      // is corrected the way every other finished blocked deploy is (the
-      // history fallback in statusAfterBlocked); the earlier status is
-      // restored for any other capture.
+      // row is stored as `refused` and the app does not turn unhealthy. While
+      // another deploy of the app is running the card is its own; otherwise the
+      // earlier status is restored, and a `deploying` capture, left over from an
+      // interrupted deploy, is corrected from the history (statusAfterBlocked).
       if (res.status === 409) {
-        const keepAppStatus =
-          previousStatus === "deploying" && (await anotherDeployRunning(appId, deployId));
         await finalizeBlockedDeploy({
           deployId,
           appId,
           previousStatus,
           steps: [{ name: "deploy-conflict", kind: CONFLICT_STEP_KIND, status: "failure", durationMs: 0, message: reason, output: reason }],
           duration: Date.now() - startedAt,
-          keepAppStatus,
           refused: true,
         });
         return;

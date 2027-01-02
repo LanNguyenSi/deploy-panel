@@ -552,12 +552,13 @@ describe("recoverStuckDeploys", () => {
       expect(recoveryOutput()).toContain("another deploy or rollback of this app (later-rollback)");
       expect(mRelay.mock.calls.map((c) => c[0].path)).toEqual(["/api/apps/event-booking-system/preflight"]);
       // Scoped to this app, to rows created strictly after this one, and not
-      // to the record itself.
+      // to the record itself; a refused row never ran and does not count.
       const laterQuery = mDeployFindFirst.mock.calls.map((c) => c[0]).find((a: any) => a.where.createdAt?.gt);
       expect(laterQuery.where).toEqual({
         appId: "at1",
         id: { not: "t1" },
         createdAt: { gt: DEPLOY_START },
+        kind: { not: "refused" },
       });
     });
 
