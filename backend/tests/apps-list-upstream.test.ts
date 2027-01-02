@@ -57,11 +57,11 @@ beforeEach(() => {
 });
 
 describe("GET /servers/:serverId/apps", () => {
-  it("reads only the newest deploy of each app with one bounded query", async () => {
+  it("reads only the newest deploy of each app that was not refused, with one bounded query", async () => {
     await get("");
     expect(mDeployFirst).toHaveBeenCalledTimes(2);
     expect(mDeployFirst).toHaveBeenCalledWith({
-      where: { appId: "1" },
+      where: { appId: "1", kind: { not: "refused" } },
       orderBy: { createdAt: "desc" },
       select: { status: true, log: true },
     });

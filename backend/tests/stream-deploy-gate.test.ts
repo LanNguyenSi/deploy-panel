@@ -89,6 +89,8 @@ describe("streamDeploy — pre-deploy secret provisioning + required-env gate", 
     expect(lastCall(mAppUpdate).data.status).toBe("healthy");
     const steps = JSON.parse(lastCall(mDeployUpdate).data.log);
     expect(steps.at(-1)).toMatchObject({ name: "env-preflight", kind: "preflight-check", status: "failure" });
+    // Only a relay refusal as busy is stored as `refused`.
+    expect(lastCall(mDeployUpdate).data).not.toHaveProperty("kind");
     expect(steps.at(-1).output).toContain("METRICS_API_TOKEN");
     expect(recoverBrokenDeploy).not.toHaveBeenCalled();
 
@@ -300,6 +302,7 @@ describe("streamDeploy: relay response handling", () => {
     await streamDeploy({ ...baseOpts, previousStatus: "healthy" });
 
     expect(lastCall(mDeployUpdate).data.status).toBe("failed");
+    expect(lastCall(mDeployUpdate).data.kind).toBe("refused");
     expect(lastCall(mAppUpdate).data.status).toBe("healthy");
     expect(recoverBrokenDeploy).not.toHaveBeenCalled();
     const steps = JSON.parse(lastCall(mDeployUpdate).data.log);
@@ -315,7 +318,7 @@ describe("streamDeploy: relay response handling", () => {
   });
 
   const conflictResponse = () =>
-    new Response("busy", { status: 409, statusText: "Conflict" });
+    new Response("Cannot start deploy: self-update is already in progress", { status: 409, statusText: "Conflict" });
 
   it("relay 409 with a `deploying` capture and a running deploy row of the app: the running deploy owns the card, App.status is not written", async () => {
     // A sibling row of THIS app still `running` (the current one excluded):
@@ -329,6 +332,7 @@ describe("streamDeploy: relay response handling", () => {
     expect(mAppUpdate).not.toHaveBeenCalled();
     expect(mDeployFindMany).not.toHaveBeenCalled();
     expect(lastCall(mDeployUpdate).data.status).toBe("failed");
+    expect(lastCall(mDeployUpdate).data.kind).toBe("refused");
     const steps = JSON.parse(lastCall(mDeployUpdate).data.log);
     expect(steps).toHaveLength(1);
     expect(steps[0]).toMatchObject({ name: "deploy-conflict", kind: "deploy-conflict", status: "failure" });

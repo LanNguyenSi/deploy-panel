@@ -100,7 +100,8 @@ appsRouter.get("/", async (c) => {
   const newest = await Promise.all(
     apps.map((a) =>
       prisma.deploy.findFirst({
-        where: { appId: a.id },
+        // A refused row never ran: it does not stand in for the newest deploy.
+        where: { appId: a.id, kind: { not: "refused" } },
         orderBy: { createdAt: "desc" },
         select: { status: true, log: true },
       }),

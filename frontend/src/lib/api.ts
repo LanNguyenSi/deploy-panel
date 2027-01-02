@@ -732,6 +732,8 @@ export async function getAppPreflight(serverId: string, name: string): Promise<{
 /** A row of `GET /api/deploys`: no raw log, only the derived `blocked` flag (true for a deploy blocked at preflight, not a relay 409 conflict). */
 export interface DeployWithRelations extends Omit<Deploy, "log"> {
   blocked: boolean;
+  /** The stored row kind: `deploy`, `rollback` or `refused`. */
+  kind?: string;
   /** Backend verdict for a finished deploy (see lib/status.ts); null when it has none, absent from an older backend. */
   outcome?: import("./status").DeployOutcome | null;
   app: { name: string };
