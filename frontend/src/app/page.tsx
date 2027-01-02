@@ -69,7 +69,7 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      <StatusPanel status={status} deployCount={deploys.length} />
+      <StatusPanel status={status} deployCount={deploys.length} deviceCount={devices} />
 
       {/* Counters: secondary context, the status panel above is the lead */}
       <ul className="dashboard-counts" aria-label="Totals">
@@ -120,7 +120,15 @@ export default function DashboardPage() {
             <h2 style={{ fontSize: "var(--text-md)", fontWeight: 600 }}>Servers</h2>
             <Link href="/servers" className="btn btn-secondary btn-sm">View all</Link>
           </div>
-          {servers.length === 0 ? (
+          {servers.length === 0 && devices > 0 ? (
+            <div className="card empty-state" style={{ padding: "var(--space-8) var(--space-4)" }}>
+              <EmptyStateIcon name="server" />
+              <div className="empty-state-title">No servers to deploy to</div>
+              <div className="empty-state-text">
+                Your {devices === 1 ? "device is" : "devices are"} on the <Link href="/servers" style={{ textDecoration: "underline" }}>Servers page</Link>.
+              </div>
+            </div>
+          ) : servers.length === 0 ? (
             <div className="card empty-state" style={{ padding: "var(--space-8) var(--space-4)" }}>
               <EmptyStateIcon name="server" />
               <div className="empty-state-title">No servers yet</div>

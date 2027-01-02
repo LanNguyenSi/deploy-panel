@@ -215,6 +215,12 @@ describe("DashboardPage with devices", () => {
     expect(container.querySelectorAll("a[href^='/servers/']")).toHaveLength(servers.filter((s) => !("relayRole" in s)).length);
     expect(screen.queryByText(/srv-d/)).not.toBeInTheDocument();
     expect(screen.queryByText(/needs? attention/)).not.toBeInTheDocument();
-    expect(screen.queryByText("No servers yet") !== null).toBe(line.startsWith("0 servers"));
+    // With devices and no server nothing asks for a first server.
+    const devicesOnly = line.startsWith("0 servers");
+    expect(screen.queryByText("No servers to deploy to") !== null).toBe(devicesOnly);
+    expect(screen.queryByRole("heading", { name: "No servers to monitor" }) !== null).toBe(devicesOnly);
+    expect(screen.queryByText("No servers yet")).not.toBeInTheDocument();
+    expect(screen.queryByText("Nothing to monitor yet")).not.toBeInTheDocument();
+    expect(screen.queryByText(/add (a|your first) server/i)).not.toBeInTheDocument();
   });
 });

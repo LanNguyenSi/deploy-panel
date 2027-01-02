@@ -2265,6 +2265,7 @@ describe("ServerDetailPage: device", () => {
     );
     await screen.findByText("my-app");
 
+    expect(screen.queryByText(/Does not fire|cannot update this relay/)).not.toBeInTheDocument();
     expect(screen.getAllByRole("switch")).toHaveLength(1);
     expect(screen.getByRole("switch", { name: "Alerts for this server" })).toBeInTheDocument();
     for (const name of ["Update relay", "Update via SSH (fallback)", "Re-install Relay", "Deploy"]) {
@@ -2318,6 +2319,73 @@ describe("ServerDetailPage: device", () => {
     mGetServerSystem.mockResolvedValue({});
     await tick(60_000);
     expect(screen.getByText("online")).toBeInTheDocument();
+  });
+
+  it("shows a stored online again when a panel error follows an unreachable reading", async () => {
+    vi.useFakeTimers();
+    mGetServerMetrics.mockResolvedValue(reading(at(12)));
+    mGetServerSystem.mockRejectedValue(Object.assign(new Error("unreachable"), { status: 502 }));
+    renderDevice({ status: "online" });
+    await flush();
+    expect(screen.getByText("offline")).toBeInTheDocument();
+
+    mGetServerSystem.mockRejectedValue(Object.assign(new Error("boom"), { status: 500 }));
+    await tick(60_000);
+    expect(screen.getByText("online")).toHaveClass("badge-success");
+  });
+
+  it.each([
+    ["between two looks", true],
+    ["while a reading is pending", false],
+  ])("asks nothing more once the page is left %s", async (_name, answered) => {
+    vi.useFakeTimers();
+    let answer!: (value: unknown) => void;
+    mGetServerMetrics.mockResolvedValue(reading(at(12)));
+    mGetServerSystem.mockReturnValue(answered ? Promise.resolve({}) : new Promise((resolve) => { answer = resolve; }));
+    mGetServer.mockResolvedValue({ server: DEVICE });
+    mGetServerRelayStatus.mockResolvedValue({ relayRevision: null, latestRevision: null, relayOutdated: null, state: "unknown" });
+    const view = render(
+      <Providers>
+        <ServerDetailPage />
+      </Providers>,
+    );
+    await flush();
+    const requests = () => [mGetServer, mGetServerSystem, mGetServerMetrics, mGetServerRelayStatus].map((m) => m.mock.calls.length);
+    // The first look has gone out before the page is left.
+    expect(mGetServerSystem).toHaveBeenCalled();
+    const asked = requests();
+
+    view.unmount();
+    if (!answered) await act(async () => answer({}));
+    await tick(300_000);
+
+    expect(requests()).toEqual(asked);
+  });
+
+  it("says at the unreachable alert that it needs the alerts of the device", async () => {
+    renderDevice();
+
+    const control = await screen.findByRole("switch", { name: "Unreachable alert" });
+    expect(control).toHaveAccessibleDescription("Does not fire while the alerts for this device are off.");
+    expect(screen.getByRole("switch", { name: "Alerts for this device" })).not.toHaveAccessibleDescription();
+  });
+
+  it.each([
+    [true, true],
+    [false, false],
+    [null, false],
+  ])("relay outdated %s: says how the device's relay is updated: %s", async (relayOutdated, says) => {
+    mGetServer.mockResolvedValue({ server: DEVICE });
+    mGetServerRelayStatus.mockResolvedValue({ relayRevision: "a".repeat(40), latestRevision: "b".repeat(40), relayOutdated, state: "x" });
+    render(
+      <Providers>
+        <ServerDetailPage />
+      </Providers>,
+    );
+    await screen.findByRole("switch", { name: "Unreachable alert" });
+    await act(async () => {});
+
+    expect(screen.queryByText(/The panel cannot update this relay\./) !== null).toBe(says);
   });
 
   it("looks up the last contact again every minute and keeps it when that fails", async () => {
