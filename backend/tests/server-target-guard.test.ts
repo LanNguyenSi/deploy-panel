@@ -86,10 +86,11 @@ type ActorVars = {
 const NON_ADMIN = { userId: "user-a", isAdmin: false };
 const ADMIN = { userId: null, isAdmin: true };
 
-function appFor(actor: { userId: string | null; isAdmin: boolean }) {
+function appFor(actor: { userId: string | null; isAdmin: boolean }, authType?: string) {
   const app = new Hono<ActorVars>();
   app.use("/*", async (c, next) => {
     if (actor.userId) c.set("userId", actor.userId);
+    if (authType) c.set("authType", authType);
     c.set("isAdmin", actor.isAdmin);
     await next();
   });
@@ -412,7 +413,10 @@ describe("the same host in another spelling is the same server", () => {
     expect(body.message).not.toMatch(/other-tenant-vps|example\.com|\./);
   };
 
-  afterEach(() => {
+  beforeEach(() => {
+    // No row inherits a stored row from a previous one: the mock keeps its
+    // implementation across tests, and the POST rows never set findUnique.
+    mServer.findUnique.mockResolvedValue(null);
     mServer.findMany.mockResolvedValue([]);
   });
 
@@ -428,6 +432,9 @@ describe("the same host in another spelling is the same server", () => {
     const res = await appFor(NON_ADMIN).request("/servers", send("POST", { name: "vps-c", host: typed }));
     expect(res.status).toBe(409);
     conflict((await res.json()) as { message: string });
+    // The lookup spans all users: no owner filter reaches the database, so a
+    // foreign row can only ever be answered with the generic message.
+    expect(mServer.findMany.mock.calls[0][0]).not.toHaveProperty("where");
     expect(mServer.create).not.toHaveBeenCalled();
   });
 
@@ -489,6 +496,40 @@ describe("the same host in another spelling is the same server", () => {
     const res = await appFor(NON_ADMIN).request("/servers/srv-a", send("PATCH", { host: "203.0.113.77" }));
     expect(res.status).toBe(409);
     conflict((await res.json()) as { message: string });
+  });
+
+  // The refusal of a private target comes first on both routes: a non-admin is
+  // answered 400 for a private host before another row holding it is looked
+  // up, so a taken host never turns that refusal into another owner's 409.
+  it.each(["POST", "PATCH"] as const)(
+    "%s to a private host another row holds answers 400 private_host, not 409",
+    async (route) => {
+      mServer.findUnique.mockResolvedValue(OWN_ROW());
+      mServer.findMany.mockResolvedValue(onHost("srv-b", "10.9.9.9"));
+      const res =
+        route === "POST"
+          ? await appFor(NON_ADMIN).request("/servers", send("POST", { name: "vps-c", host: "10.9.9.9" }))
+          : await appFor(NON_ADMIN).request("/servers/srv-a", send("PATCH", { host: "10.9.9.9" }));
+      await expectPrivateHost(res, "host");
+      expect(mServer.findMany).not.toHaveBeenCalled();
+      expect(mServer.create).not.toHaveBeenCalled();
+      expect(mServer.update).not.toHaveBeenCalled();
+    },
+  );
+
+  // The refusal of any host change for a `dp_` key comes first as well: the
+  // answer is 403 before a taken host could be answered with the 409.
+  it("PATCH with an API key to a host another row holds answers 403 panel_auth_required", async () => {
+    mServer.findUnique.mockResolvedValue(OWN_ROW());
+    mServer.findMany.mockResolvedValue(onHost("srv-b", "VPS-B.Example.COM"));
+    const res = await appFor(NON_ADMIN, "api_key").request(
+      "/servers/srv-a",
+      send("PATCH", { host: "vps-b.example.com" }),
+    );
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { error: string }).error).toBe("panel_auth_required");
+    expect(mServer.findMany).not.toHaveBeenCalled();
+    expect(mServer.update).not.toHaveBeenCalled();
   });
 
   it.each([

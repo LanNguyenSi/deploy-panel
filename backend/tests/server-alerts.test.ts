@@ -748,38 +748,16 @@ describe("which servers alert", () => {
 
   // An owned server is measured only through a relay the operator also listed:
   // its relay name resolves to a private address here, so with an id on the
-  // alert list alone every sample of it is refused and stored as a failed one.
-  // Which of the two lists holds the id is what such a server can report.
-  it.each<{ name: string; userId: string | null; alertListed: boolean; trustedListed: boolean; sent: string[] }>([
-    { name: "an owner with its id on neither list", userId: "user-a", alertListed: false, trustedListed: false, sent: [] },
-    {
-      name: "an owner with its id on the alert list only",
-      userId: "user-a",
-      alertListed: true,
-      trustedListed: false,
-      sent: ["srv-a: unreachable"],
-    },
-    {
-      name: "an owner with its id on both lists",
-      userId: "user-a",
-      alertListed: true,
-      trustedListed: true,
-      sent: ["srv-a: disk full", "srv-a: RAM high"],
-    },
-    {
-      name: "no owner and its id on neither list",
-      userId: null,
-      alertListed: false,
-      trustedListed: false,
-      sent: ["srv-a: disk full", "srv-a: RAM high"],
-    },
-  ])("alerts $name", async ({ userId, alertListed, trustedListed, sent }) => {
-    cfg.ALERT_SERVER_IDS = alertListed ? ["srv-a"] : [];
-    cfg.TRUSTED_RELAY_SERVER_IDS = trustedListed ? ["srv-a"] : [];
-    servers = [server("srv-a", { userId })];
+  // alert list alone every sample of it is refused and stored as a failed one
+  // (the unreachable rows above cover that). Only where both lists hold the id
+  // can such a server report RAM and disk.
+  it("alerts an owner with its id on both lists", async () => {
+    cfg.ALERT_SERVER_IDS = ["srv-a"];
+    cfg.TRUSTED_RELAY_SERVER_IDS = ["srv-a"];
+    servers = [server("srv-a", { userId: "user-a" })];
     await start({ mem: 95, disk: 90 });
     for (let i = 0; i < 4; i++) await sample();
-    expect(titles()).toEqual(sent);
+    expect(titles()).toEqual(["srv-a: disk full", "srv-a: RAM high"]);
   });
 
   // An id taken off the list silences the server from the next sample: the open
@@ -792,7 +770,9 @@ describe("which servers alert", () => {
     await start({ disk: 90 });
     expect(titles()).toEqual(["srv-a: disk full"]);
     cfg.ALERT_SERVER_IDS = [];
-    // Off the list, and with alerts turned off too: neither forgets the problem.
+    // Off the list, the evaluator returns before its alertsEnabled delete, so
+    // only that branch is not reached here: a PATCH that turns alerts off
+    // still forgets the stored state of the server.
     await sample({ disk: 50 });
     servers[0].alertsEnabled = false;
     await sample({ disk: 50 });

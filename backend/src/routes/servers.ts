@@ -298,11 +298,11 @@ serversRouter.patch("/:id", validatedJson(updateServerSchema), async (c) => {
   if (denied) return denied;
 
   // A new host is looked up the way POST looks it up: a host another row holds
-  // in another letter case or with a trailing dot is taken too. The row being
-  // edited is never that row, so re-spelling its own host passes, and an
-  // unchanged host is not compared at all: a row that holds the own host in
-  // another spelling (the exact index allows that) must not stop a PATCH of
-  // other fields. For another owner's row the answer stays the generic one.
+  // in another letter case or with a trailing dot is taken too, whoever owns
+  // it (the answer stays the generic one). The row being edited is never that
+  // row, so re-spelling its own host passes unless another row already holds
+  // that host in another spelling; an unchanged host is not compared at all,
+  // so a row colliding with the own host by spelling never stops a PATCH here.
   if (newHost !== undefined) {
     const others = await serversOnHost(newHost);
     if (others.some((server) => server.id !== owned.id)) return hostConflict(c);
