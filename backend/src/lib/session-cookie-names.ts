@@ -18,6 +18,16 @@ export function sessionCookieNames(secure: boolean): { panel: string; user: stri
 }
 
 /**
+ * The name of the cookie that holds the OAuth `state` between
+ * GET /api/auth/github/start and the callback. Same rule as the session
+ * cookies: Secure (production) names carry `__Host-`, so a sibling subdomain
+ * cannot plant a state of its own, and the other name is not accepted.
+ */
+export function oauthStateCookieName(secure: boolean): string {
+  return `${secure ? "__Host-" : ""}dp_oauth_state`;
+}
+
+/**
  * `part` without the spaces and tabs at its two ends. An index scan: a pattern
  * anchored at the end of a string would not be linear.
  */

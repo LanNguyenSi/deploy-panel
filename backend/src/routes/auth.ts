@@ -11,6 +11,7 @@ import {
   clearUserSessionCookie,
   presentedPanelSession,
   presentedUserSession,
+  refuseMissingPanelToken,
   secureSessionCookies,
 } from "../middleware/auth.js";
 import { safeCompare } from "../lib/panel-token.js";
@@ -36,6 +37,7 @@ import {
   deleteSession,
   readUserSessionCookie,
 } from "../lib/session.js";
+import { cookieValues, oauthStateCookieName } from "../lib/session-cookie-names.js";
 import {
   checkLoginBlocked,
   loginClientKey,
@@ -119,7 +121,12 @@ authRouter.get("/github/config", (c) => {
 //                                 set user_session cookie, redirect to /
 // If ALLOWED_GITHUB_LOGINS is set, unknown logins are refused at callback.
 
-const OAUTH_STATE_COOKIE = "dp_oauth_state";
+// A `__Host-` name is stored, and cleared, only with Secure and Path=/, so the
+// set and the clear take their attributes from this one place.
+function oauthStateCookie(value: string, maxAge: number): string {
+  const secure = secureSessionCookies();
+  return `${oauthStateCookieName(secure)}=${value}; HttpOnly; SameSite=Lax; Max-Age=${maxAge}; Path=/${secure ? "; Secure" : ""}`;
+}
 
 function oauthRedirectUri(): string {
   return `${trimTrailingSlashes(config.BACKEND_URL)}/api/auth/github/callback`;
@@ -144,18 +151,14 @@ authRouter.get("/github/start", (c) => {
   }
 
   const state = generateOAuthState();
-  const isSecure = config.NODE_ENV === "production";
-  c.header(
-    "Set-Cookie",
-    `${OAUTH_STATE_COOKIE}=${state}; HttpOnly; SameSite=Lax; Max-Age=600; Path=/${isSecure ? "; Secure" : ""}`,
-  );
+  c.header("Set-Cookie", oauthStateCookie(state, 600));
 
   return c.redirect(buildAuthorizationUrl(cfg, state));
 });
 
 authRouter.get("/github/callback", async (c) => {
   const cfg = buildOAuthConfig();
-  const clearState = `${OAUTH_STATE_COOKIE}=; HttpOnly; SameSite=Lax; Max-Age=0; Path=/`;
+  const clearState = oauthStateCookie("", 0);
 
   if (!cfg) {
     c.header("Set-Cookie", clearState);
@@ -164,9 +167,7 @@ authRouter.get("/github/callback", async (c) => {
 
   const code = c.req.query("code");
   const state = c.req.query("state");
-  const cookieHeader = c.req.header("Cookie") ?? "";
-  const storedStateMatch = cookieHeader.match(new RegExp(`(?:^|;\\s*)${OAUTH_STATE_COOKIE}=([^;]+)`));
-  const storedState = storedStateMatch ? storedStateMatch[1] : null;
+  const [storedState] = cookieValues(c.req.header("Cookie"), oauthStateCookieName(secureSessionCookies()));
 
   // Always clear the transient state cookie regardless of outcome.
   c.header("Set-Cookie", clearState, { append: true });
@@ -244,7 +245,8 @@ authRouter.get("/github/callback", async (c) => {
 // counted), so it is cleared only on the 429, like every carried cookie.
 authRouter.get("/check", async (c) => {
   const token = config.PANEL_TOKEN;
-  if (!token) return c.json({ authenticated: true }); // no auth configured
+  // No token configured: answered as requireAuth does.
+  if (!token) return refuseMissingPanelToken(c) ?? c.json({ authenticated: true });
 
   const clientKey = loginClientKey(c);
   const panelCookie = presentedPanelSession(c.req.header("Cookie"));

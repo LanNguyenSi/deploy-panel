@@ -150,11 +150,18 @@ async function finalizeBlockedDeploy(opts: {
    * status written here would overwrite a deploy that is still in flight.
    */
   keepAppStatus?: boolean;
+  /**
+   * The relay refused the request as busy (409): the row never ran and is
+   * stored as `kind: "refused"`, so it does not stand in for a newer deploy
+   * of the app (deploy-recovery.ts, the app list, the dashboard).
+   */
+  refused?: boolean;
 }): Promise<void> {
   await prisma.deploy.update({
     where: { id: opts.deployId },
     data: {
       status: "failed",
+      ...(opts.refused ? { kind: "refused" } : {}),
       commitBefore: storableCommit(opts.commitBefore),
       commitAfter: storableCommit(opts.commitAfter),
       duration: storableDuration(opts.duration),
@@ -469,8 +476,9 @@ export async function streamDeploy(opts: {
         .catch(() => "")
         .finally(disarmIdleTimer);
       const reason = `Relay rejected the deploy: ${res.status} ${bodyText || res.statusText}`;
-      // 409: another deploy is already running on the relay. Nothing was
-      // deployed by this request, so the app keeps its previous status
+      // 409: the relay is busy (another deploy is running, or a self-update)
+      // and refused the request. Nothing was deployed by this request, so the
+      // row is stored as `refused` and the app keeps its previous status
       // instead of turning unhealthy. A `deploying` capture is kept only
       // while a Deploy row of THIS app is actually still running: a capture
       // left over from an interrupted deploy owns nothing, and keeping it
@@ -488,6 +496,7 @@ export async function streamDeploy(opts: {
           steps: [{ name: "deploy-conflict", kind: CONFLICT_STEP_KIND, status: "failure", durationMs: 0, message: reason, output: reason }],
           duration: Date.now() - startedAt,
           keepAppStatus,
+          refused: true,
         });
         return;
       }

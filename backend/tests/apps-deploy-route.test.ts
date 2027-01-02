@@ -283,6 +283,31 @@ describe("apps router: request values that are refused before any lookup or writ
     for (const call of lookupsAndWrites()) expect(call).not.toHaveBeenCalled();
   });
 
+  it.each(
+    (["/my-app/deploy", "/bulk-deploy"] as const).flatMap((path) =>
+      (
+        [
+          ["force", "\"true\""],
+          ["force", "1"],
+          ["force", "null"],
+          ["branch", "5"],
+          ["branch", "null"],
+          ["branch", "[\"main\"]"],
+          ["ref", "{}"],
+        ] as const
+      ).map(([field, value]) => [path, field, value] as const),
+    ),
+  )("POST %s with %s %s: 400 naming the value, nothing read or written", async (path, field, value) => {
+    const res = await send("POST", path, `{"apps":["my-app"],"${field}":${value}}`);
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({
+      error: "bad_request",
+      message: `${field} must be a ${field === "force" ? "boolean" : "string"}`,
+    });
+    for (const call of lookupsAndWrites()) expect(call).not.toHaveBeenCalled();
+  });
+
   it("PATCH /my-app/live-url with an empty body clears the URL", async () => {
     const res = await send("PATCH", "/my-app/live-url");
 

@@ -14,6 +14,8 @@ export interface StatusDeploy {
   id: string;
   status: string;
   blocked?: boolean;
+  /** The stored row kind; `refused` rows never ran. */
+  kind?: string;
   /** Backend verdict (see status.ts); `rolled_back_healthy` turns a failed deploy into a warning, not an outage. */
   outcome?: DeployOutcome | null;
   createdAt: string;
@@ -79,6 +81,10 @@ export function summarizeDashboardStatus(servers: StatusServer[], deploys: Statu
   for (const d of newestFirst) {
     const key = `${d.serverId ?? d.server.name}/${d.appId ?? d.app.name}`;
     const subject = `${d.app.name} on ${d.server.name}`;
+    // A deploy the relay refused as busy (kind `refused`, no verdict) never
+    // ran and must not hide the running deploy or the last result. A refused
+    // scheduled deploy has a verdict and stays a failure to look at.
+    if (d.kind === "refused" && !d.outcome) continue;
     if (seen.has(key)) continue;
     seen.add(key);
     if (d.status === "running") running.push({ key: `run-${d.id}`, subject });

@@ -76,6 +76,17 @@ export function hashApiKey(key: string): string {
 }
 
 /**
+ * The refusal of a request while no PANEL_TOKEN is configured in production, or
+ * null where running without one is allowed (development and test). The one
+ * rule for requireAuth and GET /api/auth/check.
+ */
+export function refuseMissingPanelToken(c: Context) {
+  if (config.NODE_ENV !== "production") return null;
+  console.error("CRITICAL: PANEL_TOKEN is not set in production — all requests will be rejected");
+  return c.json({ error: "server_error", message: "Authentication not configured" }, 500);
+}
+
+/**
  * Auth middleware — checks for:
  * 1. API Key (Bearer dp_...)
  * 2. Panel token (Bearer <PANEL_TOKEN>)
@@ -142,10 +153,8 @@ export function hashApiKey(key: string): string {
 export async function requireAuth(c: Context, next: Next) {
   const token = config.PANEL_TOKEN;
   if (!token) {
-    if (config.NODE_ENV === "production") {
-      console.error("CRITICAL: PANEL_TOKEN is not set in production — all requests will be rejected");
-      return c.json({ error: "server_error", message: "Authentication not configured" }, 500);
-    }
+    const refusal = refuseMissingPanelToken(c);
+    if (refusal) return refusal;
     // Dev fallback: treat as admin so local-dev tooling keeps working.
     c.set("isAdmin", true);
     return next();

@@ -19,7 +19,7 @@ import { evaluateRequiredEnv } from "../lib/required-env-gate.js";
 import { classifyDeployLogOutcome } from "../lib/deploy-log.js";
 import { keptHistoryWarning } from "../lib/history-warning.js";
 import { cleanText, isStorableText, storableCommit, unstorableMessage } from "../lib/storable.js";
-import { isJsonObject, NOT_AN_OBJECT_BODY } from "../lib/deploy-request-schemas.js";
+import { badRequestBody, isJsonObject, NOT_AN_OBJECT_BODY, panelDeployBodySchema } from "../lib/deploy-request-schemas.js";
 import { fetchUpstreamByApp, upstreamForApp, type Upstream } from "../lib/upstream.js";
 import { COMMIT_SHA_PATTERN } from "../lib/deploy-target.js";
 import { relayAppPath, InvalidAppNameError } from "../lib/relay-path.js";
@@ -100,7 +100,8 @@ appsRouter.get("/", async (c) => {
   const newest = await Promise.all(
     apps.map((a) =>
       prisma.deploy.findFirst({
-        where: { appId: a.id },
+        // A refused row never ran: it does not stand in for the newest deploy.
+        where: { appId: a.id, kind: { not: "refused" } },
         orderBy: { createdAt: "desc" },
         select: { status: true, log: true },
       }),
@@ -289,7 +290,9 @@ appsRouter.post("/:name/deploy", async (c) => {
   if (!APP_NAME_PATTERN.test(name)) return c.json({ error: "invalid_app_name" }, 400);
   // Before any row: a refused body must not leave a deploy in `running`.
   if (!isJsonObject(body)) return c.json(NOT_AN_OBJECT_BODY, 400);
-  const { branch, force } = body as { branch?: string; force?: boolean };
+  const parsed = panelDeployBodySchema.safeParse(body);
+  if (!parsed.success) return c.json(badRequestBody(parsed.error), 400);
+  const { branch, force } = parsed.data;
 
   const app = await findOrCreateApp(serverId, name);
 
@@ -646,7 +649,10 @@ appsRouter.post("/bulk-deploy", async (c) => {
   const serverId = getServerId(c);
   const body = await c.req.json().catch(() => ({}));
   if (!isJsonObject(body)) return c.json(NOT_AN_OBJECT_BODY, 400);
-  const { apps: rawAppNames, force } = body as { apps?: string[]; force?: boolean };
+  const parsed = panelDeployBodySchema.safeParse(body);
+  if (!parsed.success) return c.json(badRequestBody(parsed.error), 400);
+  const { force } = parsed.data;
+  const { apps: rawAppNames } = body as { apps?: string[] };
 
   if (!rawAppNames || !Array.isArray(rawAppNames) || rawAppNames.length === 0) {
     return c.json({ error: "bad_request", message: "apps array is required" }, 400);

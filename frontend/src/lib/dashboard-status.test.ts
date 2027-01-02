@@ -208,6 +208,32 @@ describe("summarizeDashboardStatus", () => {
     expect(s.issues).toEqual([]);
   });
 
+  it.each([
+    ["a running deploy stays listed", "running", null, { running: 1, issues: [] }],
+    ["a failed result stays listed", "failed", "outage", { running: 0, issues: ["deploy-first"] }],
+  ] as const)("a newer deploy the relay refused hides nothing: %s", (_label, status, outcome, expected) => {
+    const s = summarizeDashboardStatus(
+      [server("s1", "online")],
+      [
+        deploy({ id: "refused", status: "failed", kind: "refused", outcome: null, createdAt: ago(1) }),
+        deploy({ id: "first", status, outcome, kind: "deploy", createdAt: ago(10) }),
+      ],
+    );
+    expect(s.running).toHaveLength(expected.running);
+    expect(s.issues.map((i) => i.key)).toEqual(expected.issues);
+  });
+
+  it("a refused scheduled deploy (refused, with a verdict) is still the app's last result", () => {
+    const s = summarizeDashboardStatus(
+      [server("s1", "online")],
+      [
+        deploy({ id: "scheduled", status: "failed", kind: "refused", outcome: "outage", createdAt: ago(1) }),
+        deploy({ id: "first", status: "success", createdAt: ago(10) }),
+      ],
+    );
+    expect(s.issues.map((i) => i.key)).toEqual(["deploy-scheduled"]);
+  });
+
   it("a failed deploy that rolled back healthy is a warning, an outage stays a failure", () => {
     const healthy = summarizeDashboardStatus([server("s1", "online")], [deploy({ id: "d1", status: "failed", outcome: "rolled_back_healthy" })]);
     expect(healthy.level).toBe("attention");

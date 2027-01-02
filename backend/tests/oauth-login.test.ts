@@ -91,6 +91,26 @@ describe("GET /auth/github/start", () => {
     const setCookie = res.headers.get("Set-Cookie") ?? "";
     expect(setCookie).toMatch(/^dp_oauth_state=/);
   });
+
+  describe("state cookie per mode", () => {
+    afterEach(() => {
+      configMock.NODE_ENV = "test";
+    });
+
+    it.each([
+      ["test", "dp_oauth_state", ""],
+      ["production", "__Host-dp_oauth_state", "; Secure"],
+    ])("NODE_ENV=%s sets %s", async (mode, name, secure) => {
+      configMock.NODE_ENV = mode;
+
+      const res = await authRouter.request("/github/start");
+
+      const state = new URL(res.headers.get("Location") ?? "").searchParams.get("state");
+      expect(res.headers.getSetCookie()).toEqual([
+        `${name}=${state}; HttpOnly; SameSite=Lax; Max-Age=600; Path=/${secure}`,
+      ]);
+    });
+  });
 });
 
 describe("GET /auth/github/start with a trailing slash in BACKEND_URL", () => {
@@ -326,24 +346,38 @@ describe("GET /auth/github/callback", () => {
     });
 
     it.each([
-      ["test", "user_session", ""],
-      ["production", "__Host-user_session", "; Secure"],
-    ])("NODE_ENV=%s sets %s", async (mode, name, secure) => {
+      ["test", "user_session", "", "dp_oauth_state"],
+      ["production", "__Host-user_session", "; Secure", "__Host-dp_oauth_state"],
+    ])("NODE_ENV=%s sets %s", async (mode, name, secure, stateName) => {
       configMock.NODE_ENV = mode;
       mExchange.mockResolvedValue({ access_token: "gh-tok", token_type: "bearer", scope: "read:user" });
       mFetchUser.mockResolvedValue({ id: 7, login: "lan", name: null, avatar_url: "", email: null });
       mUser.upsert.mockResolvedValue({ id: "user-1", githubLogin: "lan" });
 
       const res = await authRouter.request("/github/callback?code=ok&state=xyz", {
-        headers: { Cookie: "dp_oauth_state=xyz" },
+        headers: { Cookie: `${stateName}=xyz` },
       });
 
       const [stateClear, session, ...rest] = res.headers.getSetCookie();
       expect(rest).toEqual([]);
-      expect(stateClear).toBe("dp_oauth_state=; HttpOnly; SameSite=Lax; Max-Age=0; Path=/");
+      expect(stateClear).toBe(`${stateName}=; HttpOnly; SameSite=Lax; Max-Age=0; Path=/${secure}`);
       const token = session.slice(`${name}=`.length).split(";")[0];
       expect(token).toMatch(/^[0-9a-f]{64}$/);
       expect(session).toBe(`${name}=${token}; HttpOnly; SameSite=Lax; Max-Age=2592000; Path=/${secure}`);
+    });
+
+    it("NODE_ENV=production does not accept the state cookie under the plain name", async () => {
+      configMock.NODE_ENV = "production";
+
+      const res = await authRouter.request("/github/callback?code=ok&state=xyz", {
+        headers: { Cookie: "dp_oauth_state=xyz" },
+      });
+
+      expect(res.headers.get("Location")).toContain("error=state_mismatch");
+      expect(res.headers.getSetCookie()).toEqual([
+        "__Host-dp_oauth_state=; HttpOnly; SameSite=Lax; Max-Age=0; Path=/; Secure",
+      ]);
+      expect(mExchange).not.toHaveBeenCalled();
     });
   });
 

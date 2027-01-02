@@ -466,9 +466,10 @@ async function settleRecoveredDeploy(
  * The relation filter of the known-start-time guard: `app.updateMany` lands
  * only while this returns no Deploy row of the app, that is only while no
  * OTHER row created after `startedAt` is one that keeps the card:
- * - `kind` is not `refused`: a scheduled deploy refused before dispatch
- *   (scheduler.ts marks its row in the same update that fails it) never wrote
- *   or reserved the card;
+ * - `kind` is not `refused`: a deploy that never ran (a scheduled deploy
+ *   refused before dispatch by scheduler.ts, or one the relay refused as busy,
+ *   stream-deploy.ts; each marks its row in the same update that fails it)
+ *   leaves nothing on the card;
  * - and it is not a `rollback` that is still `running`: that rollback writes
  *   the card when it finalizes, so it overwrites this write anyway.
  * Everything else blocks: a `deploy` in any status (a dispatched deploy owns
@@ -519,16 +520,17 @@ type RecoveryAppWrite = { status: "healthy" | "unhealthy"; lastDeployAt?: Date }
  *   created after this one keeps the card, counted by the row's `kind` (see
  *   newerRowsKeepCard): a newer `deploy` row blocks in any status, a newer
  *   `rollback` row blocks once it is no longer `running`, a `refused` row
- *   (a scheduled deploy the scheduler refused before dispatch) never blocks.
+ *   (a deploy that never ran, see newerRowsKeepCard) never blocks.
  *   A rollback writes the card itself when it finishes, so a still running
  *   one is about to overwrite whatever this write would put there and does
  *   not need to be protected; a finished one has written, or is about to
  *   write, it (the rollback routes set the row final first and write the card
  *   afterwards, fire and forget, once the health gate is through) and is
- *   protected. A refused row never dispatched, so it never touched the card;
- *   residual: the scheduler creates that row as a plain `deploy` and marks it
- *   `refused` only after its relayUrl host check, which includes a DNS lookup,
- *   so until then it keeps the card like any newer deploy. `id: { not }`
+ *   protected. A refused row never ran, so its verdict is never on the card
+ *   (a relay-refused dispatch restores the status it found); residual: the row
+ *   is created as a plain `deploy` and marked `refused` only once the
+ *   scheduler's relayUrl host check (with a DNS lookup) or the relay's answer
+ *   is in, so until then it keeps the card like any newer deploy. `id: { not }`
  *   excludes this row itself, so the bound is strict about newer, not about
  *   "exists": a row with an equal `createdAt` is not newer and does not block
  *   the write.
@@ -552,7 +554,7 @@ async function settleRecoveredAppCard(
 ): Promise<void> {
   const rule =
     startedAt instanceof Date
-      ? `another deploy of the app was created after ${startedAt.toISOString()} (a deploy in any status, a rollback once finished; a refused scheduled deploy does not count)`
+      ? `another deploy of the app was created after ${startedAt.toISOString()} (a deploy in any status, a rollback once finished; a refused deploy does not count)`
       : "another deploy of the app is still running (this deploy's start time could not be read)";
   // Both forms are typed against the Deploy model's where input (the known-time
   // form through newerRowsKeepCard's return type): a predicate the schema does
