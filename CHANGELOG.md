@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Upgrade notes
 
+- The panel's deploy routes now refuse a `force` that is not a boolean (for example the string `"false"`) and a `branch` or `ref` that is not a string with 400. A script that sent such a value has to send the right type.
 - API clients no longer get env values: with a `dp_` API key, `GET` and `PUT /api/servers/:serverId/apps/:name/env` answer every entry with `value: null` and `masked: true`, and no caller gets the value of a key the app has a stored secret for (`value: null`, `managed: true`). A client that reads values from these routes, or sends a string for such a key, has to change: send `value: null` to keep what the relay has. Deploy the backend and the frontend together: an older editor does not know `null` values.
 - API keys can no longer change where a server's relay is: with a `dp_` key, admin keys included, a `PATCH /api/servers/:id` that changes `host` or `relayUrl`, `POST /api/servers/install-relay` and `POST /api/servers/:id/install-relay` answer 403 `panel_auth_required`. A script or CI job that does one of these has to use the `PANEL_TOKEN` as its Bearer token, or the step moves to the panel UI.
 - A panel that browsers reach over plain http by name or IP address must list its own origin in `CORS_ORIGINS`, or changes made in the UI answer 403: browsers send `Sec-Fetch-Site` only over https or to localhost. Logout is one of these changes: the UI still moves to the login page, but the session stays valid until it expires (an admin session also ends when the backend restarts), so list the origin. `docker-compose.prod.yml` fills `CORS_ORIGINS` from `PANEL_PUBLIC_ORIGIN`. A client of your own that sends a body under `/api` must send `Content-Type: application/json` (`curl -d` alone does not).
@@ -31,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A deploy body with a value of the wrong type is refused.** `POST /api/servers/:serverId/apps/:name/deploy` and `.../apps/bulk-deploy` answer 400 `bad_request` for a `force` that is not a boolean and for a `branch` or `ref` that is not a string, before a deploy row is written or the relay is asked, as `POST /api/v1/deploy` does for `force` and `ref`. Tests: `backend/tests/apps-deploy-route.test.ts`.
 - A server card shows a dash and an empty bar for a CPU, RAM or disk value the relay did not report, also when the request for the values fails; before, such a value could appear as a number like 0 or `NaN`, and an answer without a disk entry broke the whole server list. Tests: `frontend/src/app/servers/page.test.tsx`.
 - A toast with a long unbroken text now wraps and stays inside the screen with the same margin on both sides; on a narrow screen it ran off the left edge. Tests: `frontend/src/components/Toast.test.tsx`.
 - After a failed logout the sidebar now scrolls the Logout button back into view: on a short screen the alert above it pushed the button out. Tests: `frontend/src/components/Sidebar.test.tsx`.

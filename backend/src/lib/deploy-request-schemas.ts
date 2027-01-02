@@ -1,6 +1,7 @@
 /**
  * Body schemas of the routes that take a server identifier: POST /api/v1/deploy,
- * /rollback and /preflight, and POST /api/scheduled. A route checks that the
+ * /rollback and /preflight, and POST /api/scheduled (plus the optional values
+ * of the panel's deploy routes, `panelDeployBodySchema`). A route checks that the
  * required values are present, then parses with its schema; a value of the wrong
  * type is answered before any database lookup.
  *
@@ -23,8 +24,18 @@ export const serverAppBodySchema = z.object({
 
 const force = z.boolean({ error: "force must be a boolean" }).optional();
 
-export const deployBodySchema = serverAppBodySchema.extend({
-  ref: z.string({ error: "ref must be a string" }).optional(),
+const ref = z.string({ error: "ref must be a string" }).optional();
+
+export const deployBodySchema = serverAppBodySchema.extend({ ref, force });
+
+/**
+ * The optional values of the panel's single and bulk deploy bodies
+ * (routes/apps.ts). `ref` and `force` follow the v1 rule; `branch` is only
+ * checked to be a string here, its syntax stays the relay's check.
+ */
+export const panelDeployBodySchema = z.object({
+  ref,
+  branch: z.string({ error: "branch must be a string" }).optional(),
   force,
 });
 
