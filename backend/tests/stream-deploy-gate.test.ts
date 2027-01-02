@@ -344,7 +344,7 @@ describe("streamDeploy: relay response handling", () => {
 
     expect(mAppUpdateMany).toHaveBeenCalledTimes(1);
     expect(lastCall(mAppUpdateMany)).toEqual({
-      where: { id: "app-1", deploys: { none: { id: { not: "d1" }, status: "running" } } },
+      where: { id: "app-1", deploys: { none: { id: { not: "d1" }, status: "running", kind: { not: "rollback" } } } },
       data: { status },
     });
     expect(mAppUpdate).not.toHaveBeenCalled();

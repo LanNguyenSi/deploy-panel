@@ -111,8 +111,7 @@ async function statusAfterBlocked(appId: string, deployId: string, previousStatu
  * With `keepAppStatus` (set by the blocked callers when the captured status
  * is `deploying`) the App row is not written at all: the running deploy owns
  * the card. A `refused` row is decided in the write itself instead, whatever
- * was captured: it lands only while no other deploy or rollback of the app is
- * `running`.
+ * was captured: it lands only while no other deploy of the app is `running`.
  */
 async function finalizeBlockedDeploy(opts: {
   deployId: string;
@@ -155,10 +154,15 @@ async function finalizeBlockedDeploy(opts: {
   // The captured status can be older than a deploy dispatched at nearly the
   // same moment, so the rows decide, in the same statement as the write. The
   // row of this attempt is final by now: of two refused attempts the later one
-  // finds no running row and takes the card off `deploying`.
+  // finds no running row and takes the card off `deploying`. A running rollback
+  // does not count: no rollback route writes `deploying`, so nothing would take
+  // the card off it again. A kind this code does not know counts as a deploy.
   await prisma.app
     .updateMany({
-      where: { id: opts.appId, deploys: { none: { id: { not: opts.deployId }, status: "running" } } },
+      where: {
+        id: opts.appId,
+        deploys: { none: { id: { not: opts.deployId }, status: "running", kind: { not: "rollback" } } },
+      },
       data: { status: restored },
     })
     .catch((err) => {

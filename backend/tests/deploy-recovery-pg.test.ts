@@ -39,7 +39,10 @@ if (!enabled) {
 }
 
 vi.mock("../src/lib/post-deploy-gate.js", () => ({ verifyDeployHealth: vi.fn() }));
-vi.mock("../src/lib/relay.js", () => ({ relayRequest: vi.fn() }));
+vi.mock("../src/lib/relay.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/lib/relay.js")>()),
+  relayRequest: vi.fn(),
+}));
 vi.mock("../src/lib/provision-secrets.js", () => ({
   provisionAndCheckAppSecrets: vi.fn().mockResolvedValue({ provisionedKeys: [], wrote: false, missing: [] }),
 }));
@@ -282,7 +285,8 @@ describe.skipIf(!enabled)("App-card guard of connection-lost recovery on a real 
     it.each([
       { name: "another deploy is running, captured before it was dispatched", other: "running", kind: "deploy", captured: "healthy", card: "deploying" },
       { name: "another deploy is running, captured as deploying", other: "running", kind: "deploy", captured: "deploying", card: "deploying" },
-      { name: "a rollback is running", other: "running", kind: "rollback", captured: "unhealthy", card: "deploying" },
+      { name: "only a rollback is running", other: "running", kind: "rollback", captured: "unhealthy", card: "unhealthy" },
+      { name: "a running row of a kind this code does not know", other: "running", kind: "future-kind", captured: "healthy", card: "deploying" },
       { name: "the other deploy has finished", other: "success", kind: "deploy", captured: "unhealthy", card: "unhealthy" },
       { name: "only an interrupted deploy is left", other: "interrupted", kind: "deploy", captured: "deploying", card: "unknown" },
     ])("$name: the card reads $card", async ({ other, kind, captured, card }) => {
@@ -307,11 +311,60 @@ describe.skipIf(!enabled)("App-card guard of connection-lost recovery on a real 
       expect(await cardOf(seeded.appId)).toBe("unhealthy");
     });
 
+    it("a deploy refused while a rollback runs, then the rollback is rejected before_reset: the card keeps its earlier status", async () => {
+      const { appsRouter } = await import("../src/routes/apps.js");
+      const { RelayError, relayRequest } = await import("../src/lib/relay.js");
+      let rejectRollback: (err: Error) => void = () => {};
+      vi.mocked(relayRequest).mockImplementation(
+        () =>
+          new Promise<never>((_resolve, reject) => {
+            rejectRollback = reject;
+          }),
+      );
+      const seeded = await seed([]);
+      await db.deploy.update({ where: { id: seeded.ids.get("dropped") as string }, data: { status: "success" } });
+      await db.app.update({ where: { id: seeded.appId }, data: { status: "healthy" } });
+      const app = new Hono<{ Variables: { isAdmin: boolean } }>();
+      app.use("/*", async (c, next) => {
+        c.set("isAdmin", true);
+        await next();
+      });
+      app.route("/servers/:serverId/apps", appsRouter as never);
+
+      const rollback = app.request(`/servers/${seeded.serverId}/apps/my-app/rollback`, { method: "POST" });
+      await vi.waitFor(() => expect(relayRequest).toHaveBeenCalled());
+      // What the deploy dispatch writes before streamDeploy runs.
+      const attempt = await db.deploy.create({ data: { serverId: seeded.serverId, appId: seeded.appId, status: "running" } });
+      seeded.ids.set("n", attempt.id);
+      await db.app.update({ where: { id: seeded.appId }, data: { status: "deploying" } });
+      await refuse(seeded, "n", "healthy");
+      const body = JSON.stringify({ error: "nothing to roll back to", phase: "before_reset" });
+      rejectRollback(new RelayError(`Relay error (400): ${body}`, 400, body));
+
+      expect((await rollback).status).toBe(400);
+      expect(await cardOf(seeded.appId)).toBe("healthy");
+    });
+
     it("two refused attempts at the same time do not leave the card on deploying", async () => {
       const seeded = await seed([{ id: "n", status: "running", createdAt: LATER }]);
+      // Neither row write starts before both attempts have reached it, so what
+      // an attempt decides before its own row is final sees the other running.
+      const { prisma } = await import("../src/lib/prisma.js");
+      const update = prisma.deploy.update.bind(prisma.deploy);
+      let arrived = 0;
+      let open: () => void = () => {};
+      const both = new Promise<void>((resolve) => {
+        open = resolve;
+      });
+      const barrier = vi.spyOn(prisma.deploy, "update").mockImplementation((async (args: Parameters<typeof update>[0]) => {
+        if (++arrived === 2) open();
+        await both;
+        return update(args);
+      }) as never);
 
       await Promise.all([refuse(seeded, "dropped", "deploying"), refuse(seeded, "n", "deploying")]);
 
+      expect(barrier).toHaveBeenCalledTimes(2);
       expect(await cardOf(seeded.appId)).toBe("unknown");
     });
 
