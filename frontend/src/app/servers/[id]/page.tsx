@@ -18,6 +18,7 @@ import { DeployOutcomeNote, DeployStepList, HistoryWarningNote, isBlockedSteps, 
 import { BULK_POLL_MS, UNKNOWN_BADGE, UNKNOWN_HINT, bulkSummary, describeFailures, failuresFromLog, initialBulkEntries, isBlockedEntry, isRolledBackEntry, isSettled, isUnknownEntry, pollingStopped, type BulkResult } from "@/lib/bulk-deploy";
 import { ServerReinstallDialog } from "@/components/ServerReinstallDialog";
 import { ServerUpdateImageDialog } from "@/components/ServerUpdateImageDialog";
+import { DeviceRelayUpdateNote } from "@/components/DeviceRelayUpdateNote";
 import { AlertsSwitch, ServerMetricHistory } from "@/components/ServerMetricHistory";
 import { contactText, deviceStatus, isDevice, isUnreachable, lastReadingAt, readLive, systemName, type Live } from "@/lib/devices";
 import { countOutdated, describeUpstream, failedUpstream, formatCheckedAt, githubCompareUrl, shortSha } from "@/lib/upstream";
@@ -638,6 +639,12 @@ export default function ServerDetailPage() {
         )}
       </div>
 
+      {device && relayStatus?.relayOutdated === true && (
+        <p data-testid="relay-update-note" style={{ marginBottom: "var(--space-4)", fontSize: "var(--text-sm)", color: "var(--text-secondary)" }}>
+          <DeviceRelayUpdateNote />
+        </p>
+      )}
+
       {updateImageOpen && (
         <ServerUpdateImageDialog
           serverId={id}
@@ -679,6 +686,7 @@ export default function ServerDetailPage() {
             onSaving={() => {}}
             label="Unreachable alert"
             subject="Unreachable alerts"
+            hint="Does not fire while the alerts for this device are off."
             save={setServerUnreachableAlert}
           />
         )}

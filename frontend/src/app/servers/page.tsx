@@ -19,6 +19,7 @@ import { useToast } from "@/components/Toast";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { serverStatusBadge } from "@/lib/status";
 import { contactText, deviceStatus, isDevice, isUnreachable, lastReadingAt, readLive, systemName, type Live } from "@/lib/devices";
+import { DeviceRelayUpdateNote } from "@/components/DeviceRelayUpdateNote";
 import { ServerInstallWizard } from "@/components/ServerInstallWizard";
 import { ServerUpdateImageDialog } from "@/components/ServerUpdateImageDialog";
 import { EmptyStateIcon } from "@/components/EmptyStateIcon";
@@ -27,8 +28,20 @@ function shortRev(rev: string | null | undefined): string {
   return rev ? rev.slice(0, 7) : "unknown";
 }
 
+/** The list on screen and the number of the load that fetched it. */
+type ServerList = { servers: ServerWithCount[]; seq: number };
+
+/** `prev` with the value of one card set, or removed when there is none. */
+function withCard<T>(prev: Record<string, T>, id: string, value: T | undefined): Record<string, T> {
+  const next = { ...prev };
+  if (value === undefined) delete next[id];
+  else next[id] = value;
+  return next;
+}
+
 export default function ServersPage() {
-  const [servers, setServers] = useState<ServerWithCount[]>([]);
+  const [list, setList] = useState<ServerList>({ servers: [], seq: 0 });
+  const { servers } = list;
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
   const [testing, setTesting] = useState<string | null>(null);
@@ -41,8 +54,12 @@ export default function ServersPage() {
   // What the last test of a server found, until another test or a role change.
   const [mismatches, setMismatches] = useState<Record<string, RoleMismatch>>({});
   const [live, setLive] = useState<Record<string, Live>>({});
-  // The card the user tested or changed last, with the group it was in then.
-  const acted = useRef<{ id: string; device: boolean } | null>(null);
+  // The card the user tested or changed last, with the group it was in then and,
+  // once the action reloads, the number of that load.
+  const acted = useRef<{ id: string; device: boolean; seq?: number } | null>(null);
+  const loadSeq = useRef(0);
+  // The number of the load behind each value on screen; an older one never replaces it.
+  const applied = useRef<Record<string, number>>({});
   const { toast } = useToast();
   const { confirm } = useConfirm();
 
@@ -50,50 +67,75 @@ export default function ServersPage() {
   // on the card's name, unless the user has meanwhile moved it elsewhere.
   useEffect(() => {
     const last = acted.current;
-    const server = last && servers.find((s) => s.id === last.id);
-    if (!server || isDevice(server) === last.device) return;
-    acted.current = null;
-    if (document.activeElement === document.body) {
-      document.querySelector<HTMLElement>(`a[href="/servers/${server.id}"]`)?.focus();
+    if (!last) return;
+    const server = list.servers.find((s) => s.id === last.id);
+    if (server && isDevice(server) !== last.device) {
+      acted.current = null;
+      if (document.activeElement === document.body) {
+        document.querySelector<HTMLElement>(`a[href="/servers/${server.id}"]`)?.focus();
+      }
+    } else if (last.seq !== undefined && list.seq >= last.seq) {
+      // The action left the card where it was; a later change is not its doing.
+      acted.current = null;
     }
-  }, [servers]);
+  }, [list]);
 
-  async function load() {
+  /** Takes note of load `seq` for `key`; false when a newer load has already answered it. */
+  function isNewest(key: string, seq: number) {
+    if (seq < (applied.current[key] ?? 0)) return false;
+    applied.current[key] = seq;
+    return true;
+  }
+
+  // Each value of a card is replaced when its own request settles, so a card keeps
+  // what it last knew until then and a slow device holds back only itself.
+  async function loadReading(s: ServerWithCount, seq: number) {
+    // Fails for a server without a relay too; the card then shows dashes.
+    const { system, live } = await readLive(s.id);
+    if (!isNewest(`live:${s.id}`, seq)) return;
+    setMetrics((prev) => withCard(prev, s.id, system));
+    setLive((prev) => withCard(prev, s.id, live));
+    let reading: { at: string | null | undefined } | undefined;
+    if (isDevice(s) && isUnreachable(deviceStatus(s.status, live))) {
+      try {
+        reading = { at: await lastReadingAt(s.id) };
+      } catch {
+        reading = { at: undefined }; // the card says it is not known
+      }
+    }
+    if (!isNewest(`reading:${s.id}`, seq)) return;
+    setReadings((prev) => {
+      const next = { ...prev };
+      if (reading) next[s.id] = reading.at;
+      else delete next[s.id];
+      return next;
+    });
+  }
+
+  async function loadRelayStatus(id: string, seq: number) {
+    let status: ServerRelayStatus | undefined;
+    try {
+      status = await getServerRelayStatus(id);
+    } catch { /* ignore — fail soft to unknown */ }
+    if (isNewest(`relay:${id}`, seq)) setRelayStatuses((prev) => withCard(prev, id, status));
+  }
+
+  /**
+   * Shows the list as soon as it has arrived; the cards then fill in one by one.
+   * Resolves with the list, or, for `waitFor`, once that card has its values too.
+   */
+  async function load(waitFor?: string) {
+    const seq = ++loadSeq.current;
     try {
       const data = await getServers();
-      setServers(data.servers);
-      // Fetch metrics and relay revision status for each server in parallel
-      const metricsMap: Record<string, SystemMetrics> = {};
-      const relayMap: Record<string, ServerRelayStatus> = {};
-      const readingMap: Record<string, string | null | undefined> = {};
-      const liveMap: Record<string, Live> = {};
-      await Promise.allSettled(
-        data.servers.map(async (s) => {
-          await Promise.allSettled([
-            (async () => {
-              // Fails for a server without a relay too; the card then shows dashes.
-              const { system, live } = await readLive(s.id);
-              if (system !== undefined) metricsMap[s.id] = system;
-              liveMap[s.id] = live;
-              if (!isDevice(s) || !isUnreachable(deviceStatus(s.status, live))) return;
-              try {
-                readingMap[s.id] = await lastReadingAt(s.id);
-              } catch {
-                readingMap[s.id] = undefined; // the card says it is not known
-              }
-            })(),
-            (async () => {
-              try {
-                relayMap[s.id] = await getServerRelayStatus(s.id);
-              } catch { /* ignore — fail soft to unknown */ }
-            })(),
-          ]);
-        }),
-      );
-      setMetrics(metricsMap);
-      setRelayStatuses(relayMap);
-      setReadings(readingMap);
-      setLive(liveMap);
+      if (!isNewest("list", seq)) return;
+      setList({ servers: data.servers, seq });
+      setLoading(false);
+      const cards = data.servers.map((s) => ({
+        id: s.id,
+        done: Promise.allSettled([loadReading(s, seq), loadRelayStatus(s.id, seq)]),
+      }));
+      await cards.find((c) => c.id === waitFor)?.done;
     } catch (err) {
       console.error("Failed to load servers:", err);
     } finally {
@@ -119,7 +161,8 @@ export default function ServersPage() {
   async function handleTest(server: ServerWithCount) {
     const { id } = server;
     const device = isDevice(server);
-    acted.current = { id, device };
+    const mark: NonNullable<typeof acted.current> = { id, device };
+    acted.current = mark;
     setTesting(id);
     try {
       const result = await testServer(id);
@@ -127,8 +170,10 @@ export default function ServersPage() {
       toast(`${device ? "Device" : "Server"} ${result.status}${result.message ? ` — ${result.message}` : ""}`, result.status === "online" ? "success" : failed);
       // An answer without a role says nothing, so only a reachable relay clears a notice.
       if (result.roleMismatch || result.status === "online") setMismatch(id, result.roleMismatch);
-      await load();
+      mark.seq = loadSeq.current + 1;
+      await load(id);
     } catch (err: any) {
+      if (acted.current === mark) acted.current = null;
       toast(`Test failed: ${err.message}`, "error");
     } finally {
       setTesting(null);
@@ -143,7 +188,7 @@ export default function ServersPage() {
         `Relay on "${server.name}" updated (${shortRev(result.previousRevision)} → ${shortRev(result.relayRevision)})`,
         "success",
       );
-      await load();
+      await load(server.id);
     } catch (err: any) {
       toast(`Relay self-update failed: ${err.message}`, "error");
     } finally {
@@ -158,13 +203,16 @@ export default function ServersPage() {
       confirmLabel: "Treat as server",
     });
     if (!ok) return;
-    acted.current = { id: server.id, device: true };
+    const mark: NonNullable<typeof acted.current> = { id: server.id, device: true };
+    acted.current = mark;
     try {
       await treatAsServer(server.id);
       setMismatch(server.id, undefined);
       toast(`"${server.name}" is now treated as a server`, "success");
-      await load();
+      mark.seq = loadSeq.current + 1;
+      await load(server.id);
     } catch (err: any) {
+      if (acted.current === mark) acted.current = null;
       toast(`Change failed: ${err.message}`, "error");
     }
   }
@@ -302,6 +350,11 @@ export default function ServersPage() {
             </button>
           )}
         </div>
+      )}
+      {device && isOutdated && (
+        <p data-testid={`relay-update-note-${s.id}`} style={{ marginTop: "var(--space-3)", fontSize: "var(--text-sm)", color: "var(--text-secondary)" }}>
+          <DeviceRelayUpdateNote />
+        </p>
       )}
       {/* Health metrics */}
       <HealthMetrics system={metrics[s.id]} />

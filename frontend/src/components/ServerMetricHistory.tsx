@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { getServerMetrics, setServerAlerts, type MetricBucket, type MetricRange } from "@/lib/api";
 import { useToast } from "@/components/Toast";
 
@@ -224,7 +224,7 @@ function MetricChart({ label, rangeText, longRange, starts, values }: {
 }
 
 /** Turns one alert setting on and off; shows the stored value again when saving fails. */
-export function AlertsSwitch({ serverId, stored, onStored, onSaving, label = "Alerts for this server", subject = "Alerts", save = setServerAlerts }: {
+export function AlertsSwitch({ serverId, stored, onStored, onSaving, label = "Alerts for this server", subject = "Alerts", hint, save = setServerAlerts }: {
   serverId: string;
   stored: boolean;
   onStored: (enabled: boolean) => void;
@@ -232,11 +232,14 @@ export function AlertsSwitch({ serverId, stored, onStored, onSaving, label = "Al
   label?: string;
   /** Names the setting in the messages: "<subject> turned on". */
   subject?: string;
+  /** Said next to the switch and read out as its description. */
+  hint?: string;
   save?: (serverId: string, enabled: boolean) => Promise<unknown>;
 }) {
   // The value being saved; null when nothing is on its way.
   const [pending, setPending] = useState<boolean | null>(null);
   const { toast } = useToast();
+  const hintId = useId();
 
   async function change(next: boolean) {
     if (pending !== null) return;
@@ -254,7 +257,7 @@ export function AlertsSwitch({ serverId, stored, onStored, onSaving, label = "Al
     }
   }
 
-  return (
+  const control = (
     <label style={{ display: "flex", alignItems: "center", gap: "var(--space-2)", fontSize: "var(--text-sm)", color: "var(--text-secondary)", cursor: "pointer" }}>
       <input
         type="checkbox"
@@ -262,9 +265,17 @@ export function AlertsSwitch({ serverId, stored, onStored, onSaving, label = "Al
         className="switch"
         checked={pending ?? stored}
         aria-busy={pending !== null}
+        aria-describedby={hint ? hintId : undefined}
         onChange={(e) => void change(e.target.checked)}
       />
       {label}
     </label>
+  );
+  if (!hint) return control;
+  return (
+    <div style={{ display: "grid", gap: "var(--space-1)" }}>
+      {control}
+      <span id={hintId} style={{ fontSize: "var(--text-xs)", color: "var(--muted)" }}>{hint}</span>
+    </div>
   );
 }

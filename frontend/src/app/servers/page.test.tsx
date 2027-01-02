@@ -66,6 +66,7 @@ const SERVERS = {
 };
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.clearAllMocks();
 });
 
@@ -395,6 +396,24 @@ describe("ServersPage: servers and devices", () => {
     for (const id of ["cpu", "ram", "disk"]) expect(within(card("d")).getByTestId(`metric-${id}`)).toBeInTheDocument();
     expect(card("a")).toHaveTextContent("192.0.2.1 · 0 apps");
     expect(buttons("a")).toEqual(["Update relay", "Update via SSH (fallback)", "Test", "Delete"]);
+    // Both relays are outdated; only the device has no button and says how.
+    expect(card("d")).toHaveTextContent("The panel cannot update this relay.");
+    expect(card("a")).not.toHaveTextContent("The panel cannot update this relay.");
+  });
+
+  it.each([[false], [null]])("a device whose relay is not known to be outdated (%s) says nothing about updating", async (relayOutdated) => {
+    mGetServers.mockResolvedValue({ servers: [device("d")] });
+    mGetServerSystem.mockImplementation(LIVE.answered);
+    mGetServerRelayStatus.mockResolvedValue({ relayRevision: NEW_SHA, latestRevision: NEW_SHA, relayOutdated, state: "current" });
+    render(
+      <Providers>
+        <ServersPage />
+      </Providers>,
+    );
+    await screen.findByRole("link", { name: "d" });
+    await act(async () => {});
+
+    expect(card("d")).not.toHaveTextContent("cannot update this relay");
   });
 
   const at = (day: number, hour: number) => new Date(2026, 0, day, hour, 5).toISOString();
@@ -406,12 +425,18 @@ describe("ServersPage: servers and devices", () => {
     ],
   });
 
+  const only = (start: string, key: "memoryPercent" | "diskPercent") => ({
+    buckets: [{ start, cpuPercent: null, memoryPercent: null, diskPercent: null, [key]: 1 }],
+  });
+
   // `lastSeenAt` is set by the failed test itself, so it must not be what is shown.
   it.each([
     ["offline, read today", "offline", [buckets(at(2, 11), at(2, 12))], "Last seen 2 Jan, 12:05"],
     ["unknown, read days ago", "unknown", [buckets(), buckets(at(1, 8))], "Last seen 1 Jan, 08:05"],
     ["offline, never read", "offline", [buckets(), buckets()], "Last seen: no reading in the last 30 days"],
     ["offline, history fails", "offline", [new Error("boom")], "Last seen: not known"],
+    ["offline, RAM but no CPU", "offline", [only(at(2, 10), "memoryPercent")], "Last seen 2 Jan, 10:05"],
+    ["offline, disk but no CPU", "offline", [only(at(2, 9), "diskPercent")], "Last seen 2 Jan, 09:05"],
   ])("an unreachable device is grey, %s", async (_name, status, answers, text) => {
     for (const answer of answers) {
       if (answer instanceof Error) mGetServerMetrics.mockRejectedValueOnce(answer);
@@ -509,6 +534,13 @@ describe("ServersPage: servers and devices", () => {
     // The card is mounted anew in its new group and takes the focus back.
     expect(screen.getByRole("link", { name: "a" })).toHaveFocus();
     expect(screen.queryByRole("heading", { name: "Devices" })).not.toBeInTheDocument();
+    expect(screen.queryByText(FULL_NOW)).not.toBeInTheDocument();
+
+    // A later load finds it a device again: the notice of the old test stays gone.
+    mGetServers.mockResolvedValue({ servers: [device("a")] });
+    mSelfUpdateServerRelay.mockResolvedValue({});
+    await user.click(await screen.findByRole("button", { name: "Update relay" }));
+    await screen.findByRole("heading", { name: "Devices" });
     expect(screen.queryByText(FULL_NOW)).not.toBeInTheDocument();
   });
 
@@ -623,6 +655,46 @@ describe("ServersPage: servers and devices", () => {
     expect(document.body).toHaveFocus();
   });
 
+  it.each([
+    ["leaves the card in its group", () => Promise.resolve({ status: "online" })],
+    ["fails", () => Promise.reject(new Error("no answer"))],
+  ])("keeps the focus when the refresh changes the role after a test that %s", async (_name, result) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mTestServer.mockImplementation(result);
+    renderList(device("a"));
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await screen.findByRole("link", { name: "a" });
+    await user.click(screen.getByRole("button", { name: "Test" }));
+    await screen.findByText(/Device online|Test failed/);
+    // As in a browser, where the button loses the focus while it is disabled.
+    (document.activeElement as HTMLElement).blur();
+
+    mGetServers.mockResolvedValue({ servers: [entry("a")] });
+    await act(async () => vi.advanceTimersByTimeAsync(30_000));
+
+    await waitFor(() => expect(buttons("a")).toContain("Delete"));
+    expect(document.body).toHaveFocus();
+  });
+
+  it("still moves the focus when a refresh shows the role change before the action's own load", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let answer!: () => void;
+    mTestServer.mockImplementation(() => new Promise((resolve) => { answer = () => resolve({ status: "online" }); }));
+    renderList(entry("a", { relayRole: null }));
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await screen.findByRole("link", { name: "a" });
+    await user.click(screen.getByRole("button", { name: "Test" }));
+    (document.activeElement as HTMLElement).blur();
+
+    // The test has already stored the role when the refresh reads the list.
+    mGetServers.mockResolvedValue({ servers: [device("a")] });
+    await act(async () => vi.advanceTimersByTimeAsync(30_000));
+    await screen.findByRole("heading", { name: "Devices" });
+
+    expect(screen.getByRole("link", { name: "a" })).toHaveFocus();
+    await act(async () => answer());
+  });
+
   it("Remove on a device names the history it takes along", async () => {
     mDeleteServer.mockResolvedValue({});
     const user = renderList(device("a"));
@@ -635,5 +707,172 @@ describe("ServersPage: servers and devices", () => {
 
     expect(mDeleteServer.mock.calls).toEqual([["a"]]);
     expect(await screen.findByText(/Device "a" removed/)).toBeInTheDocument();
+  });
+});
+
+describe("ServersPage: cards appear with the list", () => {
+  const OUTDATED = { relayRevision: OLD_SHA, latestRevision: NEW_SHA, relayOutdated: true, state: "outdated" };
+  const CURRENT = { relayRevision: NEW_SHA, latestRevision: NEW_SHA, relayOutdated: false, state: "current" };
+  const never = () => new Promise<never>(() => {});
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason: unknown) => void;
+    const promise = new Promise<T>((ok, no) => { resolve = ok; reject = no; });
+    return { promise, resolve, reject };
+  }
+  const notReached = () => Object.assign(new Error("unreachable"), { status: 502 });
+  const cpu = (usage: number) => ({ cpu: { usage } });
+  const shown = (name: string) => within(card(name)).getByTestId("metric-cpu").textContent;
+  const DASH = "CPU–no value";
+
+  function start() {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    render(
+      <Providers>
+        <ServersPage />
+      </Providers>,
+    );
+  }
+  const refresh = () => act(async () => vi.advanceTimersByTimeAsync(30_000));
+  const settle = (fn: () => void) => act(async () => fn());
+
+  it("shows every card with the list and fills each one as its own answers come", async () => {
+    const slowSystem = deferred<unknown>();
+    const slowRelay = deferred<unknown>();
+    mGetServers.mockResolvedValue({ servers: [device("slow"), entry("fast")] });
+    mGetServerSystem.mockImplementation((id: string) => (id === "slow" ? slowSystem.promise : Promise.resolve(cpu(20))));
+    mGetServerRelayStatus.mockImplementation((id: string) => (id === "slow" ? slowRelay.promise : Promise.resolve(OUTDATED)));
+    start();
+
+    await waitFor(() => expect(shown("fast")).toBe("CPU20%"));
+    expect(screen.getByTestId("relay-outdated-fast")).toBeInTheDocument();
+    expect(shown("slow")).toBe(DASH);
+    expect(screen.queryByTestId("relay-outdated-slow")).not.toBeInTheDocument();
+
+    await settle(() => slowSystem.resolve(cpu(70)));
+    expect(shown("slow")).toBe("CPU70%");
+    await settle(() => slowRelay.resolve(OUTDATED));
+    expect(screen.getByTestId("relay-outdated-slow")).toBeInTheDocument();
+  });
+
+  it("keeps what a card last knew until the new answer settles, and drops what failed", async () => {
+    const system = deferred<unknown>();
+    const relay = deferred<unknown>();
+    mGetServers.mockResolvedValue({ servers: [device("d")] });
+    mGetServerSystem.mockResolvedValue(cpu(20));
+    mGetServerRelayStatus.mockResolvedValue(OUTDATED);
+    start();
+    await screen.findByTestId("relay-outdated-d");
+
+    mGetServerSystem.mockReturnValue(system.promise);
+    mGetServerRelayStatus.mockReturnValue(relay.promise);
+    await refresh();
+    expect(shown("d")).toBe("CPU20%");
+    expect(screen.getByTestId("relay-outdated-d")).toBeInTheDocument();
+
+    await settle(() => { system.reject(new Error("boom")); relay.reject(new Error("boom")); });
+    expect(shown("d")).toBe(DASH);
+    expect(screen.queryByTestId("relay-outdated-d")).not.toBeInTheDocument();
+  });
+
+  it("goes back to the stored status when the reading fails at the panel, and drops the last contact", async () => {
+    mGetServers.mockResolvedValue({ servers: [device("d")] });
+    mGetServerSystem.mockResolvedValue(cpu(20));
+    mGetServerRelayStatus.mockResolvedValue(CURRENT);
+    mGetServerMetrics.mockResolvedValue({ buckets: [{ start: new Date(2026, 0, 2, 12, 5).toISOString(), cpuPercent: 1 }] });
+    start();
+    await screen.findByText("online");
+
+    mGetServerSystem.mockRejectedValue(notReached());
+    await refresh();
+    expect(await screen.findByText("offline")).toBeInTheDocument();
+    await waitFor(() => expect(card("d")).toHaveTextContent("Last seen 2 Jan, 12:05"));
+
+    mGetServerSystem.mockRejectedValue(Object.assign(new Error("boom"), { status: 500 }));
+    await refresh();
+    expect(await screen.findByText("online")).toBeInTheDocument();
+    expect(card("d")).not.toHaveTextContent("Last seen");
+  });
+
+  it("does not let an older load overwrite what a newer one showed", async () => {
+    const list = deferred<unknown>();
+    const system = deferred<unknown>();
+    const relay = deferred<unknown>();
+    mGetServers.mockResolvedValue({ servers: [device("d", { name: "first" })] });
+    mGetServerSystem.mockReturnValue(system.promise);
+    mGetServerRelayStatus.mockReturnValue(relay.promise);
+    start();
+    await screen.findByRole("link", { name: "first" });
+
+    // The second load waits for its list; the third answers first.
+    mGetServers.mockReturnValueOnce(list.promise).mockResolvedValue({ servers: [device("d", { name: "third" })] });
+    await refresh();
+    mGetServerSystem.mockResolvedValue(cpu(30));
+    mGetServerRelayStatus.mockResolvedValue(CURRENT);
+    await refresh();
+    await screen.findByTestId("relay-current-d");
+
+    await settle(() => {
+      list.resolve({ servers: [device("d", { name: "second" })] });
+      system.resolve(cpu(90));
+      relay.resolve(OUTDATED);
+    });
+    expect(screen.getByRole("link").textContent).toBe("third");
+    expect(shown("third")).toBe("CPU30%");
+    expect(screen.queryByTestId("relay-outdated-d")).not.toBeInTheDocument();
+  });
+
+  it("does not let an older history lookup bring back a last contact", async () => {
+    const history = deferred<unknown>();
+    mGetServers.mockResolvedValue({ servers: [device("d", { status: "offline" })] });
+    mGetServerSystem.mockRejectedValue(notReached());
+    mGetServerRelayStatus.mockResolvedValue(CURRENT);
+    mGetServerMetrics.mockReturnValue(history.promise);
+    start();
+    await screen.findByText("offline");
+
+    mGetServerSystem.mockResolvedValue(cpu(30));
+    await refresh();
+    await screen.findByText("online");
+    mGetServerSystem.mockRejectedValue(notReached());
+    mGetServerMetrics.mockReturnValue(never());
+    await settle(() => history.resolve({ buckets: [{ start: new Date(2026, 0, 1, 8, 5).toISOString(), cpuPercent: 1 }] }));
+    await refresh();
+
+    await screen.findByText("offline");
+    expect(card("d")).not.toHaveTextContent("Last seen");
+  });
+
+  // Loads that overlap must still fill in a card whose reading takes longer than the refresh.
+  it("shows a slow reading although the next refresh has already started", async () => {
+    const first = deferred<unknown>();
+    mGetServers.mockResolvedValue({ servers: [device("d")] });
+    mGetServerSystem.mockReturnValueOnce(first.promise).mockReturnValue(never());
+    mGetServerRelayStatus.mockResolvedValue(CURRENT);
+    start();
+    await screen.findByRole("link", { name: "d" });
+    await refresh();
+
+    await settle(() => first.resolve(cpu(40)));
+    expect(shown("d")).toBe("CPU40%");
+  });
+
+  it("frees the tested card's button without waiting for another card", async () => {
+    mGetServers.mockResolvedValue({ servers: [device("slow"), device("fast")] });
+    mGetServerSystem.mockImplementation((id: string) => (id === "slow" ? never() : Promise.resolve(cpu(20))));
+    mGetServerRelayStatus.mockResolvedValue(CURRENT);
+    mTestServer.mockResolvedValue({ status: "online" });
+    const user = userEvent.setup();
+    render(
+      <Providers>
+        <ServersPage />
+      </Providers>,
+    );
+    await screen.findByRole("link", { name: "fast" });
+
+    await user.click(within(card("fast")).getByRole("button", { name: "Test" }));
+
+    await screen.findByText(/Device online/);
+    await waitFor(() => expect(within(card("fast")).getByRole("button", { name: "Test" })).toBeEnabled());
   });
 });

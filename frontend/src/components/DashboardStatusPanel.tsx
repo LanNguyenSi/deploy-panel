@@ -12,7 +12,7 @@ function basisLine(deployCount: number): string {
 }
 
 /** Lead of the dashboard: answers "is anything wrong or running right now". */
-export function StatusPanel({ status, deployCount }: { status: DashboardStatus; deployCount: number }) {
+export function StatusPanel({ status, deployCount, deviceCount }: { status: DashboardStatus; deployCount: number; deviceCount: number }) {
   const { level, issues, running, serversOnline, serversTotal, serversUnchecked } = status;
   const serversLine = `${serversOnline} of ${plural(serversTotal, "server", "servers")} online`;
 
@@ -34,6 +34,11 @@ export function StatusPanel({ status, deployCount }: { status: DashboardStatus; 
     title = "All systems operational";
     sub = `${serversLine}. ${basisLine(deployCount)}`;
     dot = "online";
+  } else if (deviceCount > 0) {
+    // Devices are left out of this summary; say so instead of asking for a first server.
+    title = "No servers to monitor";
+    sub = `This summary covers servers only, not your ${deviceCount === 1 ? "device" : "devices"}.`;
+    dot = null;
   } else {
     title = "Nothing to monitor yet";
     sub = "Add a server to see its status here.";
