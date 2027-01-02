@@ -201,7 +201,14 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
   vi.setSystemTime(new Date("2026-03-10T12:00:00.000Z"));
   vi.clearAllMocks();
-  Object.assign(cfg, { NTFY_URL: base, NTFY_TOPIC: "secret-topic", NTFY_TOKEN: "tk_secret_token", ALERT_SERVER_IDS: [] });
+  // Both id lists are read from this object, so each test starts with neither.
+  Object.assign(cfg, {
+    NTFY_URL: base,
+    NTFY_TOPIC: "secret-topic",
+    NTFY_TOKEN: "tk_secret_token",
+    ALERT_SERVER_IDS: [],
+    TRUSTED_RELAY_SERVER_IDS: [],
+  });
   reply = 200;
   received = [];
   elsewhereHits = 0;
@@ -739,10 +746,78 @@ describe("which servers alert", () => {
     expect(titles()).toEqual(["srv-a: unreachable"]);
   });
 
-  it.each<{ field: "alertsEnabled" | "alertUnreachable"; problem: Reading; title: string }>([
-    { field: "alertsEnabled", problem: { disk: 90 }, title: "srv-a: disk full" },
-    { field: "alertUnreachable", problem: "down", title: "srv-a: unreachable" },
-  ])("turning $field off forgets the open problem without a message", async ({ field, problem, title }) => {
+  // An owned server is measured only through a relay the operator also listed:
+  // its relay name resolves to a private address here, so with an id on the
+  // alert list alone every sample of it is refused and stored as a failed one
+  // (the unreachable rows above cover that). Only where both lists hold the id
+  // can such a server report RAM and disk.
+  it("alerts an owner with its id on both lists", async () => {
+    cfg.ALERT_SERVER_IDS = ["srv-a"];
+    cfg.TRUSTED_RELAY_SERVER_IDS = ["srv-a"];
+    servers = [server("srv-a", { userId: "user-a" })];
+    await start({ mem: 95, disk: 90 });
+    for (let i = 0; i < 4; i++) await sample();
+    expect(titles()).toEqual(["srv-a: disk full", "srv-a: RAM high"]);
+  });
+
+  // An id taken off the list silences the server from the next sample: the open
+  // problem is neither ended nor forgotten, and the server is evaluated again as
+  // still open once the id is back. Nothing else is stored or sent meanwhile.
+  it("an id taken off the list leaves an open problem of an owned server standing", async () => {
+    cfg.ALERT_SERVER_IDS = ["srv-a"];
+    cfg.TRUSTED_RELAY_SERVER_IDS = ["srv-a"];
+    servers = [server("srv-a", { userId: "user-a" })];
+    await start({ disk: 90 });
+    expect(titles()).toEqual(["srv-a: disk full"]);
+    cfg.ALERT_SERVER_IDS = [];
+    // Off the list, the evaluator returns before its alertsEnabled delete, so
+    // only that branch is not reached here: a PATCH that turns alerts off
+    // still forgets the stored state of the server.
+    await sample({ disk: 50 });
+    servers[0].alertsEnabled = false;
+    await sample({ disk: 50 });
+    expect(titles()).toEqual(["srv-a: disk full"]);
+    expect([...states.keys()]).toEqual(["srv-a/disk"]);
+    cfg.ALERT_SERVER_IDS = ["srv-a"];
+    servers[0].alertsEnabled = true;
+    await sample({ disk: 50 });
+    expect(titles()).toEqual(["srv-a: disk full", "srv-a: disk back to normal"]);
+    expect(states.size).toBe(0);
+  });
+
+  // The two alert-state deletes of alerts.ts, on a server without an owner and
+  // on an owned one. The owned server is listed in both id lists: its RAM and
+  // disk are only read when the sampler may connect to its relay.
+  it.each<{
+    name: string;
+    field: "alertsEnabled" | "alertUnreachable";
+    problem: Reading;
+    title: string;
+    row: Partial<Server>;
+    listed: boolean;
+  }>([
+    { field: "alertsEnabled", problem: { disk: 90 }, title: "srv-a: disk full", row: {}, listed: false, name: "on a server without an owner" },
+    {
+      field: "alertsEnabled",
+      problem: { disk: 90 },
+      title: "srv-a: disk full",
+      row: { userId: "user-a" },
+      listed: true,
+      name: "on an owned server listed in both id lists",
+    },
+    { field: "alertUnreachable", problem: "down", title: "srv-a: unreachable", row: {}, listed: false, name: "on a server without an owner" },
+    {
+      field: "alertUnreachable",
+      problem: "down",
+      title: "srv-a: unreachable",
+      row: { userId: "user-a" },
+      listed: true,
+      name: "on an owned server listed in both id lists",
+    },
+  ])("turning $field off forgets the open problem without a message, $name", async ({ field, problem, title, row, listed }) => {
+    cfg.ALERT_SERVER_IDS = listed ? ["srv-a"] : [];
+    cfg.TRUSTED_RELAY_SERVER_IDS = listed ? ["srv-a"] : [];
+    servers = [server("srv-a", row)];
     await start(problem);
     await sample();
     await sample();

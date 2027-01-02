@@ -9,6 +9,9 @@ vi.mock("../src/lib/prisma.js", () => ({
   prisma: {
     server: {
       findUnique: vi.fn(),
+      // POST /servers reads the registered hosts, so the host-comparison probe
+      // of the create route needs a reply: none by default.
+      findMany: vi.fn().mockResolvedValue([]),
       create: vi.fn(),
       update: vi.fn(),
       delete: vi.fn(),
@@ -98,7 +101,7 @@ afterEach(() => {
 
 describe("POST /api/servers seals a submitted relayToken", () => {
   it("stores ciphertext, not the submitted plaintext", async () => {
-    mServer.findUnique.mockResolvedValue(null); // host uniqueness probe
+    mServer.findMany.mockResolvedValue([]); // no server on that host yet
     mServer.create.mockResolvedValue(row("ignored"));
     const res = await appFor().request(
       "/servers",
@@ -116,7 +119,7 @@ describe("POST /api/servers seals a submitted relayToken", () => {
   });
 
   it("a create without relayToken stores no relayToken key", async () => {
-    mServer.findUnique.mockResolvedValue(null);
+    mServer.findMany.mockResolvedValue([]);
     mServer.create.mockResolvedValue(row(null));
     const res = await appFor().request(
       "/servers",
@@ -130,7 +133,7 @@ describe("POST /api/servers seals a submitted relayToken", () => {
     // "" submitted means "no token": sealing it would be a truthy
     // ciphertext, so the panel would send `Bearer ` and report
     // hasRelayToken true.
-    mServer.findUnique.mockResolvedValue(null);
+    mServer.findMany.mockResolvedValue([]);
     mServer.create.mockResolvedValue(row(null));
     const res = await appFor().request(
       "/servers",
@@ -424,8 +427,10 @@ describe("audit target of a host with a user and password part", () => {
     { action: "server.create", url: "/servers", init: asJson("POST", { name: "a", host: withUserinfo.host }) },
     { action: "server.delete", url: "/servers/srv-a", init: { method: "DELETE" } },
   ])("$action names the host alone", async ({ action, url, init }) => {
-    // The create route looks the host up (no row), the delete route the row.
-    mServer.findUnique.mockResolvedValue(action === "server.create" ? null : withUserinfo);
+    // The create route lists the servers on the host (none here), the delete
+    // route reads the row.
+    mServer.findMany.mockResolvedValue([]);
+    mServer.findUnique.mockResolvedValue(withUserinfo);
     mServer.create.mockResolvedValue(withUserinfo);
     mServer.delete.mockResolvedValue(withUserinfo);
     const res = await appFor().request(url, init);
@@ -463,7 +468,7 @@ describe("audit: what is shown of a host or relay URL", () => {
     mServer.update.mockResolvedValue({ ...row(null), relayUrl: value });
     const patched = await appFor().request("/servers/srv-a", asJson("PATCH", { relayUrl: value }));
     expect(patched.status).toBe(200);
-    mServer.findUnique.mockResolvedValueOnce(null);
+    mServer.findMany.mockResolvedValueOnce([]);
     mServer.create.mockResolvedValue({ ...row(null), host: value });
     const created = await appFor().request("/servers", asJson("POST", { name: "a", host: value }));
     expect(created.status).toBe(201);
